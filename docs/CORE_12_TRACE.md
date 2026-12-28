@@ -27,12 +27,36 @@ The worker requests `constraints.stressOptions.recordEndActions = true`. The opt
 [`code-trace-load.ts`](../web/src/code-trace-load.ts) traces the results of **Analysis → Occasional / Hydro** without recomputing them. Each block lists the case, its inputs with units and origin, one row per check with computed value, allowable value, unit (MPa), ratio and limit, and then the missing data, the solver warnings and the limits.
 
 - **Occasional** (§302.3.6) has one row per run: `S_L + S_occ ≤ k·S_h` with the solver's `S_L` and `S_occ`. The k factor and case name come from the solver. The solver does not return the acceleration, so the trace labels it as `caller` when the UI supplies it and reports it as missing otherwise. A k other than 1.33 is marked as a user factor. When `verified` is false, a ratio above one still records an overload. Other decisions stay incomplete.
-- **Hydrotest** (§345) has two rows per run: longitudinal `S_L,hydro ≤ 0.90·S_y`, a conservative project limit that is not a B31.3 clause, and hoop `P_T·D/(2·t_min) ≤ S_y` (§345.2.1(a)). The JSON repeats the combined edge flag on both rows. It cannot decide either check in isolation. P_T is shown in bar(g). Its origin is `solver (recommended §345.4.2)` or `user`, according to `recommendedPressureUsed`.
+- **Hydrotest** (§345) has two rows per run: longitudinal `S_L,hydro ≤ 0.90·S_y`, a conservative project limit that is not a B31.3 clause, and hoop `P_T·D/(2·t_min) ≤ S_y` (§345.2.1(a)). Each JSON row has its own outcome. The pressure calculation remains independent of the beam geometry. P_T is shown in bar(g). Its origin is `solver (recommended §345.4.2)` or `user`, according to `recommendedPressureUsed`.
 - **Provenance** comes from the solver. The standard, edition, clause, scope and exclusions are taken from the `provenance` field of the solver result. When it is absent, the trace reports it as missing and does not fill it from the web code.
 
 The table shows up to 500 rows per tool, sorted by utilization. **Trace JSON** exports all rows from both tools, the model fingerprint, pending SIF nodes, the solver version and its warnings. These are the individual solver results. Check the pending SIF list and the workbench verdict before using them. Changing an acceleration or the test pressure clears both traces until the next run.
 
 `node --test tests/code-trace-load.test.mjs` runs both commands through WASM on the pump example. It checks each row against the raw payload, the withheld decisions when a result is unverified, the reporting of missing values and the P_T origin.
+
+### Hydrotest geometry and pressure
+
+The water-filled calculation supplies its own `verified` flag,
+`ignoredBendNodes` and `unverifiedSifNodes`. Each edge reports
+`longitudinalVerified`. An omitted radius holds the longitudinal decision
+on all runs. A pending junction factor alone holds the incident runs.
+A numerical exceedance is always a failure. Older results without this
+evidence cannot establish a longitudinal pass. The workbench checks
+each ratio against the unrounded operands, the maxima against the rows
+and the run IDs against the input network.
+
+Repeat the synthetic regression on [rotation-bend.json](examples/rotation-bend.json)
+in **Analysis → Occasional / Hydro**. Set the pressure to 20 bar(g),
+rerun, then download Trace JSON. The longitudinal rows are held at both
+E1 and E2 because of N3. Both hoop checks pass. For the overload regression
+only, enter 250 bar(g) and rerun. The hoop ratio exceeds 1, the test
+fails and the pending longitudinal review is still visible. These are
+software test inputs. Neither the test values nor a passing row establish
+a suitable field pressure.
+
+From a current build run `node --test tests/hydrotest-geometry.test.mjs
+tests/code-trace-load-ui.test.mjs` in `web/`. The separate long-leg test
+also exercises a longitudinal exceedance below the hoop limit.
 
 ## Reproduction
 
@@ -50,3 +74,28 @@ node --test tests/code-trace*.test.mjs
 From the repository root run `cargo test --locked -p piping-stress --test trace_ends` to reconstruct both stress numerators in a two-condition riser with friction envelope, and compare all other JSON values with a run using default recording settings.
 
 The pump example checks every row against the WASM report and reconstructs both stress numerators from the recorded inputs. A heated straight pipe restrained at both ends checks the sign of the axial action in both orientations. The two-pressure riser exercises an unverified expansion range. The browser checks selection, evidence, export and invalidation.
+
+## Pipeline geometry review
+
+Open **Analysis → Pipeline** on the public rotation bend and change both
+runs to DN 150 for the test in `web/tests/pipeline-ui.test.mjs`. The
+end at N3 declares a radius with only one connected run. The beam solve
+continues, but the steady and occasional checks stay incomplete even on
+E1. Every beam action depends on the same stiffness model. The pressure
+and wall quantities and the uniform thermal stress in the restrained
+model remain available in a separate table. Always check the solver notes
+and the scope of each code option.
+
+`checkPipelineCode` now reports `verified` and carries
+`ignoredBendNodes`, `unverifiedSifNodes` and `sifCheckApplies` from the
+pipeline calculation. Each occasional case has its own evidence. The
+implemented restrained B31.4 checks use unscaled bending. A pending
+junction factor there is informational. In the other implemented options
+the affected junctions hold the incident checks. An exceeded ratio is
+still shown as a failure.
+
+In a local comparison across B31.4 and B31.8, both restraint settings
+and three load inputs (steady, 0.1 g and a deliberately extreme 200 g),
+all 1,571 numerical fields shared by the two release builds agreed. The
+test exercises the handling of warnings and overloads. It supplies no
+independent code validation or proposed operating loads.

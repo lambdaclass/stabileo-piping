@@ -1,4 +1,5 @@
-import { nodeCells, nodeColumns, nodeWorksheet, supportChoices, supportColumn, writeNodes } from "./node-sheet.ts";
+import { sheetHistory } from "./sheet-history.ts";
+import { nodeCells, nodeColumns, nodeWorksheet, supportChoices, supportColumn } from "./node-sheet.ts";
 import { parseSheetPaste, pipeRange, type EditMap, type PipeRange } from "./pipe-sheet.ts";
 import type { PipingNetwork } from "./types.ts";
 import "./node-sheet.css";
@@ -21,6 +22,7 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
       <button class="btn btn-xs" data-action="fill-range">Fill range</button>
       <button class="btn btn-xs" data-action="fill" title="Fill through the last matching node on all pages">Fill column down</button>
       <button class="btn btn-xs" data-action="undo">Undo edit</button>
+      <button class="btn btn-xs" data-action="redo">Redo edit</button>
       <span></span><button class="btn btn-xs" data-action="prev">Previous</button><button class="btn btn-xs" data-action="next">Next</button>
     </section>
     <p>Paste tab-separated cells without headers or IDs. Use decimal points and the units shown. Shift+click or Shift+arrows selects a range. Fill range copies the top row down.</p>
@@ -47,7 +49,7 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
   let rows = net.nodes, page = 0, previewPage = 0;
   let anchor: Cell | undefined, active: Cell | undefined;
   let draft: EditMap = new Map(), review = sheet.review(draft);
-  const history: EditMap[] = [];
+  let editing: HTMLInputElement | undefined;
   const selected = () => anchor && active ? pipeRange(...anchor, ...active) : undefined;
   const inputs = (i: number) => body.rows[i % pageSize].querySelectorAll("input");
 
@@ -58,7 +60,6 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
       "Filters match original values. Node IDs stay fixed.");
     status.dataset.error = String(!!issue);
     commit.disabled = !!issue || !review.changes.size;
-    undo.disabled = !history.length;
   }
 
   function renderPreview() {
@@ -168,10 +169,7 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
   }
 
   function update(next: EditMap, remember: boolean) {
-    if (remember) {
-      if (history.length >= 40) history.shift();
-      history.push(draft);
-    }
+    if (remember) rememberDraft();
     draft = next;
     review = sheet.review(draft);
     previewPage = 0;
@@ -183,7 +181,7 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
   function block(target: PipeRange, text?: string) {
     try {
       const { range, data } = text === undefined ? { range: target, data: undefined } : parseSheetPaste(target, text);
-      const next = writeNodes(rows, draft, range, data);
+      const next = sheet.write(rows, draft, range, data);
       anchor = [range.top, range.left];
       active = [range.bottom, range.right];
       update(next, true);
@@ -213,23 +211,22 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
           if (!input.readOnly) input.setAttribute("list", "node-sheet-types");
         } else if (j > 0) input.inputMode = "decimal";
         if (j > supportColumn) input.placeholder = "—";
-        let editing = false;
         input.onfocus = () => { anchor = active = [i, j]; highlight(); input.select(); };
-        input.onblur = () => { editing = false; };
+        input.onblur = () => { editing = undefined; };
         input.onmousedown = e => {
           if (e.shiftKey && anchor) { e.preventDefault(); focus(i, j, true); }
           else if (input === document.activeElement) { anchor = active = [i, j]; highlight(); }
         };
         input.oninput = () => {
           anchor = active = [i, j];
-          update(writeNodes(rows, draft, pipeRange(i, j), [[input.value]]), !editing);
-          editing = true;
+          update(sheet.write(rows, draft, pipeRange(i, j), [[input.value]]), editing !== input);
+          editing = input;
         };
         input.onpaste = e => {
           e.preventDefault();
           const text = e.clipboardData?.getData("text/plain");
           if (!text) return show("Paste plain text from a spreadsheet.");
-          editing = false;
+          editing = undefined;
           const range = active?.[0] === i && active[1] === j ? selected() : undefined;
           block(range ?? pipeRange(i, j), text);
         };
@@ -266,7 +263,13 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
   button("more").onclick = () => { previewPage++; renderPreview(); };
   button("fill-range").onclick = () => { const range = selected(); if (range) block(range); };
   button("fill").onclick = () => { if (active) block(pipeRange(...active, rows.length - 1, active[1])); };
-  undo.onclick = () => { anchor = active = undefined; update(history.pop()!, false); };
+  const rememberDraft = sheetHistory(dialog, undo, button("redo"), () => draft, next => {
+    editing = undefined;
+    anchor = active = undefined;
+    update(next, false);
+    const cell = document.activeElement;
+    if (cell instanceof HTMLInputElement && body.contains(cell)) cell.select();
+  });
   get(".icon-close").onclick = button("cancel").onclick = () => dialog.close();
   dialog.onclose = () => dialog.remove();
   commit.onclick = async () => {

@@ -114,6 +114,7 @@ test("movement vectors use their own record and reject ambiguous vector numbers"
   const v = "<VECTOR NUMBER='1.0000' DX = '125' DY = '0' DZ='0'/>";
   const result = readInput(motion(v));
   assert.equal(result.travel[1], 0.125);
-  assert.deepEqual(result.vectors, [{node:10, number:1, xyz:[0.125, 0, 0], turn:false}]);
+  assert.deepEqual(result.vectors, [{node:10, number:1, xyz:[0.125, 0, 0], block:1,
+    present:[true,true,true,false,false,false], turn:false}]);
   assert.throws(() => readInput(motion(v + v)), /Duplicate VECTOR/);
 });

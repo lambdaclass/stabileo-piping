@@ -102,15 +102,20 @@ Python 3.9 or later, standard library only.
 ```sh
 python3 experimental/transient-review/compare_measurements.py \
   --timeline timeline.csv --measurement measured.csv --contract contract.json \
-  --overlay pairs.json
+  --expect-run run.json --overlay pairs.json
 python3 -m unittest discover -s experimental/transient-review -p 'test_compare_measurements.py'
 ```
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | Computed. Every comparable export sample has a measurement and the export has no stress issues. |
-| 1 | Computed, review needed. There are gaps or the export reports stress issues. |
+| 0 | Computed. Every comparable sample has a measurement, the export has no stress issues and the matched run meets the modal mass target. |
+| 1 | Computed, review needed. There are gaps, stress issues, missing modal evidence or low participation. |
 | 2 | Rejected. The reason is on standard error and nothing is written. |
+
+Keep the run record from the same event. The optional `--expect-run` checks
+identity, peak ratio and row count against the timeline, plus the requested
+probe and clock when present. Omitting the record preserves the comparison
+and overlay with a review flag. See [modal mass](CORE_SUPPORT_HISTORY.md#check-the-mass-in-each-retained-basis).
 
 ## Report
 

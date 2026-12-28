@@ -1473,6 +1473,7 @@ fn evaluate_compiled_results(
         directional_tee_nodes: compiled.inclined_fittings.iter().map(|t| t.fitting.node_id)
             .collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
         unverified_sif_nodes: compiled.unverified_sif_nodes.clone(),
+        ignored_bend_nodes: compiled.ignored_bend_nodes.clone(),
         friction_enveloped: false,
         pipeline,
         governing_condition_id: None,
@@ -2308,6 +2309,7 @@ pub(crate) fn envelope_conditions(
     let mut warnings = out.warnings.clone();
     for (res, _) in runs {
         out.unverified_sif_nodes.extend(&res.unverified_sif_nodes);
+        out.ignored_bend_nodes.extend(&res.ignored_bend_nodes);
         crate::absorb_solver_diagnostics(&mut out.solver_diagnostics, res.solver_diagnostics.clone());
         for w in &res.warnings {
             if !warnings.contains(w) {
@@ -2318,6 +2320,7 @@ pub(crate) fn envelope_conditions(
 
     // Every range: (from, to, per-edge results) with `from == None` the installed state.
     let mut ranges: Vec<(Option<&str>, &str, HashMap<EdgeId, OperatingRangeEdge>)> = Vec::new();
+    let mut unique_edge_ids = true;
     for (res, sol) in runs {
         let meta: HashMap<EdgeId, &crate::compiler::CompiledEdgeMeta> =
             sol.compiled.edges.iter().map(|e| (e.edge_id, e)).collect();
@@ -2351,6 +2354,9 @@ pub(crate) fn envelope_conditions(
                 },
             );
         }
+        // The existing range map also tells us whether positional lookup
+        // could change the first match for a duplicated ID.
+        unique_edge_ids &= per_edge.len() == res.edges.len();
         ranges.push((None, sol.cond.id.as_str(), per_edge));
     }
     let mut pending = std::collections::BTreeSet::new();
@@ -2386,12 +2392,17 @@ pub(crate) fn envelope_conditions(
 
     let mut max_sl_ratio = 0.0_f64;
     let mut max_se_ratio = 0.0_f64;
-    for edge in &mut out.edges {
+    for (index, edge) in out.edges.iter_mut().enumerate() {
         let id = edge.edge_id;
         // An upper bound on the enveloped ratio needs one on every candidate.
         let mut ub = edge.governing_ratio_upper_bound;
         for (res, _) in runs {
-            let Some(e) = res.edges.iter().find(|e| e.edge_id == id) else {
+            // Conditions normally share edge order. Keep the ID lookup for
+            // mismatched, missing or duplicated rows.
+            let Some(e) = res.edges.get(index)
+                .filter(|e| unique_edge_ids && e.edge_id == id)
+                .or_else(|| res.edges.iter().find(|e| e.edge_id == id))
+            else {
                 continue;
             };
             if e.sl_ratio > edge.sl_ratio {
@@ -2613,8 +2624,9 @@ pub(crate) fn envelope_pipeline(
             }
         }
     }
-    a.max_ratio = a.edges.iter().map(|e| e.governing_ratio).fold(0.0, f64::max);
-    a.passed = !a.edges.is_empty() && a.edges.iter().all(|e| e.passed);
+    a.geometry.ignored_bend_nodes.extend(b.geometry.ignored_bend_nodes);
+    a.geometry.unverified_sif_nodes.extend(b.geometry.unverified_sif_nodes);
+    a.summarize();
     for w in b.warnings {
         if !a.warnings.contains(&w) {
             a.warnings.push(w);
@@ -2793,6 +2805,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> Result<StressRes
         detected_tees: a.detected_tees.max(b.detected_tees),
         directional_tee_nodes: a.directional_tee_nodes,
         unverified_sif_nodes: &a.unverified_sif_nodes | &b.unverified_sif_nodes,
+        ignored_bend_nodes: &a.ignored_bend_nodes | &b.ignored_bend_nodes,
         friction_enveloped: true,
         pipeline: envelope_pipeline(a.pipeline, b.pipeline),
         governing_condition_id: None,

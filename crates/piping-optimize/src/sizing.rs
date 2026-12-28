@@ -270,6 +270,21 @@ pub fn size_expansion_loop(
     let base_eval = evaluate_coupled(net, constraints)?;
     let mut trials = 1usize;
 
+    // A loop cannot be sized against a different baseline geometry.
+    if !base_eval.stress.ignored_bend_nodes.is_empty() {
+        let nodes = base_eval.stress.ignored_bend_nodes.iter()
+            .map(|id| format!("N{id}")).collect::<Vec<_>>().join(", ");
+        return Ok(OptimizationOutcome {
+            network: net.clone(),
+            evaluation: base_eval,
+            trials,
+            improved: false,
+            summary: format!(
+                "Initial line retained. Review ignored bend radii at {nodes} before sizing a U-loop on edge {edge_id}."
+            ),
+        });
+    }
+
     if loop_meets_target(&base_eval, constraints) {
         return Ok(OptimizationOutcome {
             network: net.clone(),
@@ -376,7 +391,7 @@ pub fn size_expansion_loop(
         let (fallback_net, fallback_eval) = best_any;
         let improved = is_better_loop_fallback(&fallback_eval, &base_eval);
         let summary = format!(
-            "U-loop on edge {} reached max height {:.2} m after {} trials without meeting target ratio {:.2} (stress {:.3} -> {:.3})",
+            "No U-loop on edge {} met all sizing checks up to {:.2} m in {} trials (target ratio {:.2}, stress {:.3} -> {:.3})",
             edge_id,
             max_height,
             trials,
@@ -396,6 +411,7 @@ pub fn size_expansion_loop(
 
 fn loop_meets_target(eval: &CoupledEvaluation, constraints: &CoupledConstraints) -> bool {
     eval.stress.converged
+        && eval.stress.ignored_bend_nodes.is_empty()
         && eval.hydraulics.converged
         && eval.stress.max_ratio <= constraints.max_stress_ratio + 1e-9
         && eval.clearance.collision_count == 0
@@ -413,6 +429,9 @@ fn worst_pump_ratio(eval: &CoupledEvaluation) -> f64 {
 }
 
 fn is_better_loop_fallback(cand: &CoupledEvaluation, best: &CoupledEvaluation) -> bool {
+    if !cand.stress.ignored_bend_nodes.is_empty() {
+        return false;
+    }
     match (
         cand.clearance.collision_count == 0,
         best.clearance.collision_count == 0,
@@ -654,6 +673,10 @@ fn is_better_evaluation(
     best: &CoupledEvaluation,
     constraints: &CoupledConstraints,
 ) -> bool {
+    // A resized elbow that no longer fits cannot compete as a cheaper straight corner.
+    if !cand.stress.ignored_bend_nodes.is_empty() {
+        return false;
+    }
     match (cand.feasible, best.feasible) {
         (true, false) => true,
         (false, true) => false,

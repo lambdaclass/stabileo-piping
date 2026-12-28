@@ -1,3 +1,4 @@
+import { massColumns, massValues, readModalMass, type ModalMass } from "./surge-mass.ts";
 import { traceColumns, traceValues, type SurgeTrace } from "./surge-trace.ts";
 // Structural time history retains every hydraulic step. Node histories can be
 // decimated, including an irregular last interval. Both clocks use solver seconds.
@@ -5,6 +6,7 @@ type Motion = { point: "node" | "bendMidpoint"; translationM: [number,number,num
 type Probe = { nodeId: number; headM: number[]; motion?: Motion };
 type Data = Record<string, unknown>;
 export type Timeline = {
+  modalMass?: ModalMass | null;
   times: number[];
   probes: Probe[];
   probeSteps: number[];
@@ -57,7 +59,7 @@ export function surgeTimeline(hydraulic: Data, mechanical: Data): Timeline | und
     probeIndex[i] = j;
     probeSteps.push(i);
   }
-  return { times, probes, probeIndex, probeSteps, maxDisplacementM, governingRatio };
+  return { times, probes, probeIndex, probeSteps, maxDisplacementM, governingRatio, modalMass:readModalMass(mechanical.modalMass) };
 }
 
 /** Pointer position chooses a real sample. Ties go to the earlier time. */
@@ -98,9 +100,9 @@ export function plotIndices(times: number[], values: number[], steps?: number[],
 export function timelineCsv(data: Timeline, selected: number, stressVerified: boolean, issues: string, trace?: SurgeTrace) {
   const { times, probes, probeIndex, maxDisplacementM, governingRatio } = data;
   const {nodeId,headM,motion} = probes[selected];
-  const suffix = trace ? "," + traceValues(trace) : "";
+  const suffix = trace ? "," + traceValues(trace) + "," + massValues(data.modalMass) : "";
   const rows = ["time_s,probe_node_id,head_m,head_recorded,network_max_displacement_m,network_governing_ratio,stress_verified,stress_issues" +
-    (motion ? ",probe_point,probe_ux_m,probe_uy_m,probe_uz_m,probe_displacement_m" : "") + (trace ? "," + traceColumns : "")];
+    (motion ? ",probe_point,probe_ux_m,probe_uy_m,probe_uz_m,probe_displacement_m" : "") + (trace ? "," + traceColumns + "," + massColumns : "")];
   for (const [i,t] of times.entries()) {
     const j = probeIndex[i];
     const row = [t,nodeId,headM[j] ?? "",j >= 0,maxDisplacementM[i],governingRatio[i],stressVerified,issues];

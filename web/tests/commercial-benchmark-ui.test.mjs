@@ -18,6 +18,13 @@ test("Synthetic benchmark locates nodes, shows signed components, separates tole
   await d.locator("[data-demo]").click();
   await d.locator(".cb-current").waitFor();
   await shot(d, "65-commercial");
+  const replay = d.locator(".cb-replay");
+  await replay.locator("summary").click();
+  assert.match(await replay.innerText(), /Y-up inferred.*Bourdon on inferred.*Default bend options/);
+  assert.match(await replay.innerText(), /L2 · 2 restraints · ΣF .*0, -3400, 0/);
+  assert.match(await replay.innerText(), /L2 · P1 · .*upper median 9.2/);
+  await shot(d, "basis");
+  await replay.locator("summary").click();
   assert.match(await d.innerText(), /Synthetic example/);
   await d.locator("[data-node]").fill("N40");
   assert.match(await d.locator("h4").innerText(), /N40/);
@@ -37,6 +44,9 @@ test("Synthetic benchmark locates nodes, shows signed components, separates tole
   const report = JSON.parse(await download(p, () => d.locator("[data-json]").click()));
   assert.deepEqual(report.limits, { Translation: 0.5, S_E: 10 });
   assert.equal(report.coverage.rows, 214);
+  assert.equal(report.replayBasis.pressureStretch.cases[0].caseNumber, 2);
+  assert.equal(report.replayBasis.bends.edition, null);
+  assert.deepEqual(report.replayBasis.gravity[0].resultantN, [0, -3400, 0]);
   assert.equal(report.coverage.skipped, 1);
   assert.equal(report.verdict, null);
   assert.equal(report.synthetic, true);
@@ -48,6 +58,8 @@ test("Synthetic benchmark locates nodes, shows signed components, separates tole
   try {
     await page.setViewportSize({ width: 1210, height: 900 });
     await page.setContent(html);
+    assert.match(await page.locator("body").innerText(), /Pooled upper median 9.2/);
+    assert.match(await page.locator("body").innerText(), /Missing or undated CODE in L2, L3/);
     assert.equal(await page.locator("section").count(), 4);
     assert.equal(await page.locator("table").count(), 3);
     assert.equal(await page.locator("script").count(), 0);
@@ -413,4 +425,59 @@ test("A single plain junction keeps the inferred geometry and separates thick-en
   assert.equal(await single.isDisabled(), true);
   assert.equal(await panel.count(), 0);
   assert.equal(await d.locator("[data-json]").isVisible(), false);
+});
+
+test("A conflicting gravity report clears the last loaded case and its exports", async (t) => {
+  const p = await open(t), d = await start(p);
+  const dir = "../docs/examples/commercial-review/DEMO_";
+  const output = readFileSync(dir + "OUTPUT.XML", "utf8");
+  const extra = output.match(/<RESTRAINT_REPORT [^>]*CASE 2 [^]+?<\/RESTRAINT_REPORT>/)[0]
+    .replace("CASE 2", "CASE 5").replaceAll('FY="-1700" FZ="0"', 'FY="0" FZ="-1700"');
+  const run = async block => {
+    const text = output.replace("<DISPLACEMENT_REPORT", block + "<DISPLACEMENT_REPORT");
+    await d.locator("[data-output]").setInputFiles({ name: "DEMO_OUTPUT.XML", mimeType: "text/xml", buffer: Buffer.from(text) });
+    await d.locator("[data-confirm] input").check();
+    await d.locator("[data-run]").click();
+  };
+  await d.locator("[data-input]").setInputFiles(dir + "INPUT.XML");
+  await run(extra.replace("W+P1", "W+P1+D1"));
+  await d.locator(".cb-current").waitFor();
+  const report = JSON.parse(await download(p, () => d.locator("[data-json]").click()));
+  assert.equal(report.coverage.rows, 214);
+  assert.equal(report.coverage.skipped, 2);
+  assert.equal(report.verdict, null);
+  await run(extra);
+  await d.locator("[role=alert]").waitFor({ state: "visible" });
+  assert.match(await d.locator("[role=alert]").innerText(), /Conflicting sustained gravity/);
+  assert.equal(await d.locator(".cb-current").count(), 0);
+  for (const format of ["json", "html"]) assert.ok(await d.locator("[data-" + format + "]").isHidden());
+  await shot(d, "conflicting-gravity");
+});
+
+test("Disagreeing stretch cases open the evidence, then an unsupported code withdraws the results", async t => {
+  const p = await open(t), d = await start(p);
+  const dir = "../docs/examples/commercial-review/DEMO_";
+  const output = readFileSync(dir + "OUTPUT.XML", "utf8");
+  const extra = output.match(/<DISPLACEMENT_REPORT [^>]*CASE 2 [^]+?<\/DISPLACEMENT_REPORT>/)[0]
+    .replace("CASE 2", "CASE 5").replaceAll(/D([XYZ])="-?[0-9.]+"/g, 'D$1="0"');
+  const run = async text => {
+    await d.locator("[data-output]").setInputFiles({ name: "DEMO_OUTPUT.XML", mimeType: "text/xml", buffer: Buffer.from(text) });
+    await d.locator("[data-confirm] input").check();
+    await d.locator("[data-run]").click();
+  };
+  await d.locator("[data-input]").setInputFiles(dir + "INPUT.XML");
+  await run(output.replace("</PIPINGMODEL>", extra + "</PIPINGMODEL>"));
+  const warning = d.locator(".cb-replay[open]");
+  await warning.waitFor({timeout: 8000});
+  assert.match(await warning.innerText(), /Pressure cases disagree/);
+  assert.match(await warning.innerText(), /L5 · P1 · 6 straight spans · upper median 0 ×/);
+  assert.match(await download(p, () => d.locator("[data-html]").click()), /Pressure cases disagree/);
+  const report = JSON.parse(await download(p, () => d.locator("[data-json]").click()));
+  assert.equal(report.replayBasis.pressureStretch.conflicting, true);
+  assert.equal(report.verdict, null);
+  await run(output.replace('CODE="B31.3"', 'CODE="B31.1"'));
+  await d.locator("[role=alert]").waitFor({state:"visible"});
+  assert.match(await d.locator("[role=alert]").innerText(), /Case 2.*Unsupported stress CODE/);
+  assert.equal(await d.locator(".cb-replay, .cb-current").count(), 0);
+  for (const name of ["json","html"]) assert.ok(await d.locator("[data-" + name + "]").isHidden());
 });

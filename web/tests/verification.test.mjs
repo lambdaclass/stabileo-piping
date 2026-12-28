@@ -79,6 +79,9 @@ test('transient review separates pressure and stress, retains overloads and clea
   assert.equal(await result.getByRole('cell', {name:'Below threshold',exact:true}).count(), 0);
 });
 
+const reviewColumns = ["stress_verified", "stress_issues", "load_mode_check",
+  "modal_mass_x", "modal_mass_y", "modal_mass_z", "modal_mass_target"];
+
 test('the mesh cap is visible at the top of the history and in the computed DLF review', async t => {
   const page = await open(t);
   await load(page, 'Long span', net => { net.nodes.find(n => n.id === 17).position[0] = 420; });
@@ -92,9 +95,9 @@ test('the mesh cap is visible at the top of the history and in the computed DLF 
   const button = result.getByRole('button', {name: 'Export reaction differences CSV'});
   const csv = await download(page, () => button.click());
   const [header,...loads] = csv.trim().split(/\r?\n/).map(line => line.split(','));
-  assert.deepEqual(header.slice(-3), ['stress_verified', 'stress_issues', 'load_mode_check']);
+  assert.deepEqual(header.slice(-reviewColumns.length), reviewColumns);
   assert.ok(loads.length > 0);
-  assert.ok(loads.every(row => row.at(-3) === 'false' && row.at(-2).split('|').includes('spanMeshLimit')));
+  assert.ok(loads.every(row => row[header.indexOf("stress_verified")] === 'false' && row[header.indexOf("stress_issues")].split('|').includes('spanMeshLimit')));
 });
 
 test('vertical shafts keep the loads in plant axes without a horizontal pump verdict', async t => {
@@ -309,7 +312,7 @@ test("damper loads CSV ties both bases to device inputs and disappears on remova
   const contents = await download(page, () => button.click());
   const [header,...rows] = contents.trim().split(/\r?\n/).map(s => s.split(","));
   assert.equal(header[12], "dissipated_energy_J");
-  assert.deepEqual(header.slice(-3), ['stress_verified','stress_issues','load_mode_check']);
+  assert.deepEqual(header.slice(-reviewColumns.length), reviewColumns);
   assert.equal(rows.length, 2);
   for (const [i,r] of rows.entries()) {
     assert.deepEqual(r.slice(0,7).map(Number), [1,13,1,0,1,10000,0.00025]);
@@ -321,16 +324,18 @@ test("damper loads CSV ties both bases to device inputs and disappears on remova
     assert.equal(Math.abs(+r[15] - +r[14]), +r[16]);
     assert.equal(r[17], String(+r[16] > Math.max(0.05 * Math.abs(+rows[0][10]),0.001)));
     assert.equal(r[7] === 'Review', r[17] === 'true' || r[18] === 'true');
-    assert.equal(r.at(-1), r[7] === 'Review' ? 'review' : 'withinThreshold');
+    assert.equal(r[header.indexOf("load_mode_check")], r[7] === 'Review' ? 'review' : 'withinThreshold');
   }
   assert.equal(await out.getByText("Review damper loads", {exact:true}).count(), rows[0][7] === "Review" ? 1 : 0);
   const table = out.locator("table").filter({hasText:"Energy (J)"});
   assert.match(await table.innerText(), /N13/);
   assert.ok((await table.innerText()).includes(Number(rows[0][10]).toFixed(3)));
   await solveHistory(page, 20, 1);
-  const coarse = (await download(page, () => button.click())).trim().split(/\r?\n/).slice(1);
+  const [coarseHeader,...coarse] = (await download(page, () => button.click())).trim().split(/\r?\n/).map(s=>s.split(","));
+  assert.deepEqual(coarseHeader,header);
   assert.equal(coarse.length,2);
-  assert.ok(coarse.every(line => line.split(',').at(-3) === 'false' && line.includes('coarseTimeStep')));
+  assert.ok(coarse.every(row => row[header.indexOf("stress_verified")] === 'false' &&
+    row[header.indexOf("stress_issues")].split("|").includes('coarseTimeStep')));
   await device.getByRole("button",{name:"Remove"}).click();
   assert.equal(await button.count(),0);
 });
@@ -343,13 +348,13 @@ test("support difference export preserves the simultaneous signed vectors and cl
   const csv = await download(page, () => exportButton.click());
   const [header,...rows] = csv.trim().split(/\r?\n/).map(line => line.split(","));
   assert.equal(header[14],"vector_review");
-  assert.deepEqual(header.slice(-3), ['stress_verified','stress_issues','load_mode_check']);
+  assert.deepEqual(header.slice(-reviewColumns.length), reviewColumns);
   const table = result.locator(".reaction-differences tbody");
   assert.equal(await table.locator("tr").count(),rows.length);
   assert.ok(rows.length > 0);
   for (const row of rows) {
     assert.equal(row.length, header.length);
-    assert.equal(row.at(-1), 'review');
+    assert.equal(row[header.indexOf("load_mode_check")], 'review');
     assert.deepEqual(row.slice(3,5), ["4","8"]);
     assert.ok(+row[5] > 0 && +row[5] < 0.2);
     const magnitude = Math.hypot(...[0,1,2].map(i => row[i+9] - row[i+6]));

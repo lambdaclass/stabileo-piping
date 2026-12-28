@@ -1,3 +1,6 @@
+import { ciiNodeLinks } from "./cii-node-links.ts";
+import { importedReducers } from "./imported-reducer.ts";
+import { importedBendEdits } from "./stress-data.ts";
 import { pumpTranslations, applyCentres } from "./pump-position.ts";
 import { checkSheetBounds, type CellErrors, type EditMap, type PipeRange } from "./pipe-sheet.ts";
 import type { PipingNetwork, PipingNode, SupportKind } from "./types.ts";
@@ -33,7 +36,7 @@ function changeKind(row: string[], kind: Kind) {
 
 // No data means Fill range. Row numbers address the filtered view only here.
 // Every draft, error, preview and eventual solve is keyed by immutable node ID.
-export function writeNodes(rows: PipingNode[], draft: EditMap, range: PipeRange, data?: string[][]): EditMap {
+function writeNodes(locks: ReadonlyMap<number, string>, rows: PipingNode[], draft: EditMap, range: PipeRange, data?: string[][]): EditMap {
   checkSheetBounds(rows.length, nodeColumns.length, range);
   const { top, left, bottom, right } = range;
   if (data && (data.length !== bottom - top + 1 || data.some(row => row.length !== right - left + 1)))
@@ -43,7 +46,9 @@ export function writeNodes(rows: PipingNode[], draft: EditMap, range: PipeRange,
   const result = new Map(draft);
   for (let i = top; i <= bottom; i++) {
     const node = rows[i], row = [...cells(node)], values = data?.[i - top] ?? source;
-    if (left <= supportColumn && right >= supportColumn) {
+    // A rejected type is visible for correction. It must never clear or
+    // initialize parameters on a locked support, even in a filtered fill.
+    if (!locks.has(node.id) && left <= supportColumn && right >= supportColumn) {
       const kind = kindOf(values[supportColumn - left]);
       if (kind && kind !== kindOf(row[supportColumn])) changeKind(row, kind);
     }
@@ -56,8 +61,8 @@ export function writeNodes(rows: PipingNode[], draft: EditMap, range: PipeRange,
   return result;
 }
 
-function typeLocks(net: PipingNetwork, inline = false) {
-  const locks = new Map<number, string>();
+function typeLocks(net: PipingNetwork, inline = false, reducers = importedReducers(net)) {
+  const locks = new Map(reducers.midpoints);
   const stress = net.stressData;
   if (Array.isArray(stress?.nodeLinks)) for (const {a,b} of stress.nodeLinks) {
     locks.set(a, "Linked restraint");
@@ -118,7 +123,10 @@ function inspect(node: PipingNode, row: string[], lock?: string) {
     else if (j >= gap && value < 0) errors.set(j, nodeColumns[j] + " must be zero or greater.");
     return value;
   }
-  for (let j = 1; j <= 3; j++) next.position[j - 1] = numeric(j);
+  for (let j = 1; j <= 3; j++) {
+    const value = numeric(j);
+    if (value !== node.position[j - 1]) next.position[j - 1] = value;
+  }
   const kind = kindOf(row[supportColumn]), s = node.support;
   if (lock && kind !== s.kind) errors.set(supportColumn, lock + ". Support type is locked. Undo this edit.");
   else if (!kind || (kind === "flexible" && s.kind !== kind)) errors.set(supportColumn, "Choose " + supportChoices.join(", ") + ".");
@@ -144,7 +152,10 @@ export function nodeWorksheet(net: PipingNetwork) {
   const byId = new Map(net.nodes.map(node => [node.id, node]));
   if (!byId.size) throw Error("No nodes in this model.");
   if (byId.size !== net.nodes.length) throw Error("Resolve duplicate node IDs before editing.");
-  const locks = typeLocks(net);
+  const reducers = importedReducers(net, byId);
+  const links = ciiNodeLinks(net, byId);
+  const locks = typeLocks(net, false, reducers);
+  const {stations,tangentIssue} = importedBendEdits(net,byId);
 
   function review(draft: EditMap) {
     const changes = new Map<number, PipingNode>();
@@ -154,9 +165,11 @@ export function nodeWorksheet(net: PipingNetwork) {
       const node = byId.get(id);
       if (!node) throw Error("Missing node N" + id + ".");
       const { next, errors, original } = inspect(node, row, locks.get(id));
+      const axes = [1, 2, 3].filter(j => node.position[j - 1] !== next.position[j - 1]);
+      const bend = stations.get(id);
+      if (bend) for (const j of axes) if (!errors.has(j)) errors.set(j, bend);
       if (errors.size) { failures.set(id, errors); continue; }
       if (nodeCells(next).some((v, j) => v !== original[j])) changes.set(id, next);
-      const axes = [1, 2, 3].filter(j => node.position[j - 1] !== next.position[j - 1]);
       if (axes.length) moved.set(id, axes);
     }
     // Validate connected lengths after all moves, including hidden endpoints.
@@ -170,6 +183,12 @@ export function nodeWorksheet(net: PipingNetwork) {
         const axes = moved.get(endpoint);
         if (axes) failures.set(endpoint, new Map(axes.map(j => [j, "Invalid length for E" + id + " (N" + from + " to N" + to + ")."])));
       }
+    }
+    for (const [id, axes] of moved) {
+      const position = changes.get(id)!.position;
+      const issue = tangentIssue(id, position, failures) ?? reducers.moveIssue(id, position, changes) ??
+        links.moveIssue(id, position, changes);
+      if (issue && !failures.has(id)) failures.set(id, new Map(axes.map(j => [j,issue])));
     }
     const {moves, errors} = pumpTranslations(net, byId, changes);
     for (const [id, message] of errors) {
@@ -186,5 +205,8 @@ export function nodeWorksheet(net: PipingNetwork) {
     applyCentres(next,moves);
     return next;
   }
-  return { byId, locks, review, apply };
+  function write(rows: PipingNode[], draft: EditMap, range: PipeRange, data?: string[][]) {
+    return writeNodes(locks, rows, draft, range, data);
+  }
+  return { byId, locks, write, review, apply };
 }

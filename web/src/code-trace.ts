@@ -1,3 +1,4 @@
+import { ignoredBendEvidence } from "./types.ts";
 import type { AllowableSustained, SustainedSupportState, CoupledConstraints, ElementStressResult, Issue, PipingNetwork, TemperatureMap } from "./types.ts";
 
 // The references and row decisions come from piping-api::clauses::element_checks.
@@ -12,7 +13,8 @@ export interface TraceCheck {
   unit: string;
   ratio: number | null;
   pass: boolean | null;
-  incompleteReason?: "range" | "range and SIF";
+  incompleteReason?: "range" | "range and SIF" | "ignored bend" | "ignored bend and SIF"
+    | "range and ignored bend" | "range, ignored bend and SIF";
   loadCase: string;
   supportState?: string;
   sif?: [number, number];
@@ -66,6 +68,7 @@ export interface TraceData {
       warnings: string[];
       solverDiagnostics?: { cases: string[]; code: string; severity: string; message: string }[];
       unverifiedSifNodes?: number[];
+      ignoredBendNodes?: number[];
       directionalTeeNodes?: number[];
       certificate: {note: string};
     };
@@ -76,7 +79,7 @@ export interface TraceData {
 
 export function traceState(row: TraceCheck) {
   if (row.pass === false) return "Fail";
-  if (row.pass !== true || ![row.computed, row.allowable, row.ratio].every(Number.isFinite)) return "Incomplete";
+  if (row.incompleteReason || row.pass !== true || ![row.computed, row.allowable, row.ratio].every(Number.isFinite)) return "Incomplete";
   return "Pass";
 }
 
@@ -101,6 +104,9 @@ export function buildTrace(network: PipingNetwork, data: TraceData, version: str
   networkSha256: string, constraints: CoupledConstraints) {
   const { stress, issues, temperatureMaps } = data.evaluation;
   if (!stress.converged) throw Error("Stress did not converge. Code evidence withheld.");
+  const bends = ignoredBendEvidence(network, stress.ignoredBendNodes, stress.warnings, issues);
+  if (bends.damaged) throw Error("Invalid ignored bend evidence. Recalculate before tracing.");
+  const ignored = new Set(bends.nodes);
   const ids = new Set(network.edges.map(e => e.id));
   const conditions = new Set(network.conditions.map(c => c.id));
   if (conditions.size !== network.conditions.length || network.conditions.some(c => !c.id.trim()))
@@ -111,6 +117,9 @@ export function buildTrace(network: PipingNetwork, data: TraceData, version: str
     throw Error("Unknown or repeated edge ID in code evidence.");
   const byEdge = new Map<number, TraceCheck[]>();
   for (const row of data.elementChecks) {
+    // An expanded report can also include independent load cases. Keep those
+    // out of the coupled trace and its static geometry holds.
+    if (["hydrotestLongitudinal", "hydrotestHoop", "occasional"].includes(row.check)) continue;
     if (!results.has(row.edgeId)) throw Error("Check without a matching stress result.");
     if (!byEdge.has(row.edgeId)) byEdge.set(row.edgeId, []);
     const list = byEdge.get(row.edgeId)!;
@@ -120,7 +129,18 @@ export function buildTrace(network: PipingNetwork, data: TraceData, version: str
   }
   const edges = network.edges.map(edge => {
     const result = results.get(edge.id);
-    const checks = byEdge.get(edge.id) ?? [];
+    let checks = byEdge.get(edge.id) ?? [];
+    if (ignored.size) {
+      // Older reports may have returned passing rows beside the compiler warning.
+      checks = checks.map((row): TraceCheck => {
+        if (row.pass === false || row.incompleteReason?.includes("ignored bend")) return row;
+        const range = row.incompleteReason?.includes("range");
+        const sif = row.incompleteReason?.includes("SIF") || (!range && row.pass == null && !!row.sif);
+        return { ...row, pass: null, incompleteReason: range
+          ? (sif ? "range, ignored bend and SIF" : "range and ignored bend")
+          : (sif ? "ignored bend and SIF" : "ignored bend") };
+      });
+    }
     // Older engines have no member-end evidence. Reject malformed evidence when present.
     if (result?.slEnd && !validEnd(result.slEnd, conditions, true))
       throw Error("Invalid sustained member-end evidence on E" + edge.id + ".");
@@ -143,7 +163,8 @@ export function buildTrace(network: PipingNetwork, data: TraceData, version: str
     networkSha256, networkName: network.name, constraints,
     scope: "Coupled wall, sustained and expansion checks. Row verdicts only. Citation verification applies to the reference. No sign-off, occasional or hydrotest review.",
     limits: "Local actions apply only to the indicated solver end. Expansion actions are signed differences. Declared pressures may differ from coupled pressures.",
-    stressPassed: stress.passed, certificate: stress.certificate, unverifiedSifNodes: stress.unverifiedSifNodes ?? [],
+    stressPassed: stress.passed && !ignored.size, ignoredBendNodes: bends.nodes,
+    certificate: stress.certificate, unverifiedSifNodes: stress.unverifiedSifNodes ?? [],
     directionalTeeNodes: stress.directionalTeeNodes ?? [],
     warnings: stress.warnings, solverDiagnostics: stress.solverDiagnostics ?? [], issues, edges,
   };
@@ -151,7 +172,8 @@ export function buildTrace(network: PipingNetwork, data: TraceData, version: str
 export type CodeTrace = ReturnType<typeof buildTrace>;
 
 /** Screen against a different solve (for example a saved result with custom constraints). */
-export function matchesActive(trace: CodeTrace, active: ElementStressResult[]) {
+export function matchesActive(trace: CodeTrace, active: ElementStressResult[], bends: readonly number[] = []) {
+  if (bends.length !== trace.ignoredBendNodes.length || bends.some((n, i) => n !== trace.ignoredBendNodes[i])) return false;
   const results = new Map(active.map(row => [row.edgeId, row]));
   if (results.size !== active.length || results.size !== trace.edges.filter(e => e.result).length) return false;
   return trace.edges.every(({result,edgeId}) => {

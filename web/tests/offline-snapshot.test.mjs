@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { buildSnapshot, embedJson, offlinePackageHtml, sha256Hex } from "../src/offline/snapshot.ts";
+import { bendReview, buildSnapshot, embedJson, offlinePackageHtml, sha256Hex } from "../src/offline/snapshot.ts";
 import { anchorOf, checkComments, commentFile, parseCommentFile } from "../src/offline/comments.ts";
 
 const FP = "a".repeat(64);
@@ -66,6 +66,52 @@ test("snapshot keeps absent and ambiguous results absent instead of zero", () =>
   multi.evaluation.stress.converged = true;
   multi.evaluation.stress.conditionReactions = [];
   assert.deepEqual(buildSnapshot(multi, meta).reactions, {}, "several cases never fall back to the governing reactions");
+});
+
+test("offline review keeps ignored bend radii independent of junction factors and failures", () => {
+  const model = bundle();
+  const { evaluation } = model, { stress } = evaluation;
+  Object.assign(evaluation, { designVerdict: "pass", overallPass: true });
+  stress.unverifiedSifNodes = [];
+  assert.equal(buildSnapshot(model, meta).verdict.design, "pass", "drawing a bend sharp is not solver evidence");
+  stress.ignoredBendNodes = [2];
+  const snap = buildSnapshot(model, meta);
+  assert.deepEqual(snap.verdict, { design: "incomplete", overallPass: false });
+  assert.deepEqual(snap.verification.unverifiedSifNodes, []);
+  assert.deepEqual(snap.verification.ignoredBendNodes, [2]);
+  assert.equal(snap.verification.maxStressRatio, 0.5);
+  const html = offlinePackageHtml(snap, "");
+  const frozen = JSON.parse(html.match(/<script id="review-data" type="application\/json">([\s\S]*?)<\/script>/)[1]);
+  assert.deepEqual([...bendReview(frozen).ignored], [2]);
+  assert.deepEqual(frozen.verdict, snap.verdict);
+  assert.equal(evaluation.overallPass, true, "snapshot export does not edit the bundle");
+
+  stress.ignoredBendNodes.push(3);
+  assert.deepEqual(snap.verification.ignoredBendNodes, [2]);
+  stress.unverifiedSifNodes = [1, 2];
+  stress.maxRatio = 1.0000000000000002;
+  const overload = buildSnapshot(model, meta);
+  assert.deepEqual(overload.verdict, { design: "fail", overallPass: false });
+  assert.deepEqual(overload.verification.ignoredBendNodes, [2, 3]);
+  assert.deepEqual(overload.verification.unverifiedSifNodes, [1, 2]);
+  stress.maxRatio = 0.5;
+  evaluation.designVerdict = "fail";
+  assert.equal(buildSnapshot(model, meta).verdict.design, "fail", "other failures take precedence");
+});
+
+test("the viewer recognizes earlier node warnings without inferring analysis from drawn corners", () => {
+  const old = buildSnapshot(bundle(), meta);
+  delete old.verification.ignoredBendNodes;
+  old.verdict = { design: "pass", overallPass: true };
+  old.verification.unverifiedSifNodes = [];
+  old.warnings = ["Node 2: bend radius 0.229 m.", "Node 1: load ignored.", "Edge 10: bend radius ignored."];
+  assert.deepEqual(bendReview(old).verdict, old.verdict);
+  old.warnings.push("Node 2: bend radius 0.229 m ignored because corner carries a support, snubber or nodal load.");
+  old.warnings.push("Node 2: insufficient tangent length for bend radius 0.229 m; falling back to straight corner.");
+  const review = bendReview(old);
+  assert.deepEqual([...review.ignored], [2]);
+  assert.deepEqual(review.verdict, { design: "incomplete", overallPass: false });
+  assert.equal(old.verdict.design, "pass", "the saved record stays unchanged");
 });
 
 test("missing solver evidence stays distinct from failure and from the reported design", () => {

@@ -806,6 +806,16 @@ mod tests {
         for node in supported.nodes.iter_mut().filter(|n| n.id == 13 || n.id == 16) {
             node.support = piping_ir::SupportKind::Rest { friction: 0.3 };
         }
+        // Both added rests suppress the declared bends. Require geometry review until
+        // this synthetic fixture explicitly declares its two straight corners.
+        let held = parse_ok(&evaluate_network_json(&serde_json::to_string(&supported).unwrap(), &lenient));
+        assert_eq!(held["evaluation"]["feasible"], false);
+        assert_eq!(held["evaluation"]["stress"]["ignoredBendNodes"], json!([13, 16]));
+        for edge in supported.edges.iter_mut().filter(|e| e.id == 13 || e.id == 16) {
+            if let piping_ir::EdgeKind::Pipe { bend_radius_m, .. } = &mut edge.kind {
+                *bend_radius_m = None;
+            }
+        }
         let supported_json = serde_json::to_string(&supported).unwrap();
         let lenient_data = parse_ok(&evaluate_network_json(&supported_json, &lenient));
         assert_eq!(lenient_data["evaluation"]["feasible"].as_bool(), Some(true));
@@ -1079,10 +1089,11 @@ SUPPORT
 /// leaves that worker. A repeated restraint table must never double its loads.
 #[wasm_bindgen]
 pub fn caesar_geometry_reference(input: &str, output: &str) -> String {
-    let (result, warnings) = match piping_interop::caesar_xml::geometry_reference(input, output) {
-        Ok(result) => result,
-        Err(message) => return err_response(message, None),
-    };
+    let (result, warnings, loads) =
+        match piping_interop::caesar_xml::geometry_reference_with_loads(input, output) {
+            Ok(result) => result,
+            Err(message) => return err_response(message, None),
+        };
     let mut cases = Vec::new();
     for case in result.cases {
         let mut motion = Vec::new();
@@ -1114,6 +1125,9 @@ pub fn caesar_geometry_reference(input: &str, output: &str) -> String {
     ok_response(json!({
         "cases": cases,
         "repeatedCases": result.repeated_cases.len(),
+        "loadCoverage": {
+            "T": loads.temperatures, "P": loads.pressures, "D": loads.movements, "F": loads.forces
+        },
         "jobUnknown": warnings.iter().any(|w| w.code == "ciiXmlJobUnknown")
     }))
 }

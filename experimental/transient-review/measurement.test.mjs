@@ -35,6 +35,8 @@ test("compare synthetic observations against a real transient and remove stale o
   const readout = sensor.getByRole("status");
   const timeline = () => download(page, () => panel.getByRole("button",{name:"Export timeline CSV"}).click());
   const csv = await timeline();
+  const receipt = await download(page, () => page.getByRole("button",{name:"Export run record JSON"}).click());
+  await writeFile(join(dir,"run.json"),receipt);
   const [header, ...data] = csv.trim().split("\r\n");
   const keys = header.split(",");
   const rows = data.map(line => Object.fromEntries(line.split(",").map((v,i) => [keys[i], v])));
@@ -56,12 +58,21 @@ test("compare synthetic observations against a real transient and remove stale o
     await writeFile(cfg,contract);
     await writeFile(input,["time_s,value", ...pairs.map(pair=>pair.join(","))].join("\n")+"\n");
     const result = spawnSync("python3", ["-B", cli, "--measurement", input,"--contract",cfg,
-      "--timeline",join(dir,"timeline.csv"),"--overlay",path],{encoding:"utf8"});
+      "--timeline",join(dir,"timeline.csv"),"--overlay",path,"--expect-run",join(dir,"run.json")],{encoding:"utf8"});
     assert.equal(result.status,1,result.stderr);
     const report = JSON.parse(result.stdout);
+    assert.deepEqual(report.modal_mass,JSON.parse(receipt).resolved.modalMass);
     assert.equal(report.industrial_validation,false);
     assert.equal(report.coverage.matched_samples,pairs.length);
     assert.equal(report.evidence,"syntheticOnly");
+    const changed = JSON.parse(receipt);
+    changed.resolved.recordingOmissions = [{nodeId:13,quantity:"probeMotion",reason:"stationUnavailable"}];
+    const stale = join(dir,"changed.json");
+    await writeFile(stale,JSON.stringify(changed));
+    const rejected = spawnSync("python3", ["-B",cli,"--measurement",input,"--contract",cfg,
+      "--timeline",join(dir,"timeline.csv"),"--expect-run",stale],{encoding:"utf8"});
+    assert.equal(rejected.status,2);
+    assert.match(rejected.stdout+rejected.stderr,/timeline motion/);
     const obj = JSON.parse(await readFile(path,"utf8"));
     await load(obj);
     await sensor.locator(".st-pairs").waitFor();

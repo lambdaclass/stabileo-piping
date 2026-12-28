@@ -1,3 +1,6 @@
+import { ciiNodeLinks } from "./cii-node-links.ts";
+import { importedReducers } from "./imported-reducer.ts";
+import { importedBendEdits } from "./stress-data.ts";
 import type { PipingNetwork, PipingNode, Vec3 } from "./types.ts";
 
 type Frame = { centerM?: Vec3; shaftAxis?: Vec3 };
@@ -55,12 +58,23 @@ export function applyCentres(net: PipingNetwork, moves: CentreMove[]) {
 export function moveAlongAxis(net: PipingNetwork, axis: number, values: ReadonlyMap<number,number>, translation?: number) {
   const points = new Map(net.nodes.map(n => [n.id,n]));
   const changes = new Map<number,PipingNode>();
+  const {stations,tangentIssue} = importedBendEdits(net,points);
+  const reducers = importedReducers(net, points);
+  const links = ciiNodeLinks(net, points);
   for (const [id,value] of values) {
     const n = points.get(id);
     if (!n || !Number.isFinite(value)) throw Error("Invalid coordinate at N" + id + ".");
+    if (n.position[axis] === value) continue;
+    const bend = stations.get(id);
+    if (bend) throw Error("N" + id + " · " + bend);
     const position: Vec3 = [...n.position];
     position[axis] = value;
     changes.set(id, {...n, position});
+  }
+  for (const [id,node] of changes) {
+    const error = tangentIssue(id,node.position) ?? reducers.moveIssue(id, node.position, changes) ??
+      links.moveIssue(id, node.position, changes);
+    if (error) throw Error(error);
   }
   const shift: Vec3 = [0,0,0];
   if (translation !== undefined) shift[axis] = translation;

@@ -1,3 +1,4 @@
+import { bindSheetHistory } from "./sheet-history.ts";
 import { axisColumn, equipmentColumns, equipmentWorksheet, sourceColumn } from "./equipment-sheet.ts";
 import type { EquipmentSpec } from "./plant-equipment.ts";
 import type { EditMap } from "./pipe-sheet.ts";
@@ -212,12 +213,7 @@ export function openEquipmentSheet(
   };
   undo.onclick = () => step(back, forward);
   redo.onclick = () => step(forward, back);
-  dialog.onkeydown = event => {
-    if (!(event.ctrlKey || event.metaKey) || !["z", "y"].includes(event.key.toLowerCase())) return;
-    event.preventDefault();
-    if (event.shiftKey || event.key.toLowerCase() === "y") step(forward, back);
-    else step(back, forward);
-  };
+  bindSheetHistory(dialog, undo, redo);
   dismiss.onclick = () => { blocked = ""; showStatus(); };
   confirm.onchange = showStatus;
   button(".icon-close").onclick = button("[data-cancel]").onclick = () => dialog.close();

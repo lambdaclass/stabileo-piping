@@ -3,7 +3,7 @@ import { Vector3 } from "three";
 import type { StructuralLayer } from "./structure.ts";
 import type { ObstacleBox,Vec3 } from "./types.ts";
 
-export type RackBeam = {id:number; a:Vec3; b:Vec3; top:number; portal?:PortalGeometry};
+export type RackBeam = {id:number; a:Vec3; b:Vec3; top:number; sectionId?:number; heightM?:number; portal?:PortalGeometry};
 export type RouteRack = {name:string; beams:RackBeam[]; boxes:ObstacleBox[]; omitted:number};
 export type SeatSite = {member:number; alongM:number; gapM:number; axis:0|1; coordinateM:number; topM:number};
 export type RackSeat = {node:number; position:Vec3; topM:number};
@@ -23,7 +23,7 @@ export function routeRack(layer:StructuralLayer,name:string):RouteRack {
     if (!["H","I","RHS","rect"].includes(section.shape??"") ||
         m.attrs.localYx!=null || m.attrs.rollAngle || section.rotation || Math.abs(a[2]-b[2])>1e-7) continue;
     const portal=portalFor(m);
-    beams.push({id,a,b,top:box.max.z,...(portal?{portal}:{})});
+    beams.push({id,a,b,top:box.max.z,sectionId:m.attrs.sectionId,heightM:section.h,...(portal?{portal}:{})});
   }
   return {name,beams,boxes,omitted:layer.axes+layer.skipped};
 }

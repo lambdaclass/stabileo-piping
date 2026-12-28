@@ -152,6 +152,12 @@ test("a worksheet cannot stage against a changed project, and keeps its edits fo
   assert.equal(await tag.inputValue(), "V-101");
   await tag.press("Control+Shift+z");
   assert.equal(await tag.inputValue(), "V-103");
+  const menu = async inputType => assert.equal(await tag.evaluate((el, inputType) =>
+    el.dispatchEvent(new InputEvent("beforeinput", { inputType, bubbles: true, cancelable: true })), inputType), false);
+  await menu("historyUndo");
+  assert.equal(await tag.inputValue(), "V-101");
+  await menu("historyRedo");
+  assert.equal(await tag.inputValue(), "V-103");
   await p.locator("#op-temp").evaluate(field => {
     field.value = "95";
     field.dispatchEvent(new Event("input"));

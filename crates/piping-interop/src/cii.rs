@@ -52,6 +52,8 @@ const DEFAULT_ROUGHNESS_M: f64 = 4.5e-5;
 /// Temperatures smaller than this magnitude are CAESAR II direct thermal strains (mm/mm or in/in).
 const THERMAL_STRAIN_THRESHOLD: f64 = 0.1;
 const CLOSURE_NOTE_M: f64 = 0.001;
+/// Largest separation for reading a rigid connecting-node restraint as a node link.
+pub(crate) const CNODE_COINCIDENCE_M: f64 = 1e-4;
 
 /// Length, as a fraction of the pipe OD, below which a straight element or a bend's leftover
 /// tangent is not modeled as a beam. Its bending stiffness grows as 1/L³: a 0.5 mm element
@@ -315,6 +317,26 @@ pub struct CiiRaw {
     pub sections: BTreeMap<String, usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub format_warnings: Vec<ImportWarning>,
+}
+
+impl CiiRaw {
+    /// Axis used by geometry import, including the restraint-code fallback.
+    pub fn is_y_up(&self) -> bool {
+        if let Some(z_up) = self.z_up {
+            return !z_up;
+        }
+        let mut votes_y = 0usize;
+        let mut votes_z = 0usize;
+        for r in self.restraints.iter().flatten() {
+            if matches!(r.restraint_type, 3 | 14 | 17) {
+                votes_y += 1;
+            }
+            if matches!(r.restraint_type, 4 | 15 | 18) {
+                votes_z += 1;
+            }
+        }
+        votes_z <= votes_y
+    }
 }
 
 /// Zero-dependency scanner matching `[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][-+]?\d+)?`.
@@ -1897,23 +1919,7 @@ pub(crate) fn import_records(
         }
     }
 
-    // Determine vertical axis (Y-up vs Z-up).
-    let mut votes_y = 0usize;
-    let mut votes_z = 0usize;
-    for block in &raw.restraints {
-        for r in block {
-            if matches!(r.restraint_type, 3 | 14 | 17) {
-                votes_y += 1;
-            }
-            if matches!(r.restraint_type, 4 | 15 | 18) {
-                votes_z += 1;
-            }
-        }
-    }
-    let y_up = match raw.z_up {
-        Some(z) => !z,
-        None => votes_z <= votes_y,
-    };
+    let y_up = raw.is_y_up();
     let to_z_up = |v: Vec3| -> Vec3 {
         if y_up {
             [v[0], -v[2], v[1]]
@@ -2764,7 +2770,7 @@ pub(crate) fn import_records(
                         && pipe_nodes.contains(&node_id)
                         && matches!(
                             (positions.get(&node_id), positions.get(&other)),
-                            (Some(&a), Some(&b)) if norm3(sub3(a, b)) <= 1e-4
+                            (Some(&a), Some(&b)) if norm3(sub3(a, b)) <= CNODE_COINCIDENCE_M
                         )
                 });
             if let Some(other) = linked {

@@ -1,3 +1,4 @@
+import { nozzleBendNote, reviewedPumpCase } from "./nozzle-schedule.ts";
 import { pipeLosses } from "./pipe-loss.ts";
 import { beamCases } from "./pump-seat-beam.ts";
 import { bearingSites, bearingLayouts, seatLoads, type Bearing } from "./pump-rack.ts";
@@ -306,17 +307,23 @@ export function readings(
   const { stress, hydraulics } = bundle.evaluation;
   const summary = summarizeSize(bundle);
   if (summary.status === "unavailable") throw Error("Network did not converge.");
+  const ignored = stress.ignoredBendNodes;
+  const geometryNote = nozzleBendNote(ignored);
+  const verdict = geometryNote && summary.status === "pass" ? "incomplete" : summary.status;
   const selected = pumps.map((id) => stress.pumpChecks?.find((c) => c.edgeId === id));
-  const cases = selected.flatMap((c, i) => (c?.cases ?? []).map((k) => ({ ...k, pump: pumps[i] })));
-  const missing =
-    selected.some((c) => !c?.cases?.length) || cases.some((c) => c.passed == null || c.table5 == null);
-  const decision = cases.some((c) => c.passed === false)
+  const cases = selected.flatMap((c, i) =>
+    (c?.cases ?? []).map(k => ({ ...reviewedPumpCase(k, ignored), pump: pumps[i] })));
+  const missing = selected.some(c => !c?.cases?.length) ||
+    cases.some(c => (c.passed == null && !c.geometryHeld) || !Number.isFinite(c.table5));
+  const decision = selected.some((p) => p?.passed === false) || cases.some((c) => c.passed === false)
     ? "Fail"
     : missing
       ? "Not evaluated"
-      : cases.some((c) => c.requiresPurchaserApproval)
-        ? "Purchaser approval required"
-        : "Table 5";
+      : geometryNote
+        ? "Incomplete"
+        : cases.some((c) => c.requiresPurchaserApproval)
+          ? "Purchaser approval required"
+          : "Table 5";
   const nozzle = missing ? undefined : Math.max(...cases.map((c) => c.table5!));
   const duty = pumps.map((id) => hydraulics.edges.find((e) => e.edgeId === id));
   const flows = duty.map((e) => e?.flowM3S);
@@ -334,13 +341,14 @@ export function readings(
   const peak = summary.ratio;
   const reasons: string[] = [];
 
+  if (geometryNote) reasons.push(geometryNote);
   if (missing || decision === "Fail") reasons.push("API 610 · " + decision);
   if (npsh == null || npsh <= 0) reasons.push("Check NPSH margin.");
   if (duty.some((e) => !e || e.pump?.closed || e.pump?.outsideRatedFlow || !(e.flowM3S > 0)))
     reasons.push("Check pump duty.");
   if (![loss, peak, cost, expansion, nozzle].every(Number.isFinite)) reasons.push("Incomplete comparison.");
   const dutyNeedsReview = reasons.length > 0;
-  if (summary.status !== "pass") reasons.push("Network verdict · " + summary.status);
+  if (verdict !== "pass") reasons.push("Network verdict · " + verdict);
   const loads = rests.some((r) => r.bearing) ? seatLoads(bundle, rests) : undefined;
   const spans = loads && rack ? beamCases(rack.beams, rests, loads) : undefined;
   const primary = spans?.filter((c) => c.key !== "susHeldForceKn");
@@ -349,6 +357,7 @@ export function readings(
   return {
     ...(loads ? { seatLoads: loads, beamCases: spans, beam } : {}),
     cases,
+    ...(ignored?.length ? { ignoredBendNodes: ignored } : {}),
     decision,
     nozzle,
     flows,
@@ -358,7 +367,7 @@ export function readings(
     expansion,
     peak,
     reasons,
-    verdict: summary.status,
+    verdict,
     dutyNeedsReview,
     notes: [...summary.review, ...summary.issues.map((i) => i.message)],
     spans: bundle.evaluation.longSpanEdges,

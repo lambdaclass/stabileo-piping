@@ -1,5 +1,5 @@
 import type { LinkReview, SupportLinks } from "./support-links.ts";
-import { designSummary } from "./design-check.ts";
+import { designSummary, ignoredBendReview } from "./design-check.ts";
 /**
  * CAESAR-style output reports as plain table models, rendered to HTML, CSV or a printable page.
  * Every value comes from the engine result or the input network; units convert display only.
@@ -373,10 +373,13 @@ function reportTables(
     }
     case "nozzles": return [nozzleSchedule(bundle, u, vessels)];
     case "summary": {
+      const design = designSummary(bundle.evaluation).text;
       const rows = set.cases.map((lc) => {
         const g = caseGoverning(lc);
         const edge = g ? edges.get(g.edgeId) : undefined;
-        const verdict = g && stressVerdict(g.ratio <= 1, pending, lc.verified);
+        const verdict = lc.type === "HYD"
+          ? (g && g.ratio > 1 ? "FAIL" : lc.hydroVerdict ?? "INCOMPLETE")
+          : g && stressVerdict(g.ratio <= 1, pending, lc.verified);
         return [
           c(lc.name), c(lc.combo), c(lc.type), c(lc.codeCheck),
           g ? c(u.fmt("stress", g.stressMpa)) : c("n/a", { tone: "muted" }),
@@ -389,7 +392,7 @@ function reportTables(
       });
       return [{
         title: "Stress summary",
-        caption: `${designSummary(bundle.evaluation).text} ${warning ? warning + " " : ""}Case status applies to the highest code stress in that load case only. Element stresses are the larger end of each element. ${sifReview(pending)}`.trim(),
+        caption: `${design} ${warning && !design.includes(warning) ? warning + " " : ""}Case status applies to the highest code stress in that load case only. Element stresses are the larger end of each element. ${sifReview(pending)}`.trim(),
         columns: ["Case", "Load combination", "Type", "Code check", u.head("Max code stress", "stress"),
           u.head("Allowable", "stress"), "Ratio %", "Element (from–to)", "Case status"],
         numeric: [4, 5, 6],
@@ -400,6 +403,7 @@ function reportTables(
     case "elements":
       return cases.map((lc) => {
         const list = lc.stresses ?? [];
+        const ignored = new Set(lc.type === "OCC" || lc.type === "HYD" ? [] : bundle.evaluation.stress.ignoredBendNodes);
         return {
           title: `Element stresses — ${caseTitle(lc)}`,
           caption: lc.stresses ? caseWarning(lc) + lc.codeCheck : lc.stressNA,
@@ -415,7 +419,8 @@ function reportTables(
               c(u.fmt("stress", s.stressMpa)), c(u.fmt("stress", s.allowableMpa)),
               c(pct(s.ratio), { ratio: s.ratio }),
               c(s.sifIn !== undefined ? s.sifIn.toFixed(2) : "—"), c(s.sifOut !== undefined ? s.sifOut.toFixed(2) : "—"),
-              c([s.note, edge && sifReview([edge.from, edge.to].filter(id => pending.includes(id)))].filter(Boolean).join(" · ")),
+              c([s.note, lc.type !== "HYD" && edge && sifReview([edge.from, edge.to].filter(id => pending.includes(id))),
+                edge && ignoredBendReview([edge.from, edge.to].filter(id => ignored.has(id)))].filter(Boolean).join(" · ")),
             ];
           }),
           empty: lc.stressNA ?? "No element stresses.",

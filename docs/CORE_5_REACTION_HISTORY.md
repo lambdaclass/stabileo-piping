@@ -12,6 +12,12 @@ In Water Hammer, enable **Structural time history**, request several modes and s
 
 `structuralHistory.verified` applies to structural stress. The independent `supportModeCheck` and `damperModeCheck` fields summarize the mode comparison for each family of loads. Each returns `review` if any peak magnitude or simultaneous difference in the family crosses the threshold, `withinThreshold` when a comparison exists and none crosses it, or `notCompared` when there are no comparisons. A small difference alone cannot establish convergence or capacity.
 
+### Junctions needing stress factor review
+
+An unresolved stress intensification factor (SIF) anywhere in the compiled history model withholds stress verification for that history. The issue code is `unverifiedSif`. The API lists the junction IDs in `structuralHistory.unverifiedSifNodes` and the downloaded run record keeps them in `resolved.unverifiedSifNodes`. This sorted list is present only with that issue. Check the listed nodes against the model revision and the detailed structural warnings. Earlier engines could omit the issue even when the text warned about a missing factor. Repeat those runs with the updated solver.
+
+For a public control, use the pump-to-vessel example with an E4 pump trip, two modes and a 1 ms event. In separate copies, move N3 by +350 mm in X or set E2 to DN 300. Each change leaves N3 with a factor to review. The pressure and reaction comparisons keep their independent results. Values above the stress limit still show as over limit. These short events test reporting only.
+
 Both CSV exports repeat the following fields on every row so they survive filtering.
 
 | Column | Meaning |
@@ -64,7 +70,7 @@ The record carries the hydraulic pass flag, counts of warnings and violations, a
 | Exit | Meaning |
 | --- | --- |
 | 2 | Invalid, missing or inconsistent evidence. Examples include mixed runs or modes, missing identity fields, unknown or duplicate issue codes, the `unverified` placeholder and a mesh warning present only in the timeline. |
-| 1 | Review required. This includes a reported stress issue such as `spanMeshLimit`, utilization above one, an absent mode comparison or sensitivity in either supplied family. |
+| 1 | Review required. This includes a reported stress issue such as `spanMeshLimit`, utilization above one, an absent mode comparison, sensitivity in either supplied family, or [low or missing modal mass](CORE_SUPPORT_HISTORY.md#check-the-mass-in-each-retained-basis). Standalone CSVs always require review, even with [consistent modal columns](CORE_SUPPORT_HISTORY.md#cross-check-modal-mass-in-the-exports). |
 | 0 | The supplied tables raised no flags. |
 
 The reader cannot authenticate the files, detect every edit, reconstruct the original force histories or approve loads for transfer. A record taken from the wrong solve can agree with the wrong tables. Keep the independent copy under the receiving team’s control. The network hash alone says nothing about the transient settings or solver version.
@@ -134,3 +140,84 @@ cargo test --release --locked -p piping-stress --test response_spectrum reversin
 This is a synthetic mechanical test. Hydraulic feedback, time-varying support contact and measurements from an installation remain open. The check is separate from the published V&V totals.
 
 A second control translates every station with X ≥ 14 m by another 240 m in X in an in-memory copy. This deliberately extends E30 and E53 to trigger the span mesh limit with four requested modes. It checks the warning path only. The original station remains unchanged. Stripping `spanMeshLimit` and declaring the stress verified in both load tables and the timeline still produces exit 2 against the retained run record.
+
+## Check each damper axis
+
+A zero force can occur when no retained mode moves the device along its
+axis, or when projected velocity stays inside the deadband. A comparison
+of two zero forces cannot distinguish those situations.
+
+The initial result exposes the structural warnings and assumptions from
+the engine, including the affected edges and frequency when the mesh hits
+the span subdivision cap. A separate axis warning identifies each device
+whose full or smaller basis has no projection. Both modal runs carry their
+own evidence. The warning count in the run record includes informational
+assumptions. The record omits the messages themselves.
+
+Keep the CSV and run JSON together. The CSV checks numerical sensitivity.
+In the record, `resolved.damperMotion` follows `settings.stress.dampers`
+in device order, including multiple devices at one node. Match by index and
+check the node and device settings. Each row contains the following fields.
+
+* `nodeId` identifies the device location.
+* `modalMotion` is true when any mode in the retained basis has a nonzero
+  projection on this axis.
+* `reducedModalMotion` checks the smaller basis used by this same solve.
+  It is null when no comparison ran.
+
+The Python readers mark absent evidence for configured devices as
+`unknown` and a missing projection as `unprojected`. Both require review.
+The load reader rejects nonzero force or work on a basis with no projection.
+A `projected` status only establishes that motion is possible. Review the
+actual response, mass, stress, sampling and force sensitivity separately.
+
+Reproduce with the public pump-to-vessel line and valve E11 closing in
+50 ms. Run 200 ms with four minimum reaches and eight modes. Use two
+10,000 N·s/m dampers along X, one at N5 with zero deadband and one at
+N13 with a 200 mm/s deadband. Both give zero force at all 470 midpoints.
+N5 is fixed. N13 has a projection in both bases. The browser test in
+`experimental/transient-review/export.test.mjs` repeats with 16 modes,
+reopens the exported data in Python and checks the original run is intact.
+This synthetic exercise does not establish damper capacity or performance
+in service.
+
+The placed receiver reports the axis check under `origin.damperMotion`.
+Use `--origin-only` to check the files without running the native solver.
+An unknown or unprojected axis requires review (exit 1). Inconsistent
+device or basis records stop the check before integration (exit 2).
+No exit code approves transfer.
+
+## Retain damper force sensitivity with a support history
+
+A damper can have a nonzero projection on both modal bases yet produce
+different forces. For a run with devices, `resolved.damperModeCheck` in
+the run JSON retains the aggregate from that same solve. The workbench
+checks it against the peak and simultaneous difference flags for each
+device. The independent load reader compares it to `load_mode_check` in
+the damper CSV. The support CSV has its own load check.
+
+| Device evidence | Meaning for a reader with the run JSON |
+| --- | --- |
+| `withinThreshold` | The force comparison alone requires no further review. Check the projection separately. |
+| `review` | At least one device has a sensitive peak magnitude or simultaneous force difference. Inspect the device CSV. |
+| `notCompared` | No smaller basis was available. Review required. |
+| Missing for a configured device | Older record. Treat as unknown and repeat the solve. |
+| No devices | The record omits the field. Readers report `noDampers`. |
+
+The [pump trip regression](../web/tests/surge-history.test.mjs) uses a
+synthetic 10 m line between reservoirs, 32 modes and an axial damper at
+N4. Reducing the specified inertia from 200 to 10 kg·m² switches the
+device comparison from `withinThreshold` to `review`. The support checks,
+mass coverage and stress check remain clear. This short interval isolates
+the reporting logic. A support history alone cannot reconstruct the
+device comparison or establish capacity. Retain the damper CSV to check
+the record against the device rows.
+
+### Check the original calculation when mapping a support
+
+The [placed receiver probe](CORE_RECEIVER_PROBE.md) compares the original
+support history, run and placement checks before applying the loads. A
+matching rotation, offset and receiver clock can still return exit 1.
+For example, the public N5 history has an unresolved support comparison,
+hydraulic violations and low modal mass. Check the source flags even
+when the list of differences at the receiving node is empty.

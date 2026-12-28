@@ -46,6 +46,7 @@ export interface ReviewSnapshot {
     unverifiedSifNodes: number[];
     maxStressRatio: number | null;
     /** Additive fields. Older v1 snapshots did not record these checks. */
+    ignoredBendNodes?: number[];
     stressCertified?: boolean | null;
     hydraulicsCertified?: boolean | null;
     maxRatioUpperBound?: number | null;
@@ -158,6 +159,25 @@ export async function fingerprint(text: string): Promise<string> {
   return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** Older v1 exports may have only the stress compiler's node warnings.
+ * A declared radius alone says nothing about its use in the stress model. */
+export function bendReview(data: Pick<ReviewSnapshot, "verification" | "warnings" | "verdict">) {
+  const { verification, verdict } = data;
+  const ignored = new Set(verification.ignoredBendNodes);
+  for (const warning of data.warnings) {
+    const node = /^Node (\d+):/.exec(warning);
+    if (node && /bend radius/i.test(warning) && /ignored|falling back/i.test(warning)) {
+      const id = Number(node[1]);
+      if (Number.isSafeInteger(id)) ignored.add(id);
+    }
+  }
+  // Never downgrade an independent design failure or an overload.
+  const failed = verdict.design === "fail" || (verification.maxStressRatio ?? 0) > 1;
+  return { ignored, verdict: ignored.size
+    ? { design: failed ? "fail" : "incomplete", overallPass: false }
+    : verdict };
+}
+
 export function buildSnapshot(
   bundle: PipingBundle,
   meta: { revisionLabel: string; fingerprint: string; titleBlock?: ReportInfo; generated?: string; outsideDiameter: (dn: number) => number | undefined },
@@ -185,7 +205,7 @@ export function buildSnapshot(
     if (id === network.conditions[0].id && stress.reactions) reactions.set(id, reactionRows(stress.reactions));
   }
   const titleBlock = Object.fromEntries(Object.entries(meta.titleBlock ?? {}).filter(([, v]) => typeof v === "string" && v.trim()));
-  return {
+  const snapshot: ReviewSnapshot = {
     format: SNAPSHOT_FORMAT,
     formatVersion: SNAPSHOT_VERSION,
     generated: meta.generated ?? new Date().toISOString(),
@@ -202,6 +222,7 @@ export function buildSnapshot(
       hydraulicsConverged: flag(hydraulics.converged, hydraulics.convergenceReported),
       usedNonlinearContact: flag(stress.usedNonlinearContact),
       unverifiedSifNodes: [...(stress.unverifiedSifNodes ?? [])],
+      ignoredBendNodes: stress.ignoredBendNodes,
       maxStressRatio,
       stressCertified,
       hydraulicsCertified: flag(hydraulics.certificate?.certified, hydraulics.certificate?.reported),
@@ -225,6 +246,10 @@ export function buildSnapshot(
     }),
     reactions: Object.fromEntries(reactions),
   };
+  const { ignored, verdict } = bendReview(snapshot);
+  snapshot.verification.ignoredBendNodes = [...ignored].sort((a, b) => a - b);
+  snapshot.verdict = verdict;
+  return snapshot;
 }
 
 /** JSON that is safe inside a `<script type="application/json">` element. */

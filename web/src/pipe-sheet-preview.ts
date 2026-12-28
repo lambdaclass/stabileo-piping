@@ -1,5 +1,23 @@
-import { columns, pipeCells, type CellErrors, type EditMap } from "./pipe-sheet.ts";
-import type { PipingEdge } from "./types.ts";
+import { columns, draftNetwork, pipeCells, type CellErrors, type EditMap } from "./pipe-sheet.ts";
+import type { PipingEdge, PipingNetwork } from "./types.ts";
+import { lineSchedule, type LineSchedule } from "./line-schedule.ts";
+import { withLineChanges, type LineChanges } from "./line-spec.ts";
+import type { MetalArea } from "./revision-quantities.ts";
+
+// One entry per worksheet. Edits and line assignments replace their maps;
+// Undo restores a previous pair. Filters and pagination only read the result.
+export function pipeSchedulePreview(net:PipingNetwork,stale:()=>boolean,area:MetalArea) {
+  let last:{draft:EditMap;lines:LineChanges;schedule:LineSchedule;changed:Set<number>}|undefined;
+  return (draft:EditMap,lines:LineChanges)=>{
+    if(stale()) throw Error("Model changed. Reopen the worksheet.");
+    if(last && last.draft===draft && last.lines===lines) return last;
+    const result=draftNetwork(net,draft,area);
+    const changed=new Set([...result.changed,...lines.keys()]);
+    const schedule=lineSchedule(withLineChanges(result.network,lines),area);
+    last={draft,lines,schedule,changed};
+    return last;
+  };
+}
 
 interface Change {
   id:number;

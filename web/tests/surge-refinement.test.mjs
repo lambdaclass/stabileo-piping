@@ -8,7 +8,7 @@ const run = (modes, flip=1) => ({
   structuralHistory:{
     timesS:[0,1,2], governingRatio:[.01,.4,.15], maxDisplacementM:[0,.005,.001],
     frequenciesHz:Array.from({length:modes},(_,i)=>2*i+1),
-    verified:true, verificationIssues:[],
+    verified:true, verificationIssues:[], reducedModes:1, reducedPeakRatio:.4,
     probeMotion:[{nodeId:4,point:"bendMidpoint",translationM:[[0,0,0],[.003*flip,.004*flip,0],[0,0,.001]]}]
   }
 });
@@ -69,12 +69,12 @@ test("Water Hammer reruns only on request, preserves the first solve and clears 
   await p.waitForFunction(()=>document.querySelector(".surge-refine button")?.hidden ||
     !document.querySelector(".surge-refine button")?.disabled);
   const text=await area.innerText();
-  assert.match(text,/471 shared steps/);
+  assert.match(text,/471 structural samples/);
   assert.match(text,/N13 · bend midpoint.*ΔXYZ/);
   assert.match(text,/Sensitive to mode count/);
   assert.match(text,/Column separation/);
-  assert.equal(await area.locator(".sr-flag").count(),2);
-  assert.deepEqual(await area.locator("tr").first().locator("td").allTextContents(),["8","16"]);
+  assert.equal(await area.locator("tr").filter({hasText:/Peak stress ratio|Stress checks/}).locator(".sr-flag").count(),2);
+  assert.deepEqual(await area.locator("tr").filter({hasText:"Retained modes"}).locator("td").allTextContents(),["8","16"]);
   assert.equal(await p.inputValue("#surge-modes"),"8");
   assert.equal(await save(),before);
   if (process.env.NAV_SHOTS) {

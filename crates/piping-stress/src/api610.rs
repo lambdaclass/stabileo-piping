@@ -617,7 +617,7 @@ pub fn check_api610(
 
     if requires_purchaser_approval {
         diagnostics.push(
-            "Table 5 exceeded; pump satisfies API 610 Annex F criteria (purchaser approval required)."
+            "Table 5 exceeded. API 610 Annex F requires purchaser approval."
                 .into(),
         );
     }

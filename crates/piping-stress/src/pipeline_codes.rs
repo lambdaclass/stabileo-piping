@@ -11,7 +11,7 @@
 //! external axial force and operating moments. Occasional loads use the same section
 //! rules with signed force combinations as described in `check_pipeline_occasional`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use dedaliano_engine::types::{AnalysisResults3D, ElementForces3D};
 use piping_ir::{EdgeId, EdgeKind, MaterialSpec, NodeId, OperatingCondition, PipingNetwork};
@@ -194,8 +194,66 @@ pub struct PipelineCodeResult {
     pub design_factor: f64,
     pub edges: Vec<PipelineEdgeResult>,
     pub max_ratio: f64,
+    #[serde(flatten)]
+    pub geometry: PipelineGeometry,
+    #[serde(default)]
+    pub verified: bool,
     pub passed: bool,
     pub warnings: Vec<String>,
+}
+
+/// Geometry used by the beam checks. Neither a corner radius nor a junction
+/// stress intensification factor enters the pressure-wall calculation.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PipelineGeometry {
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub ignored_bend_nodes: BTreeSet<NodeId>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub unverified_sif_nodes: BTreeSet<NodeId>,
+    /// Restrained B31.4 uses the unscaled moment in steady and occasional
+    /// longitudinal bending. Its reported expansion range is not a limit check.
+    pub sif_check_applies: bool,
+}
+
+impl PipelineGeometry {
+    fn new(opts: &PipelineCheckOptions) -> Self {
+        Self {
+            sif_check_applies: !matches!(
+                (opts.code, opts.restraint),
+                (PipelineCode::B31_4, AxialRestraint::Restrained)
+            ),
+            ..Self::default()
+        }
+    }
+
+    fn include(&mut self, compiled: &CompiledModel) {
+        self.ignored_bend_nodes.extend(&compiled.ignored_bend_nodes);
+        self.unverified_sif_nodes.extend(&compiled.unverified_sif_nodes);
+    }
+
+    fn holds(&self) -> bool {
+        !self.ignored_bend_nodes.is_empty()
+            || (self.sif_check_applies && !self.unverified_sif_nodes.is_empty())
+    }
+
+    fn affects(&self, edge: &piping_ir::PipingEdge) -> bool {
+        // An omitted bend changes the global beam solution. An unverified
+        // junction index affects only the local checks using that index.
+        !self.ignored_bend_nodes.is_empty()
+            || (self.sif_check_applies && [edge.from, edge.to].iter()
+                .any(|id| self.unverified_sif_nodes.contains(id)))
+    }
+}
+
+impl PipelineCodeResult {
+    pub(crate) fn summarize(&mut self) {
+        self.max_ratio = self.edges.iter().map(|e| e.governing_ratio).fold(0.0, f64::max);
+        self.verified = !self.geometry.holds()
+            && !self.edges.is_empty()
+            && self.edges.iter().all(|e| e.verified);
+        self.passed = self.verified && self.edges.iter().all(|e| e.passed);
+    }
 }
 
 fn verified_by_default() -> bool {
@@ -412,6 +470,8 @@ pub(crate) fn evaluate_pipeline_code(
     installed_ef: Option<&HashMap<usize, &ElementForces3D>>,
 ) -> Result<PipelineCodeResult, String> {
     let mut warnings = Vec::new();
+    let mut geometry = PipelineGeometry::new(pipeline);
+    geometry.include(compiled);
     // B31.4-2012 §401.3: "the most critical combination of sustained, occasional,
     // construction, and transient loads that can be expected to occur shall be considered".
     // When a support changes state, the sustained loads act with the operating support state
@@ -628,6 +688,7 @@ pub(crate) fn evaluate_pipeline_code(
                     from_condition: None,
                     to_condition: cond.id.clone(),
                 });
+        complete &= !geometry.affects(edge);
         edges.push(PipelineEdgeResult {
             edge_id: meta.edge_id,
             smys_mpa: smys,
@@ -650,17 +711,20 @@ pub(crate) fn evaluate_pipeline_code(
     if edges.is_empty() {
         warnings.push("No pipe edges to check against the pipeline code; nothing passes.".into());
     }
-    let max_ratio = edges.iter().map(|e| e.governing_ratio).fold(0.0, f64::max);
-    Ok(PipelineCodeResult {
+    let mut result = PipelineCodeResult {
         code: code.into(),
         edition: edition.into(),
         restraint: pipeline.restraint,
         design_factor,
-        passed: !edges.is_empty() && edges.iter().all(|e| e.passed),
+        geometry,
+        passed: false,
+        verified: false,
         edges,
-        max_ratio,
+        max_ratio: 0.0,
         warnings,
-    })
+    };
+    result.summarize();
+    Ok(result)
 }
 
 struct RangeCase {
@@ -815,7 +879,7 @@ pub(crate) fn evaluate_pipeline_ranges(
             edge.verified = false;
             edge.passed = false;
         }
-        result.passed = false;
+        result.summarize();
         return Ok(());
     }
     result.warnings.push("Operating-pair range cycles use the larger endpoint count. Supply a separate fatigue spectrum when actual transition counts are required.".into());
@@ -922,12 +986,7 @@ pub(crate) fn evaluate_pipeline_ranges(
         edge.governing_ratio = edge.checks.iter().map(|c| c.ratio).fold(0.0, f64::max);
         edge.passed = edge.verified && edge.governing_ratio <= 1.0;
     }
-    result.max_ratio = result
-        .edges
-        .iter()
-        .map(|e| e.governing_ratio)
-        .fold(0.0, f64::max);
-    result.passed = result.edges.iter().all(|e| e.passed);
+    result.summarize();
     Ok(())
 }
 
@@ -954,6 +1013,8 @@ pub struct PipelineOccasionalResult {
     /// Rests that lift off under SUS ± OCC in some condition. The linear occasional solve
     /// holds them, so the case is not verified when this is not empty.
     pub lifted_rests: Vec<NodeId>,
+    #[serde(flatten)]
+    pub geometry: PipelineGeometry,
     pub verified: bool,
     pub passed: bool,
     pub notes: Vec<String>,
@@ -1048,9 +1109,11 @@ pub fn check_pipeline_occasional(
             let mut lifted: Vec<NodeId> = Vec::new();
             let mut warnings: Vec<String> = Vec::new();
             let mut complete = true;
+            let mut geometry = PipelineGeometry::new(pipeline);
             let mut condition_displacements = Vec::with_capacity(conditions.len());
             for cond in &conditions {
                 let sol = occasional_solutions(net, cond, case, opts)?;
+                geometry.include(&sol.compiled);
                 for w in &sol.warnings {
                     if !warnings.contains(w) {
                         warnings.push(w.clone());
@@ -1215,7 +1278,16 @@ pub fn check_pipeline_occasional(
                 (PipelineCode::B31_8 { .. }, AxialRestraint::Restrained) => {}
             }
             lifted.sort_unstable();
-            let verified = complete && lifted.is_empty() && !edges.is_empty();
+            // A different condition may govern the ratio. Keep geometry holds
+            // from every condition, without replacing the governing numbers.
+            if geometry.holds() {
+                for row in &mut edges {
+                    if net.edge(row.edge_id).is_some_and(|e| geometry.affects(e)) {
+                        row.passed = false;
+                    }
+                }
+            }
+            let verified = complete && lifted.is_empty() && !edges.is_empty() && !geometry.holds();
             if !lifted.is_empty() {
                 warnings.push(format!(
                     "Rest(s) at node(s) {lifted:?} lift off under SUS ± OCC: the linear occasional solve holds them down, so this case is not verified."
@@ -1228,6 +1300,7 @@ pub fn check_pipeline_occasional(
                 edges,
                 max_ratio,
                 lifted_rests: lifted,
+                geometry,
                 verified,
                 notes,
                 warnings,

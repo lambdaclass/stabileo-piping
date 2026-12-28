@@ -21,7 +21,7 @@ New `piping-load-review/v1` records retain three additional fields.
 | --- | --- |
 | `settings` | The submitted event, hydraulic options and stress options as sent to the solver, before any refinement. Damping is a fraction, damper deadband is in m/s and time is in seconds. Omitted settings use engine defaults. |
 | `requested_supports` | The selected reaction nodes. Other probes can track head or movement only. A node with a snubber can have a dynamic reaction even when its static support is free. |
-| `resolved` | The returned time step, step count, duration, last structural sample time and number of retained modes. The number retained can be smaller than the number requested. |
+| `resolved` | The returned time step, step count, duration, last structural sample time and number of retained modes. The number retained can be smaller than the number requested. Check `reducedModes` and `reducedPeakRatio` for the smaller run. |
 
 The workbench checks the returned event, structural clock and retained modes before offering these results. Editing the form removes the prior results. Each new submission receives a new run ID. The network fingerprint can stay the same across different events. The modal and grid comparisons leave the starting record unchanged.
 
@@ -29,9 +29,109 @@ If a requested reaction history is missing, check the warnings and repeat the ev
 
 The Python readers check the declared selection, structural clock, mode counts and relevant CSVs. Earlier records can lack the three settings fields and the liquid fields together. Removing all of these fields is indistinguishable from an older record. A digest checks the recorded numbers, and cannot establish which choices the operator intended. Retain the original record independently and compare its settings against the intended event before interpreting any loads. Neither settings nor receiver checks authorize a transfer.
 
+### When the stress comparison is unavailable
+
+The smaller basis cannot split a repeated frequency. If no modes remain,
+`reducedModes` is zero and `reducedPeakRatio` is null. A zero ratio with a
+positive number of modes is a different result. The estimates stay visible
+with `stress_verified=false` and `modeNotCompared` in the record and CSVs.
+All edge passes are withheld. A finer time grid alone cannot clear this issue.
+The Python readers reject a claimed verification for a one-mode result or
+an absent comparison in a recorded support or device family.
+
+To reproduce in the public pump-to-vessel example, trip E4 at 1480 rpm with
+WR² of 1 kg·m². Use 0.2 s, four minimum reaches, 100 hydraulic points, DLF
+zero, 3% damping and probes 5, 7 and 13. Record reactions. With one mode,
+hydraulics passes and the peak stress ratio is 0.31724. All 17 edges remain
+unverified. With two modes the stress comparison raises no flags and the
+support loads still require review. Neither run establishes convergence.
+
 ### Check the modal and liquid evidence
 
+### Trace a requested radius that was ignored
+
+If a positive bend radius cannot be applied, the structural calculation can
+continue with a straight corner. The history and the occasional result
+list those corners in `ignoredBendNodes`. Check the warning for each node.
+A terminal or multiway connection, a restraint or applied load at the
+corner, an adjacent component, an unsuitable turn or insufficient straight
+length can all prevent construction of the requested bend. A modelled bend
+with another warning does not by itself trigger this flag.
+
+For a public example, put a frictionless rest at N2 on the pump line.
+Run a pump trip on E4 with the history enabled. The review names N2
+even if the recorded reactions are at N5 and N7. The run record retains
+`resolved.ignoredBendNodes` and the stress flags in the CSVs include
+`ignoredBend`. The Python reader checks these together. A pending junction
+factor has its own node list and can occur alongside this issue.
+
+Keep the reactions for diagnosis. A value below the allowable remains
+unverified and an exceedance still fails. A support sheet refuses to
+transfer a supplied occasional result when the receiving model discards a
+radius, even when a prior engine supplied a passing verdict without this
+field. These guards do not recover the requested geometry.
+
+### Static design with a discarded bend
+
+Open [rotation-bend.json](examples/rotation-bend.json). The turn at N2 has
+two legs. The requested radius at the free tip N3 has only one. The solver
+issues a warning and solves with a straight corner there. The coupled
+stress ratio is about 0.742. The original geometry still needs review.
+
+- Select E2 in Results and inspect N3 in the offline review. Look for
+  `ignoredBendNodes` in the static result and `ignoredBend` in the coupled
+  issues. The design, the stress assessment and otherwise passing static
+  code rows remain incomplete. Every span and the pump loads depend on
+  the same stiffness model. The editor identifies the incident runs.
+- An exceeded limit still fails. A pump finding explicitly classified as
+  advisory stays visible on its own row without turning a geometry hold into
+  a coupled failure. A solver error certificate only describes numerical
+  error for the model that ran.
+- For a control, remove just the terminal radius from the example and
+  recalculate. The ratio is unchanged and the geometry hold clears. In
+  engineering work first check the intended geometry and connected runs.
+  Never discard a physical fitting to clear a warning.
+
+For a saved model with an earlier compiler warning, the workbench recovers
+the node from the warning and withholds stale report text. A previously
+downloaded HTML file embeds its own viewer. Reopen the project with the
+current engine and export again to use these checks.
+
+Repeat with `cargo test -p piping-api --lib ignored_bend` and, from a
+current web release, `node --test tests/static-bend.test.mjs
+tests/offline-review-browser.test.mjs tests/revision-report.test.mjs`.
+
+### Preserve elbows during sizing
+
+When an elbow is already ignored, U-loop sizing returns the original
+network with a list of corners to check. A trial that loses a bend cannot
+win the loop search or diameter sweep. Pump relief excludes protected
+corners from candidate rests. Inspect the original span and nozzle limits
+if no candidate improves them.
+
+In the public rotation example, select E1 and try a loop in +Z. The
+workbench keeps the line, selection, results and undo history. Without
+the terminal radius the same example meets the sizing checks and needs
+no loop. The test in `web/tests/loop-sizing-ui.test.mjs` also constructs
+a hot anchored line where the loop adds four nodes and Undo restores
+the exact initial network. An improved alternative can still miss a
+design target. Check its evaluation after insertion.
+
+### Reaction limits
+
+The solver checks each support before selecting a peak or recording a row, including supports without a requested history. A non-finite time, squared force or moment norm, or simultaneous difference stops the solve and identifies the node. This also covers finite components too large to square. The [cantilever regression](../crates/piping-stress/tests/response_spectrum.rs) deliberately applies an extreme load at a fixed anchor with recording on and off. It exercises the error path only.
+
+For each viscous damper the solver checks force (N), projected speed (m/s), midpoint time and step length (s) before updating the signed force peak and cumulative dissipated energy (J). It also checks the simultaneous full and reduced forces and their difference. Even finite forces of opposite sign can overflow on subtraction. Invalid samples or work stop the solve and identify the device number and node. Equal absolute peaks keep the first signed sample.
+
 The browser checks the full and reduced peak rows for every support before displaying a history, including repeats at other mode counts and time steps. It recomputes the peak magnitude changes and same-time vector differences for force and moment separately. Each comparison uses the existing solver rule, strictly greater than the larger of 5% of the corresponding full peak and 0.000001 in kN or kN·m. Both bases must refer to the same support and use the structural midpoint clock. Only recorded probes have a full series against which to cross-check the saved sample. The reduced series is unavailable, so the browser cannot prove that no larger difference occurred elsewhere.
+
+Each peak carries both the force and moment at its own midpoint. The
+reported maximum vector difference must cover every known pair of
+simultaneous vectors. At a recorded support the full history supplies the
+matching vector at each reduced peak. At other supports only coincident
+samples can be checked. Tied maxima retain their earliest occurrence.
+A conflict blocks the history receipts. This check cannot reconstruct
+unknown samples of the smaller run.
 
 For example, with a full peak of 10 kN, simultaneous vectors (5, 0, 0) and (2, 0, 0) kN differ by 3 kN even if both force peaks agree. The support requires review. An inconsistent flag blocks the result and the history digest. The comparison detects sensitivity to retained modes. It cannot establish convergence.
 
@@ -73,6 +173,54 @@ python3 -B experimental/transient-review/check_support_history.py \
 - Exit 0 means the checked fields matched without flags. All outcomes leave load transfer, load combinations and capacity checks to engineering review.
 
 The run record retains a SHA-256 digest per recorded support, independent of display direction. Each row contributes seven little-endian binary64 values in chronological order, starting with seconds followed by Fx, Fy, Fz, Mx, My and Mz on the pipe. Zero has a positive sign. The reader converts structure loads back to the pipe convention before checking. This detects a change relative to a trusted record. Someone replacing both files could generate a new matching pair.
+
+## Two staggered pulses on a fixed span
+
+The [signed pulse test](../crates/piping-stress/tests/modal_span_mesh/signed_pulses.rs)
+compares **support on pipe** in global axes at both clamps. Reproduce with
+`cargo test --release -p piping-stress --test modal_span_mesh fixed_span_signed -- --nocapture`.
+The input is a synthetic 12 m water-filled DN150 Sch 40 span with 48 elements.
+Its axis is (3, 4, 12)/13. At midspan apply a 1000 N half sine along
+u = (−4, 3, 0)/5 from 0 to 35 ms, then a second, overlapping −720 N half
+sine along axis × u from 15 to 65 ms. Record through 240 ms at 3.5% modal
+damping. The 481-interval grid places the nonzero pulse boundaries between samples.
+
+The independent calculation uses Euler–Bernoulli beam roots, fixed
+dimensions, material properties and a closed-form damped response to
+each pulse. No solver frequencies or eigenvectors enter the reference.
+For each symmetric pair, the shape has integral of its square equal to L,
+modal mass μL and forcing φ(L/2) P(t). Recover the transverse shear from
+EI φ‴(0) q and the left moment from −EI φ″(0) axis × q. The right shear
+has the same sign and the right couple has the opposite sign. Damping
+acts on modal motion. This test assumes no separate damping force at the
+clamp. The solver uses interval averages while the analytical reference
+is evaluated at each exact midpoint.
+
+The error below is the largest absolute discrepancy over all midpoints,
+divided by that component's own peak absolute analytical value, then
+maximized over six components and both supports. Each component changes
+sign. The existing 0.3% transient regression bound applies. Peak norms
+are sampled analytical values and can occur at different instants.
+
+| Modes | Intervals | Worst component error | Peak force (kN) | Peak moment (kN·m) | Load check |
+|---:|---:|---:|---:|---:|---|
+| 2 | 480 | 0.03481% | 0.61042 | 1.57621 | No reduced basis |
+| 2 | 481 | 0.03340% | 0.61042 | 1.57619 | No reduced basis |
+| 2 | 1920 | 0.00608% | 0.61043 | 1.57622 | No reduced basis |
+| 4 | 1920 | 0.00608% | 0.61043 | 1.57622 | Within threshold vs 2 |
+| 6 | 1920 | 0.01999% | 0.77747 | 1.74857 | Review vs 2 |
+| 10 | 1920 | 0.03201% | 0.78989 | 1.75777 | Review vs 4 |
+
+**Check a larger basis even after a quiet comparison.** The second
+bending pair has zero participation under these central forces. Four
+modes therefore agree with two. Adding the next pair gives a maximum
+same-time vector difference of 0.41911 kN and 0.45741 kN·m against two
+modes. These differences are checked separately from the peaks.
+Agreement for the same retained modes does not establish convergence.
+Even under a static central force P, the first pair alone gives shear
+of about 0.660 P per end versus P/2 for the full beam. These are
+prescribed mechanical pulses. Hydraulic feedback, physical support
+flexibility and measured responses require separate evidence.
 
 ## Solver contract and limits
 
@@ -120,3 +268,192 @@ python3 -B experimental/transient-review/receiver_placement.py \
 Supply the expected support, node, rotation, offset and step count from the intended placement. To verify the second export, substitute `oblique.json`, 27.3 degrees and 470 steps. The independent reader requires Python 3.9 or newer. Exit 2 rejects the input. Exit 0 means that the files and the stated mapping agree. Review the warnings even on exit 0. Both public runs fail hydraulic checks and need modal review. The reader checks the spreadsheet-safe condition text, so a condition beginning with a formula character and its apostrophe-escaped spelling may be indistinguishable.
 
 At 90° the moment at the seat peaks at 4.318 kN·m and at the receiving node at 4.443 kN·m, both at 105.48 ms. The force peaks at 174.95 ms. At 27.3° the node moment peaks at 4.329 kN·m. The [native receiver check](CORE_RECEIVER_PROBE.md#check-the-mapped-browser-export) measures what reaches the integrator. Both exports are for review only. They cannot certify a mapping, a structural response or a load combination.
+
+## Compare two modal runs at each support
+
+In **Water Hammer**, select structural history, choose up to three probes and
+enable **Record support loads**. Run the event, then choose **Compare with …
+modes**. This repeats the captured network and settings with twice the requested
+mode count. Check how many modes the solver retained. The mesh can change too.
+The stress, support and damper checks in each column compare that run with its
+own reduced basis. The reaction changes below the table compare the two actual
+runs.
+
+For each selected support the workbench subtracts the original vector from the
+second at every common interval midpoint in global XYZ, acting **on the pipe**.
+It reports the largest Euclidean change separately for force in kN and moment
+in kN·m. The first equal maximum wins. Times are in seconds. Every solver
+interval counts, including any samples after column separation or beyond the
+nominal duration. A peak after the nominal duration gets an explicit label.
+Pressure samples can be much sparser. The review requires identical saved
+hydraulic heads, clocks, duration, event and separation onset. Missing support
+records on either side stop the comparison, even if both omit the same node.
+A bend with motion only has no reaction entry.
+
+**Export mode comparison JSON** writes `piping-mode-refinement/v1`. Each
+entry in `runs` includes its own trace, submitted settings, resolved clock and
+mode counts, warnings and verification issues. Each maximum under
+`reactions.changes` includes both simultaneous signed vectors and their
+difference. The original history CSV and run record stay tied to the first
+submission. Editing the event clears the comparison. A small change alone
+cannot establish convergence or measured accuracy.
+
+Reproduce with the public pump-to-vessel model, pump trip E4, inertia 1 kg·m²,
+1480 rpm, 0.2 s, 4 minimum reaches, 100 target head samples, DLF 0, damping 3%,
+probes 5, 7 and 17, and 2 then 4 modes. There are 119 hydraulic samples, 471
+structural times and 470 reaction midpoints. At N17 the two scalar moment peaks
+differ by about 0.55% of the second peak. The largest simultaneous change is
+0.130723 kN·m at 0.119973 s, about 56% of that peak. Its XYZ components are
+(−0.010852, −0.109676, −0.070299) kN·m. Force reaches its largest change of
+0.048882 kN at a different time, 0.121677 s. Both runs flag support loads for
+review even though neither flags stress sensitivity.
+
+## Check the mass in each retained basis
+
+The support history, timeline and run header flag low cumulative translational
+mass separately from stress verification and the support comparison. Inspect
+each column in **Mode refinement**. The second solve can retain a different
+fraction on each plant axis. The run record and each run in the comparison
+carry the unrounded fractions in `resolved.modalMass`, with keys `x`, `y`,
+`z` and `target`. They come from the basis used for that history. The
+water hammer command uses the modal solver's default target of 0.90.
+
+On the public pump-to-vessel example, trip E4 with inertia 1 kg·m², 1,480 rpm,
+two modes, four minimum reaches, 3% damping, DLF zero, probes 5, 7 and 13 and
+support recording. A 1 ms request isolates the warning. The first few steps
+give a quiet support comparison and no stress issues, while the retained mass
+is only 17.1%, 20.6% and 1.0% along X, Y and Z. The solver completes the
+last interval and can exceed the requested duration. This short window
+cannot characterize the event. At 0.2 s the support comparison also flags
+sensitivity.
+
+The Python readers report `modal_mass_check` as `belowTarget`, `meetsTarget`
+or `unknown`, alongside the raw block and `low_mass_axes`. One low axis
+or absent evidence requires review. A present but malformed block or changed
+target is rejected. Standalone CSVs always require review.
+Keep the original run record with the files. A record is a statement of what
+the solver reported and cannot independently establish the accuracy of the
+modal basis. Reaching the target gives no convergence or transfer approval.
+
+## Cross-check modal mass in the exports
+
+Keep the run JSON separately. Current records declare
+`modal_mass_columns: true`. The traced timeline, support history, selected
+sample, reaction differences and damper loads repeat four columns at the
+end of every row. They carry dimensionless fractions with round-trip
+precision in the order `modal_mass_x`, `modal_mass_y`, `modal_mass_z`,
+`modal_mass_target`. Four blank cells mean unavailable. A literal zero is a
+reported value. Compare the numbers before rounding to percentages.
+
+Python reports `modal_mass_source` alongside the independent review flags.
+
+| Source | What the reader checked |
+|---|---|
+| `runAndCsv` | Each supplied row agrees with the retained run on all axes and the target. |
+| `legacyRun` | The earlier JSON supplied the values. Its paired CSVs have no modal columns. |
+| `csvOnly` | The available rows agree. Keep the result in review until the original run record is checked. |
+| `unknown` | No fractions are available. Review required. |
+
+A missing column, partial set of values, different target or contradiction
+between exports makes the evidence invalid. Do not combine old and new
+formats. The placement probe also checks every original support row before
+running the synthetic receiver. The history digest still covers the time and
+six signed components on the pipe. The mass cross-check detects disagreement
+between files. It cannot detect coordinated edits to both sources or verify
+the physical model.
+
+## Read the last interval
+
+The solver completes the final step. Compare the nominal `resolved.durationS`
+(including automatically chosen durations) with `resolved.lastSampleS` before
+using a peak. Motion samples sit at step boundaries, including time zero.
+Reactions sit at interval midpoints. A boundary past the duration can still
+have a midpoint inside it.
+
+The run record adds `resolved.sampleWindow`. Its `timelineSamples` and
+`supportMidpoints` count positions at or before the duration on each full
+clock, independently of probe selection and hydraulic plot decimation.
+`lastMidpointS` is the final reaction time. Zero in-window midpoints means
+there is no sampled reaction in that window. Avoid treating this as zero load.
+The cursors mark later samples. **Last in window** jumps to the last included
+reaction when available. Peaks, signed histories, comparison and CSV retain
+the complete final step. Allow for that step when replaying loads.
+
+In the public E4 pump trip in `web/tests/surge-window.test.mjs`, 1 ms gives
+three intervals. Two midpoints fall inside, and the largest N5 force occurs
+at 1.0655 ms outside the window. At 1.1 ms the same peak falls inside while
+the 1.2786 ms boundary remains outside. At 0.1 ms the first midpoint is
+already outside. These deliberately short events test clock handling only.
+
+## Identify missing traces
+
+For any omitted requested trace the structural result now reports
+`recordingOmissions` with one `nodeId`, `quantity` and `reason` per missing
+series. The workbench preserves a copy in `resolved.recordingOmissions`
+in the run record. Each quantity has a separate 250,000 sample limit.
+
+| Quantity | Reason | What to review |
+|---|---|---|
+| Either | `sampleLimit` | The whole quantity was omitted. Shorten the recording or select fewer probes. |
+| `probeMotion` | `stationUnavailable` | The engine could not pair a unique structural station across the retained modes. |
+| `probeMotion` | `nonFiniteMotion` | An invalid displacement made this trace unusable. |
+| `supportHistory` | `noReaction` | The engine recovered no reaction. Check whether this node was just a hydraulic probe. |
+| `supportHistory` | `incompleteHistory` | The complete midpoint record was unavailable. |
+
+A free bend probe can return motion at the bend midpoint without a load.
+A snubber can give that node a reaction. Compare `requested_supports`
+with `support_histories`. A missing requested support withholds the
+history export and the grid comparison. A missing movement series leaves
+unaffected support histories available. The grid report lists missing
+movement nodes separately from the peaks it actually compared.
+
+The absence of a reason is normal on older results and complete runs.
+Still check the returned series. No omission stands for zero, invalidates
+a separate peak by itself or establishes a stress result. The web reader
+rejects contradictory reasons, duplicate entries, unexpected probes and
+a simultaneous claim of an omitted and a delivered series.
+
+Run these checks in `web/` on a fresh release build.
+
+```sh
+node --test tests/surge-recording.test.mjs tests/surge-grid.test.mjs
+node tests/surge-recording-limit.mjs
+```
+
+The second command uses all 17 probes of the public pump-to-vessel model
+through the API. The form accepts up to three. At 14,704 intervals there
+are 17 motion traces and 11 reaction histories. At 14,705, motion would
+take 250,002 samples including time zero and reactions take 249,985
+midpoints. All 11 reaction histories remain. At 14,706 neither quantity
+fits. The 11 support peaks remain available in all three runs.
+
+### Cross-check missing traces after download
+
+Keep the original run record separately. With that record the history,
+group, receiver, load and measurement readers reject contradictions
+between recording omissions, requested quantities, the two sample counts
+and retained reactions. The load and measurement readers also check the
+motion columns of a supplied timeline. A free probe with no reaction
+does not put another support on hold. A lost motion or incomplete
+history calls for review. A contradictory file set exits with code 2.
+
+For example, record N17, N13 and N1 in the public pump-to-vessel example
+(valve E11 closing in 50 ms, duration 100 ms, four reaches, eight modes).
+The time history at N13 contains bend motion. Its missing reaction is
+expected. The other two nodes each have 235 midpoint loads. Changing
+either of those node IDs into an omitted reaction in the record alone
+must reject the download. These tests include a separate synthetic
+measurement channel.
+
+```sh
+cd web
+node --test ../experimental/transient-review/{export,measurement,placed-receiver}.test.mjs
+cd ../experimental/transient-review
+python3 -B -m unittest discover
+```
+
+A CSV alone cannot tell which recordings were requested. Legacy records
+and complete runs can both lack the omission list. Automatic probes use
+the two event endpoints, whose IDs cannot be inferred from settings
+alone. Matching exports checks internal consistency only. It does not
+verify the physical model, authenticate a file set or authorize transfer.

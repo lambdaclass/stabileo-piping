@@ -12,6 +12,7 @@ import { printable } from "./commercial-benchmark-print.ts";
 import {
   allowableDetails,
   coverageNotes,
+  replayEvidence,
   basis,
   guideTable,
   guideNotice,
@@ -118,6 +119,16 @@ function render(root: HTMLElement, r: Report, limits: Limits, saveCsv: (csv: str
   caseNotices("Review report coverage", coverageNotes);
   caseNotices("Missing or incomplete load vectors", c => c.loadGaps ?? [],
     "Check the input export and the load combinations. Dependent differences are also skipped.");
+  const evidence = replayEvidence(r);
+  if (evidence) {
+    const review = document.createElement("details");
+    review.className = "cb-replay";
+    review.open = evidence.conflicting;
+    el(review, "summary", evidence.title + (evidence.conflicting ? " · Case conflict" : ""));
+    const list = el(review, "ul");
+    for (const line of evidence.lines) el(list, "li", line);
+    get(".cb-summary").after(review);
+  }
   const expansion = r.trial?.expansion;
   if (expansion) {
     const panel = document.createElement("div");
@@ -140,6 +151,8 @@ function render(root: HTMLElement, r: Report, limits: Limits, saveCsv: (csv: str
     out.replaceChildren();
     const current = r.cases[cases.selectedIndex],
       q = qty.value as Quantity;
+    const friction = current.notes.find(note => note.startsWith("Friction · "));
+    if (q && friction) el(out, "p", friction).className = "cb-friction";
     const detailsForCase = allowableDetails(current);
     if (detailsForCase.length) {
       const notice = el(out, "details");

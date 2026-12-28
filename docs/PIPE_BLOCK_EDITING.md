@@ -8,7 +8,7 @@ In a solved model, open **Runs → Worksheet… → Edit pipes**. Filter by the 
 2. To reuse the first row of values, select two or more rows and choose **Fill range**. Each column takes the value at the top of that column, even when selecting upwards. Shift+arrow keys extend or shrink the rectangle across pages of 60 pipes. Switching filters clears the selection.
 3. For a single property through the last filtered pipe, select one cell and choose **Fill column down**. For example, edit a material ID and fill only the filtered pipes that should receive it.
 4. **Draft preview** compares the original values with the current draft across every page and filter. Errors appear first. Click a preview row to focus its cell. If the run is hidden, the worksheet clears the filter. A red cell blocks the entire application until corrected or undone.
-5. **Undo edit** reverses one paste, fill or editing session in a cell. The worksheet keeps up to 40 draft steps. **Cancel** discards the draft. **Apply & solve** applies all validated pipe edits and any [line assignments](LINE_SCHEDULE.md) together. One workbench **Undo** restores the previous network.
+5. **Undo edit** (Ctrl/Cmd+Z) reverses one paste, fill, line assignment or editing session in a cell. Use **Redo edit** (Ctrl/Cmd+Shift+Z or Ctrl+Y) before making a new change. Filter and line-entry fields keep their own text undo. The worksheet keeps up to 40 draft steps. **Cancel** discards the draft. **Apply & solve** applies all validated pipe edits and any [line assignments](LINE_SCHEDULE.md) together. One workbench **Undo** restores the previous network.
 
 ## Stop and retry
 

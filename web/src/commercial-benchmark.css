@@ -287,6 +287,7 @@
 #commercial-benchmark .cb-end-note{margin:6px 0 10px;color:var(--accent);font-weight:600}
 #commercial-benchmark .cb-swap{font-size:12px;margin:4px 0 8px}
 
+#commercial-benchmark .cb-friction,
 #commercial-benchmark .cb-rotation-warning{border-left:3px solid #ce782b;background:#de892417;padding:9px 12px;font-weight:600}
 #commercial-benchmark .cb-reducer {
   margin: 12px 0;
@@ -397,7 +398,7 @@
   & p { margin: 8px 12px; font-size: 12px; }
 }
 
-#commercial-benchmark :is(.cb-load-gaps, .cb-coverage, .cb-allowables) {
+#commercial-benchmark :is(.cb-replay, .cb-load-gaps, .cb-coverage, .cb-allowables) {
   margin: 10px 0;
   padding: 8px 12px;
   border-left: 3px solid #ce782b;

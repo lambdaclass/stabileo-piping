@@ -911,3 +911,61 @@ fn b31_4_restrained_has_a_separate_thermal_expansion_limit() {
     assert!(rel(thermal.stress_mpa, e.thermal) < 1e-12);
     assert!(rel(thermal.allowable_mpa, 0.90 * e.smys) < 1e-12);
 }
+
+#[test]
+fn pipeline_geometry_survives_condition_ranges_and_is_scoped_to_the_beam_checks() {
+    let mut net = line();
+    let mut cold = net.conditions[0].clone();
+    cold.id = "COLD".into();
+    cold.temperature_c = INSTALL_C;
+    net.conditions.push(cold);
+    // E4 ends at collinear N5, while N7 has a separate pending junction factor.
+    let EdgeKind::Pipe { bend_radius_m, .. } = &mut net.edges[3].kind else {
+        unreachable!()
+    };
+    *bend_radius_m = Some(0.45);
+    net.stress_data.pending_branch_sifs.insert(7, piping_ir::BranchType::WeldingTee);
+    let case = OccasionalLoadCase::seismic("Y", [0.0, 0.1, 0.0]);
+    for code in [PipelineCode::B31_4, gas_code()] {
+        for restraint in [AxialRestraint::Restrained, AxialRestraint::Unrestrained] {
+            let checks_sif = code != PipelineCode::B31_4 || restraint != AxialRestraint::Restrained;
+            let opts = PipelineCheckOptions { restraint, ..PipelineCheckOptions::new(code) };
+            let solve = |n: &PipingNetwork| {
+                let steady = run(n, code, restraint);
+                let mut cases = check_pipeline_occasional(n, &linear(), &opts, std::slice::from_ref(&case)).unwrap();
+                (steady, cases.pop().unwrap())
+            };
+            let (steady, occ) = solve(&net);
+            assert!(!steady.verified && !steady.passed && steady.max_ratio < 1.0);
+            assert!(!occ.verified && !occ.passed && occ.max_ratio < 1.0);
+            assert_eq!(steady.geometry, occ.geometry);
+            assert_eq!(steady.geometry.ignored_bend_nodes, [5].into_iter().collect());
+            assert_eq!(steady.geometry.unverified_sif_nodes, [7].into_iter().collect());
+            assert_eq!(steady.geometry.sif_check_applies, checks_sif);
+            for edge in &steady.edges {
+                let id = edge.edge_id;
+                assert!(!edge.verified && !edge.passed, "E{id}");
+                assert!(!occ.edges.iter().find(|e| e.edge_id == id).unwrap().passed);
+            }
+            let mut straight = net.clone();
+            if let EdgeKind::Pipe { bend_radius_m, .. } = &mut straight.edges[3].kind {
+                *bend_radius_m = None;
+            }
+            let (sif, sif_occ) = solve(&straight);
+            assert_eq!(sif.verified, !checks_sif);
+            assert_eq!(sif.passed, !checks_sif);
+            assert_eq!(sif_occ.verified, !checks_sif);
+            assert_eq!(sif_occ.passed, !checks_sif);
+            assert_eq!(sif.max_ratio, steady.max_ratio);
+            assert_eq!(sif_occ.max_ratio, occ.max_ratio);
+            for (a, b) in steady.edges.iter().zip(&sif.edges) {
+                let held = checks_sif && matches!(b.edge_id, 6 | 7);
+                assert_eq!(b.verified, !held, "E{}", b.edge_id);
+                assert_eq!(b.passed, !held);
+                assert_eq!(sif_occ.edges.iter().find(|e| e.edge_id == b.edge_id).unwrap().passed, !held);
+                assert_eq!(a.checks, b.checks);
+                assert_eq!(a.required_wall_m, b.required_wall_m);
+            }
+        }
+    }
+}

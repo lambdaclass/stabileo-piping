@@ -64,6 +64,8 @@ class PlacementTest(unittest.TestCase):
         result = check()
         self.assertEqual((result["history_rows"], result["metrics"]), (2, 8))
         self.assertFalse(result["transfer_authorized"])
+        self.assertTrue(result["review_required"])
+        self.assertEqual(result["modal_mass_check"], "unknown")
         self.assertGreater(result["duration_tolerance_s"], 0)
         with self.assertRaisesRegex(ValueError, "duration"):
             check(dict(review(), durationS=.36, stepS=.18))

@@ -434,6 +434,7 @@ pub fn audit_stress_result(
 ) -> EngineeringAuditReport {
     let mut src = IssueSources {
         junctions_out_of_range: result.unverified_sif_nodes.iter().copied().collect(),
+        skipped_fittings: result.ignored_bends_for_review().into_iter().collect(),
         outdated: result.network_fingerprint.is_some() && !result.matches_network(net),
         ..Default::default()
     };
@@ -495,14 +496,6 @@ pub fn audit_stress_result(
             || lower.contains("did not settle")
         {
             src.frozen_supports.push(w.clone());
-        } else if lower.contains("bend radius")
-            && (lower.contains("ignored") || lower.contains("falling back"))
-        {
-            if let Some(nid) = parse_leading_node_id(w) {
-                if !src.skipped_fittings.contains(&nid) {
-                    src.skipped_fittings.push(nid);
-                }
-            }
         }
     }
 
@@ -644,6 +637,14 @@ fn parse_leading_case_id(s: &str) -> Option<usize> {
     let rest = s.strip_prefix("Case ")?;
     let (digits, _) = rest.split_once(':')?;
     parse_strict_usize(digits)
+}
+
+/// Compatibility with the node diagnostics emitted before typed static bend results.
+pub fn ignored_bend_warning_node(s: &str) -> Option<usize> {
+    let id = parse_leading_node_id(s)?;
+    let lower = s.to_ascii_lowercase();
+    (lower.contains("bend radius") && (lower.contains("ignored") || lower.contains("falling back")))
+        .then_some(id)
 }
 
 fn parse_leading_node_id(s: &str) -> Option<usize> {

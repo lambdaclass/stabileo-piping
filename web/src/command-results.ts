@@ -1,4 +1,10 @@
-import { traceColumns, traceValues, type SurgeRun, type SurgeTrace } from "./surge-trace.ts";
+import { recordingNote } from "./surge-recording.ts";
+import { nozzleBendNote } from "./nozzle-schedule.ts";
+import { ignoredBendEvidence, type PipingNetwork } from "./types.ts";
+import { modalCoverage, modalVerdict } from "./modal-coverage.ts";
+import { projectionWarning, type DamperMotion, type DamperSetting } from "./surge-dampers.ts";
+import { massColumns, massSummary, massValues } from "./surge-mass.ts";
+import { stressIssues, stressVerified, traceColumns, traceValues, type SurgeRun, type SurgeTrace } from "./surge-trace.ts";
 import { spreadsheetText } from "./revision-quantities.ts";
 import { supportRecords } from "./surge-support.ts";
 import { renderTimeline } from "./surge-timeline-view.ts";
@@ -105,10 +111,15 @@ function verdict(value: unknown): string {
   return value === true ? "Pass" : value === false ? "Fail" : "Unevaluated";
 }
 
+function occasionalVerified(data: RecordData): boolean {
+  return data.verified === true && [data.unverifiedSifNodes, data.ignoredBendNodes].every(
+    ids => ids === undefined || (Array.isArray(ids) && ids.length === 0));
+}
+
 /** Verdict of a B31.3 occasional case; one within its allowable but not verified is neither. */
 function occasionalVerdict(data: RecordData, ratio = field(data, "governingRatio"), passed = data.passed): string {
   if (Number(ratio) > 1) return "Fail";
-  return data.verified === true ? verdict(passed) : "Unverified";
+  return occasionalVerified(data) ? verdict(passed) : "Unverified";
 }
 
 function resultSummary(out: HTMLElement, status: string, text: string): void {
@@ -407,17 +418,8 @@ export function surgeChart(out: HTMLElement, times: number[], series: { label: s
 
 type DownloadText = (name: string, content: string, mime: string) => void;
 
-function stressVerified(h: RecordData): boolean {
-  return h.verified === true && Array.isArray(h.verificationIssues) && h.verificationIssues.length === 0;
-}
-
 // Repeat scope on every exported row so subsets retain the same diagnostics.
-const reviewColumns = traceColumns + ",export_rows,network_peak_stress_ratio,stress_verified,stress_issues,load_mode_check";
-function stressIssues(h: RecordData): string {
-  const issues = Array.isArray(h.verificationIssues) ? h.verificationIssues : [];
-  const codes = issues.map(s => typeof s === "string" && /^[A-Za-z0-9]+$/.test(s) ? s : "unknownIssue");
-  return codes.join("|") || (stressVerified(h) ? "" : "unverified");
-}
+const reviewColumns = traceColumns + ",export_rows,network_peak_stress_ratio,stress_verified,stress_issues,load_mode_check," + massColumns;
 function peakRatio(h: RecordData): number | null {
   const ratios = h.governingRatio;
   return Array.isArray(ratios) && ratios.length && ratios.every(r => Number.isFinite(r) && r >= 0)
@@ -425,7 +427,7 @@ function peakRatio(h: RecordData): number | null {
 }
 function reviewValues(h: RecordData, check: unknown, trace: SurgeTrace, count: number): string {
   const comparison = check === "review" || check === "withinThreshold" || check === "notCompared" ? check : "unknown";
-  return [traceValues(trace), count, peakRatio(h), stressVerified(h), stressIssues(h), comparison].join(",");
+  return [traceValues(trace), count, peakRatio(h), stressVerified(h), stressIssues(h), comparison, massValues(h.modalMass)].join(",");
 }
 
 // The receiver can keep this small record separately from the CSVs. No model
@@ -434,9 +436,10 @@ function runRecord(data: RecordData, h: RecordData, trace: SurgeTrace, run?: Sur
   const devices = (h.damperSummaries ?? []) as DeviceSummary[];
   const sep = record(data.columnSeparation);
   return {
-    format: "piping-load-review/v1", run_id: trace.run, network_sha256: trace.revision,
+    format: "piping-load-review/v1", modal_mass_columns: true, run_id: trace.run, network_sha256: trace.revision,
     condition_id: spreadsheetText(trace.condition), event: trace.event, event_edge_id: trace.edge,
     stress_verified: stressVerified(h), stress_issues: stressIssues(h), network_peak_stress_ratio: peakRatio(h),
+    structural_warning_count: Array.isArray(h.warnings) ? h.warnings.length : 0,
     load_rows: { supports: reactionDifferences(h).length, dampers: damperRows(devices) },
     timeline_samples: (h.timesS as number[]).length,
     ...run,
@@ -488,6 +491,11 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
       bilinearInitialStiffness: "Bilinear stops use initial stiffness only. Verify post-yield movement",
       sustainedContactFallback: "Sustained support contact could not be verified",
       spanMeshLimit: "The modal mesh reached its refinement limit",
+      ignoredBend: "Bend radii ignored" + (Array.isArray(history.ignoredBendNodes)
+        ? " at " + history.ignoredBendNodes.map(id => "N" + id).join(", ") : "") + ". Check the straight corners.",
+      unverifiedSif: "Verify stress intensification factors" + (Array.isArray(history.unverifiedSifNodes)
+        ? " at " + history.unverifiedSifNodes.map(id => "N" + id).join(", ") : ""),
+      modeNotCompared: "Stress could not be compared with fewer modes. Request more modes",
       modeSensitive: "Peak stress is sensitive to the number of modes",
       coarseTimeStep: "The time step is too large for the retained modes",
     };
@@ -513,6 +521,12 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
   }
 
   const deviceChecks = rows(history.damperSummaries);
+  const projectionIssues = deviceChecks.flatMap((d, i) => {
+    const message = projectionWarning(d);
+    return message ? [`Damper ${i+1} at N${record(d.device).nodeId} · ${message}`] : [];
+  });
+  if (projectionIssues.length) resultSummary(out, "Review damper axes",
+    projectionIssues.join(". ") + ". Check constraints, device axes and retained modes. Zero force alone cannot establish device performance.");
   const flagged = deviceChecks.filter(d => d.forceSensitive === true || record(d.forceDifference).sensitive === true).length;
   if (flagged) resultSummary(out, "Review damper loads",
     `Peak or simultaneous force sensitive to mode count on ${flagged} of ${deviceChecks.length} devices. Compare the signed forces below.`);
@@ -554,6 +568,11 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
   }
 
   if (Array.isArray(history.timesS)) {
+    if (Array.isArray(history.warnings) && history.warnings.length) {
+      const details = setText(out, "details", "", "surge-structural-warnings");
+      setText(details, "summary", `Structural warnings and assumptions (${history.warnings.length})`);
+      renderWarnings(details, history.warnings);
+    }
     if (trace) {
       const label = setText(out, "div", "", "surge-trace");
       const info = setText(label, "div", "");
@@ -567,10 +586,21 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
         const supports = ids.length ? " · Loads at " + ids.map(id => "N" + id).join(", ") : "";
         const damping = typeof stress.damping === "number" ? " · " + Number((stress.damping*100).toPrecision(6)) + "% damping" : "";
         setText(info, "p", eventLabel + " · " + duration + damping + supports);
+        for (const omission of clock.recordingOmissions ?? []) {
+          const informational = omission.reason === "noReaction" && !ids.includes(omission.nodeId);
+          setText(info, "p", recordingNote(omission,ids),
+            informational ? "recording-note" : "recording-note trace-warning");
+        }
         setText(info, "p", clock.steps + " steps of " + ms(clock.timeStepS) + " · Last sample " +
           ms(clock.lastSampleS) + " · " + clock.retainedModes + " of " + stress.modes + " modes retained");
       }
+      const mass = massSummary(history.modalMass);
+      setText(info, "p", "Cumulative modal mass · " + mass.text, "surge-mass");
       const flags = [
+        mass.warning,
+        projectionIssues.length ? "Review damper axes" : "",
+        deviceChecks.length && history.damperModeCheck !== "withinThreshold"
+          ? history.damperModeCheck === "review" ? "Review damper forces" : "Damper forces not compared" : "",
         pass ? "" : "Hydraulic checks failed",
         Object.keys(sep).length ? "Column separation" : "",
         stressVerified(history) ? "" : "Stress unverified",
@@ -652,22 +682,35 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
   }
 }
 
+function pipelineVerdict(row: RecordData, ratio: unknown, blocked = false): string {
+  if (typeof ratio === "number" && ratio > 1) return "Fail";
+  if (blocked || !Number.isFinite(ratio) || row.verified !== true) return "Incomplete";
+  return verdict(row.passed);
+}
+
 /** ASME B31.4 / B31.8 pipeline code check: verdict, governing checks per edge, provenance. */
 export function renderPipelineCode(out: HTMLElement, payload: unknown): void {
   out.replaceChildren();
-  const data = record(payload);
-  const pass = data.passed === true;
-  const summary = document.createElement("div");
-  summary.className = "audit-summary";
-  setText(summary, "strong", pass ? "Pass" : "Fail", `verdict-badge ${pass ? "pass" : "fail"}`);
+  const data = record(payload), occasional = rows(data.occasional);
+  const cases = [data, ...occasional];
+  const bends = new Set(cases.flatMap(c => numbers(c.ignoredBendNodes)));
+  const sifs = new Set(cases.flatMap(c => numbers(c.unverifiedSifNodes)));
+  const usesSif = cases.some(c => c.sifCheckApplies !== false);
+  const geometryHold = bends.size > 0 || (usesSif && sifs.size > 0);
   const prov = record(field(data, "provenance"));
-  setText(
-    summary,
-    "p",
+  const ratio = field(data, "maxRatio");
+  const status = pipelineVerdict(data, ratio, data.converged !== true || geometryHold);
+  resultSummary(out, status,
     `${String(field(data, "code") ?? "")}-${String(field(prov, "edition") ?? field(data, "edition") ?? "")} · ` +
-      `${String(field(data, "restraint") ?? "")} · design factor ${cell(field(data, "designFactor"), 2)} · max ratio ${cell(field(data, "maxRatio"), 3)}`,
-  );
-  out.append(summary);
+    `${String(field(data, "restraint") ?? "")} · design factor ${cell(field(data, "designFactor"), 2)} · max ratio ${cell(ratio, 3)}`);
+  const nodes = (ids: Set<number>) => [...ids].map(id => "N" + id).join(", ");
+  if (bends.size) setText(out, "p",
+    "Ignored bend radii at " + nodes(bends) + ". All beam actions use the straight-corner model. Check the adjoining runs and recalculate.",
+    "issue-row warn pipeline-bends");
+  if (sifs.size) setText(out, "p", "Unverified junction SIFs at " + nodes(sifs) + ". " +
+    (usesSif ? "Verify the factors for the bending checks."
+      : "The restrained B31.4 limits use unscaled bending for steady and occasional loads. The expansion range is informational."),
+    "issue-row warn pipeline-sif");
   const warnings = Array.isArray(data.warnings) ? data.warnings : [];
   if (warnings.length) {
     const list = document.createElement("div");
@@ -676,30 +719,44 @@ export function renderPipelineCode(out: HTMLElement, payload: unknown): void {
   }
   const solverWarnings = Array.isArray(data.solverWarnings) ? data.solverWarnings : [];
   const edges = rows(data.edges).sort((a, b) => Number(field(b, "governingRatio")) - Number(field(a, "governingRatio")));
+  setText(out, "h4", "Steady checks by edge", "surge-subtitle");
   const table = edges.map((e) => {
     const checks = rows(field(e, "checks"));
-    const worst = checks.reduce<Record<string, unknown>>(
+    const worst = checks.reduce<RecordData>(
       (m, c) => (Number(field(c, "ratio")) > Number(field(m, "ratio") ?? -1) ? c : m),
       {},
     );
+    const governing = field(e, "governingRatio");
     return [
       cell(field(e, "edgeId"), 0),
-      cell(field(e, "hoopStressMpa"), 1),
-      cell(field(e, "designPressurePa"), 1, 1e-5),
-      cell(field(e, "requiredWallM"), 2, 1e3),
       String(field(worst, "name") ?? "—"),
       cell(field(worst, "stressMpa"), 1),
       cell(field(worst, "allowableMpa"), 1),
-      cell(field(e, "governingRatio"), 3),
+      cell(governing, 3),
+      pipelineVerdict(e, governing, data.converged !== true || bends.size > 0),
     ];
   });
-  resultTable(
-    out,
-    ["Edge", "SH (MPa)", "P design (bar g)", "t req (mm)", "Governing check", "S (MPa)", "Allow (MPa)", "Ratio"],
-    table,
-    [0, 1, 2, 3, 5, 6, 7],
-  );
-  const occasional = rows(data.occasional);
+  resultTable(out, ["Edge", "Governing check", "S (MPa)", "Allow (MPa)", "Ratio", "Edge verdict"], table, [0, 2, 3, 4]);
+
+  // The pressure wall and uniform restrained thermal stress do not use
+  // the modeled corner radii or junction factors. Retain their own ratios.
+  const independent = edges.flatMap(e => rows(e.checks).flatMap(c => {
+    const hoop = c.name === "Hoop stress";
+    if (!hoop && c.name !== "Restrained thermal expansion stress") return [];
+    return [[
+      cell(field(e, "edgeId"), 0), String(c.name),
+      hoop ? cell(field(e, "designPressurePa"), 1, 1e-5) : "—",
+      hoop ? cell(field(e, "requiredWallM"), 2, 1e3) : "—",
+      cell(field(c, "stressMpa"), 1), cell(field(c, "allowableMpa"), 1), cell(c.ratio, 3),
+    ]];
+  }));
+  if (independent.length) {
+    const thermal = independent.some(row => row[1] === "Restrained thermal expansion stress");
+    setText(out, "h4", thermal ? "Pressure, wall and uniform thermal stress" : "Pressure and wall", "surge-subtitle");
+    setText(out, "p", "These ratios are independent of bend radii and junction factors. Code scope limits still apply.", "empty-hint");
+    resultTable(out, ["Edge", "Check", "P design (bar g)", "t req (mm)", "S (MPa)", "Allow (MPa)", "Ratio"],
+      independent, [0, 2, 3, 4, 5, 6]);
+  }
   if (occasional.length) {
     setText(out, "h4", "Occasional load cases", "surge-subtitle");
     resultTable(
@@ -721,11 +778,7 @@ export function renderPipelineCode(out: HTMLElement, payload: unknown): void {
           cell(field(check, "stressMpa"), 1),
           cell(field(check, "allowableMpa"), 1),
           cell(field(c, "maxRatio"), 3),
-          field(c, "passed") === true
-            ? "Pass"
-            : Number(field(c, "maxRatio")) > 1
-              ? field(c, "verified") === false ? "Fail (not verified)" : "Fail"
-              : "Not verified",
+          pipelineVerdict(c, field(c, "maxRatio"), geometryHold),
         ];
       }),
       [1, 3, 4, 5],
@@ -833,8 +886,8 @@ interface DeviceLoad {
   dissipatedEnergyJ: number;
 }
 
-interface DeviceSummary {
-  device: {nodeId: number; axis: number[]; dampingNsM: number; deadbandMS: number};
+interface DeviceSummary extends Partial<Omit<DamperMotion, "nodeId">> {
+  device: DamperSetting;
   full: DeviceLoad;
   reduced: DeviceLoad | null;
   forceSensitive: boolean | null;
@@ -850,13 +903,14 @@ function showDamperLoads(out: HTMLElement, devices: DeviceSummary[], h: RecordDa
   const modes = (h.frequenciesHz as number[]).length, reduced = Number(h.reducedModes);
   setText(out, "h4", "Viscous dampers · force on pipe", "surge-subtitle");
   setText(out, "p", "Compare peak magnitudes and signed forces at the same instant. Review changes above both 5% of the full peak and 0.001 N. Energy covers the full event. This comparison does not verify device capacity.");
+  setText(out, "p", "Motion refers to projection onto the damper axis. A device can have modal motion and still remain inside the velocity deadband. Keep the run record with the force CSV.");
   const energy = (x: number) => x > 0 && x < 0.001 ? x.toExponential(3) : cell(x, 4);
   const check = (v: DeviceSummary) => v.forceSensitive || v.forceDifference?.sensitive ? "Review"
     : v.forceSensitive === false && v.forceDifference?.sensitive === false ? "Within threshold" : "Not compared";
   resultTable(out,
     ["Device", "Node", "Mode check", "Reduced peak (N)", "Full peak (N)", "Full peak (s)", "Energy (J)", "Max |ΔF| (N)", "Δ at (s)", "Reduced at Δ (N)", "Full at Δ (N)"],
     devices.map((v, i) => [
-      String(i+1), "N" + v.device.nodeId, check(v), cell(v.reduced?.peakForceN, 3),
+      String(i+1), "N" + v.device.nodeId, projectionWarning(v) ? "Review · " + projectionWarning(v) : check(v), cell(v.reduced?.peakForceN, 3),
       cell(v.full.peakForceN, 3), cell(v.full.peakTimeS, 6), energy(v.full.dissipatedEnergyJ),
       cell(v.forceDifference?.magnitudeN, 4), cell(v.forceDifference?.timeS, 6),
       cell(v.forceDifference?.reducedN, 4), cell(v.forceDifference?.fullN, 4),
@@ -955,7 +1009,8 @@ function renderStructuralHistory(out: HTMLElement, h: RecordData, nodeName: (id:
     ["Retained modes", String((h.frequenciesHz as number[]).length)],
     ["Peak motion", `${cell(displacement[u], 3)} mm at ${cell(times[u], 5)} s`],
     ["Peak SUS + transient use", `${cell(ratios[r], 2)}% at ${cell(times[r], 5)} s`],
-    [`Peak use with ${h.reducedModes} modes`, typeof h.reducedPeakRatio === "number" ? cell(h.reducedPeakRatio, 2, 100) + "%" : "—"],
+    typeof h.reducedPeakRatio === "number" ? [`Peak use with ${h.reducedModes} modes`, cell(h.reducedPeakRatio, 2, 100) + "%"]
+      : ["Stress comparison", "No smaller modal basis"],
   ]);
   renderWarnings(out, h.warnings);
   surgeChart(out, times, [{ label: "Largest nodal displacement", values: displacement }], "mm");
@@ -1000,26 +1055,36 @@ function renderStructuralHistory(out: HTMLElement, h: RecordData, nodeName: (id:
   }
 }
 
+function showCoverage(out: HTMLElement, kind: "DLF" | "Spectrum", basis: RecordData): boolean {
+  const { review, text } = modalCoverage(kind, basis);
+  setText(out, "p", text, "modal-coverage " + (review ? "issue-row warn" : "result-summary"));
+  return review;
+}
+
 function surgeLoads(out: HTMLElement, data: Record<string, unknown>, nodeName: (id: number) => string): void {
   const legs = rows(data.legs);
   if (!legs.length) return;
   setText(out, "h4", "Unbalanced forces on straight legs", "surge-subtitle");
   const occ = record(field(data, "occasionalStress"));
+  const factors = field(data, "dynamicLoadFactors");
+  const dlfInfo = record(factors);
+  const computed = factors !== undefined || String(occ.caseName).includes("computed DLF");
+  const review = computed && showCoverage(out, "DLF", dlfInfo);
   if (Object.keys(occ).length) {
     const ratio = field(occ, "governingRatio");
-    const status = occasionalVerdict(occ);
+    const status = modalVerdict(occasionalVerdict(occ), review);
     const line = document.createElement("p");
     line.className = "result-summary";
     setText(line, "strong", status, `verdict-badge ${status === "Pass" ? "pass" : status === "Fail" ? "fail" : "incomplete"}`);
     line.append(
-      ` Static DLF · B31.3 occasional (SUS + surge ≤ ${cell(field(occ, "kFactor"), 2)}·Sh): governing ratio ${cell(ratio, 2)} · ` +
+      ` ${computed ? "Per-leg DLF" : "Static DLF"} · B31.3 occasional (SUS + surge ≤ ${cell(field(occ, "kFactor"), 2)}·Sh): governing ratio ${cell(ratio, 2)} · ` +
         `${String(field(occ, "caseName") ?? "")} · all leg peaks applied together.`,
     );
     out.append(line);
+    showGeometryReview(out, [occ]);
     if (occ.verified !== true) renderWarnings(out, occ.warnings);
   }
   // Per-leg factors from the modal frequencies (computeDlf), keyed by the leg's end nodes.
-  const dlfInfo = record(field(data, "dynamicLoadFactors"));
   const dlfByLeg = new Map<string, number>();
   for (const l of rows(dlfInfo.legs)) {
     dlfByLeg.set(`${field(l, "startNode")}:${field(l, "endNode")}`, Number(field(l, "dynamicLoadFactor")));
@@ -1056,8 +1121,18 @@ function surgeLoads(out: HTMLElement, data: Record<string, unknown>, nodeName: (
   );
 }
 
-function renderOccasional(out: HTMLElement, data: RecordData): void {
-  resultSummary(out, occasionalVerdict(data), cell(field(data, "caseName")));
+function showGeometryReview(out: HTMLElement, cases: RecordData[]): void {
+  const bends = new Set(cases.flatMap(c => numbers(c.ignoredBendNodes)));
+  if (bends.size) setText(out, "p", "Bend radii ignored at " +
+    [...bends].map(id => "N" + id).join(", ") + ". Check the straight corners.", "issue-row warn occasional-bends");
+  const ids = new Set(cases.flatMap(c => numbers(c.unverifiedSifNodes)));
+  if (ids.size) setText(out, "p", "Verify stress intensification factors at " +
+    [...ids].map(id => "N" + id).join(", ") + ".", "issue-row warn occasional-sif");
+}
+
+function renderOccasional(out: HTMLElement, data: RecordData, review = false): void {
+  resultSummary(out, modalVerdict(occasionalVerdict(data), review), cell(field(data, "caseName")));
+  showGeometryReview(out, [data]);
   labeledValues(out, [
     ["Governing ratio (%)", cell(field(data, "governingRatio"), 1, 100)],
     ["Peak combined displacement (mm)", cell(field(data, "maxDisplacementM"), 2, 1000)],
@@ -1067,7 +1142,7 @@ function renderOccasional(out: HTMLElement, data: RecordData): void {
   resultTable(out, ["Edge", "Sustained (MPa)", "Occasional (MPa)", "Combined (MPa)", "Allowable (MPa)", "Use (%)", "Check"],
     edges.map((edge) => [cell(field(edge, "edgeId"), 0), cell(field(edge, "slMpa")), cell(field(edge, "sOccMpa")),
       cell(field(edge, "totalStressMpa")), cell(field(edge, "allowableMpa")), cell(edge.ratio, 1, 100),
-      occasionalVerdict(data, edge.ratio, edge.passed)]), [0, 1, 2, 3, 4, 5]);
+      modalVerdict(occasionalVerdict(data, edge.ratio, edge.passed), review)]), [0, 1, 2, 3, 4, 5]);
   const moves = rows(data.displacements)
     .map((d) => ({ d, size: Math.hypot(...(numbers(field(record(d.combined), "translationM")))) }))
     .sort((a, b) => b.size - a.size)
@@ -1116,7 +1191,8 @@ function renderEq16(out: HTMLElement, data: RecordData): void {
   }
 }
 
-function renderSpectrum(out: HTMLElement, data: RecordData): void {
+function renderSpectrum(out: HTMLElement, data: RecordData, showMass = true): void {
+  if (showMass) showCoverage(out, "Spectrum", record(data.modal));
   labeledValues(out, [
     ["Combination", String(field(data, "combinationRule") ?? "—").toUpperCase()],
     ["Resultant base shear (kN)", cell(field(data, "totalBaseShearKn"))],
@@ -1138,9 +1214,10 @@ function renderSlug(out: HTMLElement, data: RecordData): void {
     setText(out, "p", "No pipe bends produced a slug load for these inputs.", "empty-hint");
     return;
   }
-  const unverified = rows(field(data, "bendCases")).some((item) => item.verified !== true);
-  resultSummary(out, occasionalVerdict({ ...data, verified: !unverified }), `Governing bend at node #${cell(field(data, "governingBendNode"), 0)} · ${cell(field(data, "governingRatio"), 1, 100)}% utilization`);
   const cases = rows(field(data, "bendCases"));
+  const unverified = cases.length !== bends.length || cases.some(item => !occasionalVerified(item));
+  resultSummary(out, occasionalVerdict({ ...data, verified: !unverified }), `Governing bend at node #${cell(field(data, "governingBendNode"), 0)} · ${cell(field(data, "governingRatio"), 1, 100)}% utilization`);
+  showGeometryReview(out, cases);
   resultTable(out, ["Bend node", "Incoming edge", "Outgoing edge", "Speed (m/s)", "Force (kN)", "Stress use (%)"],
     bends.map((bend, index) => [cell(field(bend, "nodeId"), 0), cell(field(bend, "incomingEdgeId"), 0),
       cell(field(bend, "outgoingEdgeId"), 0), cell(field(bend, "velocityMS")), cell(field(bend, "forceMagnitudeN"), 3, 1e-3),
@@ -1328,18 +1405,43 @@ function renderHangers(out: HTMLElement, data: RecordData): void {
     })])]);
 }
 
-function renderNozzleRelief(out: HTMLElement, data: RecordData): void {
+function renderNozzleRelief(out: HTMLElement, data: RecordData): unknown {
   const evaluation = record(data.evaluation);
+  const stress = record(evaluation.stress);
+  const network = data.network as PipingNetwork | undefined;
+  // Command responses bypass normalizeBundle. Use the same evidence from
+  // the raw network, including compiler warnings from older engines.
+  const warnings = stress.warnings ?? [];
+  const issues = evaluation.issues ?? [];
+  const raw = Object.hasOwn(stress, "ignoredBendNodes") ? stress.ignoredBendNodes : stress.ignored_bend_nodes;
+  const bends = network && Array.isArray(network.nodes) && network.nodes.length &&
+    network.nodes.every(n => n && Number.isSafeInteger(n.id)) &&
+    Array.isArray(warnings) && warnings.every(w => typeof w === "string") &&
+    Array.isArray(issues) && issues.every(i => i && typeof i === "object")
+    ? ignoredBendEvidence(network, raw, warnings, issues)
+    : { nodes: [], damaged: true };
+  const review = nozzleBendNote(bends.nodes) ||
+    (bends.damaged ? "Invalid bend evidence. Recalculate before using nozzle loads." : "");
+  if (review) setText(out, "p", review + " No changes can be applied.", "issue-row warn");
   const rests = Array.isArray(field(data, "addedRests")) ? field(data, "addedRests") as number[] : [];
-  setText(out, "p", rests.length ? `Rest supports added at nodes ${rests.map((node) => `#${node}`).join(", ")}.`
+  setText(out, "p", rests.length ? `Trial rest supports at nodes ${rests.map((node) => `#${node}`).join(", ")}.`
     : "The search added no rest supports.", "result-summary");
-  const pumps = rows(field(record(evaluation.stress), "pumpChecks"));
+  const pumps = rows(field(stress, "pumpChecks"));
+  function check(p: RecordData) {
+    if (p.passed === false || (typeof p.ratio === "number" && p.ratio > 1) ||
+        rows(p.cases).some(c => c.passed === false)) return "Fail";
+    if (p.passed !== true || !Number.isFinite(p.ratio)) return "Unevaluated";
+    const approval = field(p, "requiresPurchaserApproval") === true;
+    if (review) return approval ? "Incomplete · Purchaser approval required" : "Incomplete";
+    return approval ? "Purchaser approval required" : "Pass";
+  }
   if (pumps.length) {
     resultTable(out, ["Pump", "API 610 basis", "Use (%)", "Check"], pumps.map((pump) => [cell(pump.label),
       pump.basis === "annexF" ? "Annex F" : pump.basis === "table5" ? "Table 5" : spacedLabel(pump.basis),
-      cell(pump.ratio, 1, 100), pump.requiresPurchaserApproval ? "Purchaser approval required" : verdict(pump.passed)]), [2]);
+      cell(pump.ratio, 1, 100), check(pump)]), [2]);
     renderWarnings(out, [...new Set(pumps.flatMap((pump) => Array.isArray(pump.diagnostics) ? pump.diagnostics : []))]);
   } else setText(out, "p", "The network returned no pump nozzle checks.", "empty-hint");
+  return !review && pumps.length && rests.length ? network : undefined;
 }
 
 function renderProvenance(out: HTMLElement, provenance: unknown): void {
@@ -1418,10 +1520,11 @@ export function renderCommandResult(command: NetworkCommand, payload: unknown, o
     case "solveCirsocResponseSpectrum": {
       const response = record(data.response);
       if (response.occasional) {
-        renderOccasional(out, record(response.occasional));
+        const review = showCoverage(out, "Spectrum", record(record(response.spectrum).modal));
+        renderOccasional(out, record(response.occasional), review);
         const spectrum = document.createElement("details");
         setText(spectrum, "summary", "Spectrum response");
-        renderSpectrum(spectrum, record(response.spectrum));
+        renderSpectrum(spectrum, record(response.spectrum), false);
         out.append(spectrum);
       } else {
         renderSpectrum(out, data);
@@ -1457,12 +1560,9 @@ export function renderCommandResult(command: NetworkCommand, payload: unknown, o
       renderHangers(out, data);
       if (rows(data.hangers).some((hanger) => field(hanger, "selectedSpring"))) updatedNetwork = field(data, "updatedNetwork");
       break;
-    case "relievePumpNozzles": {
-      renderNozzleRelief(out, data);
-      const rests = field(data, "addedRests");
-      if (Array.isArray(rests) && rests.length) updatedNetwork = data.network;
+    case "relievePumpNozzles":
+      updatedNetwork = renderNozzleRelief(out, data);
       break;
-    }
     case "sizeExpansionLoop":
       setText(out, "p", cell(data.summary), "result-summary");
       if (data.improved === true) updatedNetwork = data.network;

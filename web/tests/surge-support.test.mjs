@@ -13,7 +13,7 @@ function event() {
   const peak=i=>({nodeId:5,timeS:row.timesS[i],forceKn:[...row.forceKn[i]],momentKnm:[...row.momentKnm[i]]});
   return {timesS:[0,.5,1,3],supportHistory:[row],supportPeaks:[peak(0)],supportMomentPeaks:[peak(1)],
     reducedModes:1,supportSensitivity:[{nodeId:5,forceSensitive:false,momentSensitive:false,
-      reducedForcePeak:peak(0),reducedMomentPeak:peak(1),
+      reducedForcePeak:peak(0),reducedMomentPeak:{...peak(1),forceKn:[0,-1,0]},
       forceDifference:{timeS:.75,full:[0,1,0],reduced:[0,-1,0],magnitude:2,sensitive:true},
       momentDifference:{timeS:.25,full:[0,0,1],reduced:[0,0,1],magnitude:0,sensitive:false}}],
     supportModeCheck:"review",verificationIssues:["modeSensitive"],verified:false,frequenciesHz:[5,12]};
@@ -67,6 +67,11 @@ test("a single row carries the exact six loads, warnings, scope, direction and p
   assert.deepEqual([row.run_id,row.network_sha256,row.hydraulic_pass,row.stress_verified,row.stress_issues,
     row.load_mode_check,row.separation_time_s,row.review_only,row.load_side,row.scope,row.axes],
     [tr.run,tr.revision,"false","false","modeSensitive","review","0.2","true","onStructure","dynamicOnly","plantXYZ"]);
+  const massKeys=["modal_mass_x","modal_mass_y","modal_mass_z","modal_mass_target"];
+  assert.deepEqual(massKeys.map(k=>row[k]),["","","",""]);
+  h.modalMass={x:0,y:0.8999999999999999,z:1.23e-8,target:.9};
+  for(const item of [...parse(csv()),...parse(csv(1))])
+    assert.deepEqual(massKeys.map(k=>item[k]),["0","0.8999999999999999","1.23e-8","0.9"]);
   assert.throws(()=>csv(-1));assert.throws(()=>csv(3));
 });
 
@@ -156,6 +161,23 @@ test("select supports by tag, read one signed instant, transfer to structure, an
     catch(e){return e.status;}
   };
   assert.equal(verify(),1,"The hydraulic failure must remain visible at handoff");
+  const edited=JSON.parse(receipt);
+  assert.equal(edited.modal_mass_columns,true);
+  const mass=edited.resolved.modalMass;
+  for(const row of [...full,...parse(history),inv]) {
+    for(const key of ["x","y","z","target"])
+      assert.equal(row["modal_mass_"+key],String(mass[key]));
+  }
+  mass.x=mass.x===1?0:1;
+  await writeFile(join(dir,"receipt"),JSON.stringify(edited));
+  assert.equal(verify(),2,"A changed mass in an otherwise matching run must be detected");
+  await writeFile(join(dir,"receipt"),receipt);
+  const changeTarget=text=>text.replace(/,0\.9\r\n$/,",0.8\r\n");
+  for(const [key,text] of [["history",history],["sample",sample]]) {
+    await writeFile(join(dir,key),changeTarget(text));
+    assert.equal(verify(),2,"Contradictory modal target in "+key);
+    await writeFile(join(dir,key),text);
+  }
   await writeFile(join(dir,"history"),history.replace(/(\r\n5,1,[^,]+,)[^,]+,/,"$1"+"999,"));
   assert.equal(verify(),2);
   assert.deepEqual(vector(inv),vector(max).map(v=>-v||0));

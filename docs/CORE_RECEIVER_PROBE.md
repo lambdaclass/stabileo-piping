@@ -81,7 +81,13 @@ node experimental/transient-review/placed-receiver.mjs "$out/review.json"
 node experimental/transient-review/placed-receiver.mjs "$out/oblique.json"
 ```
 
-The probe accepts the simple unquoted public CSV layout. It checks the source record digest, recomputes the transformed rows and compares the recorded peaks. Add `--origin-only` to stop there. The native path reuses the previous probe's temporary offline build. It runs a synthetic portal with and without the moment contribution from the offset and records the applied load at every integration step. Exit 0 reproduces the observations, 1 reports a changed observation and 2 denotes refusal or a missing prerequisite.
+The probe accepts the simple unquoted public CSV layout. It checks the source record digest, recomputes the transformed rows and compares the recorded peaks. Add `--origin-only` to stop there. The native path reuses the previous probe's temporary offline build. It runs a synthetic portal with and without the moment contribution from the offset and records the applied load at every integration step. Both paths report the status of the original calculation separately from differences at the receiver.
+
+- Exit 0 requires agreement and clear source checks. It never authorizes transfer.
+- Exit 1 reports changed observations, incomplete evidence or a source requiring review. Read `origin.supportChecks`, `origin.modalMass`, the device checks and `changed` separately. Both public placements return 1 even when every mapped value agrees.
+- Exit 2 denotes invalid or contradictory evidence, refusal or a missing prerequisite.
+
+The probe checks the CSV flags on every row against the run and placement records. Unverified stress (including a pending branch factor), utilization above one, support sensitivity, hydraulic warnings, violations, failed checks and column separation all require review. Counts and peak utilization come from the record. A support trace alone cannot establish them. The [Python placement reader](CORE_SUPPORT_HISTORY.md) reports `review_required` separately and uses exit 0 for consistent files even when review is required.
 
 | Turn and receiver steps | Mapped rows reproduced | Instants checked including zero | Peak force lost | Largest added couple |
 |---|---:|---:|---:|---:|

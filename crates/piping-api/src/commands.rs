@@ -688,6 +688,7 @@ fn provenance_hydrotest() -> CodeProvenance {
         clause: "§302.3.5 / §345.2.1(a) / §345.4.2 (Hydrostatic Leak Test)".into(),
         scope: "Ambient water-filled cold sustained longitudinal stress screen (S_L_hydro <= 0.90 * Sy, a conservative project limit) and Barlow circumferential hoop stress check (P_T * D / (2 t_min) <= Sy, §345.2.1(a)) on the minimum wall of new uncorroded pipe (nominal less mill tolerance), with automatic B31.3-2022 §345.4.2 minimum test pressure P_T = 1.5 * P * max(S_T / S, 1) when omitted.".into(),
         exclusions: vec![
+            "An ignored bend holds all longitudinal checks. Unverified junction factors hold the incident runs. The hoop ratio is independent of both.".into(),
             "Pneumatic test rules (§345.5), hydrostatic elevation head variation across tall risers, and spring-hanger travel-stop pinning verification are excluded.".into(),
         ],
     }
@@ -1040,9 +1041,14 @@ fn surge_with_stress(
         )?);
     }
     // Per-leg load factors from the force histories at the piping's natural frequencies.
-    let mut modal_warnings = Vec::new();
-    let mut span_mesh_limited = false;
-    let mut computed: Option<(Vec<f64>, Vec<f64>)> = None;
+    struct ComputedDlf {
+        factors: Vec<f64>,
+        frequencies: Vec<f64>,
+        mass: piping_stress::dynamics::transient::ModalMass,
+        span_mesh_limited: bool,
+        warnings: Vec<String>,
+    }
+    let mut computed = None;
     if let (true, Some(check)) = (compute_dlf, stress) {
         if !(check.damping.is_finite() && (0.0..1.0).contains(&check.damping)) {
             return Err(format!("damping must be in [0, 1), got {}", check.damping));
@@ -1050,10 +1056,13 @@ fn surge_with_stress(
         if check.modes == 0 {
             return Err("modes must be at least 1".into());
         }
-        let modal = piping_stress::dynamics::solve_modal_piping(
-            network,
-            &piping_stress::dynamics::ModalOptions { num_modes: check.modes, ..Default::default() },
-        )?;
+        // This solve uses the first condition and default stress options,
+        // independently of the selected occasional or transient condition.
+        let options = piping_stress::dynamics::ModalOptions {
+            num_modes: check.modes,
+            ..Default::default()
+        };
+        let modal = piping_stress::dynamics::solve_modal_piping(network, &options)?;
         let freqs: Vec<f64> = modal.modes.iter().map(|m| m.frequency_hz).filter(|f| f.is_finite() && *f > 0.0).collect();
         if freqs.is_empty() {
             return Err("computeDlf: the modal analysis found no natural frequency".into());
@@ -1073,9 +1082,18 @@ fn surge_with_stress(
                 })
             })
             .collect();
-        span_mesh_limited = modal.span_mesh_limited;
-        modal_warnings = modal.warnings;
-        computed = Some((dlfs, freqs));
+        computed = Some(ComputedDlf {
+            factors: dlfs,
+            frequencies: freqs,
+            mass: piping_stress::dynamics::transient::ModalMass {
+                x: modal.cumulative_mass_ratio_x,
+                y: modal.cumulative_mass_ratio_y,
+                z: modal.cumulative_mass_ratio_z,
+                target: options.min_mass_participation,
+            },
+            span_mesh_limited: modal.span_mesh_limited,
+            warnings: modal.warnings,
+        });
     }
     if !options.record_leg_forces {
         surge.leg_force_times_s.clear();
@@ -1115,7 +1133,7 @@ fn surge_with_stress(
     }
     let cond = select_condition(network, check.condition_index)?;
     let load_case = match &computed {
-        Some((dlfs, _)) => OccasionalLoadCase {
+        Some(ComputedDlf { factors: dlfs, .. }) => OccasionalLoadCase {
             name: format!(
                 "Water hammer (computed DLF, max {:.2})",
                 dlfs.iter().fold(0.0_f64, |m, d| m.max(*d))
@@ -1132,16 +1150,16 @@ fn surge_with_stress(
         },
     };
     let mut occasional = solve_occasional(network, &cond, &load_case, &check.options.clone().unwrap_or_default())?;
-    if span_mesh_limited {
+    if computed.as_ref().is_some_and(|d| d.span_mesh_limited) {
         occasional.invalidate_for_mesh_limit();
     }
     if let Value::Object(map) = &mut data {
         map.insert("surgeLoadCase".into(), serde_json::to_value(&load_case).map_err(|e| e.to_string())?);
-        if let Some((dlfs, freqs)) = &computed {
+        if let Some(dlf) = &computed {
             let legs: Vec<Value> = surge
                 .legs
                 .iter()
-                .zip(dlfs)
+                .zip(&dlf.factors)
                 .map(|(leg, d)| {
                     serde_json::json!({
                         "startNode": leg.start_node,
@@ -1153,7 +1171,13 @@ fn surge_with_stress(
                 .collect();
             map.insert(
                 "dynamicLoadFactors".into(),
-                serde_json::json!({ "legs": legs, "frequenciesHz": freqs, "damping": check.damping, "spanMeshLimited": span_mesh_limited, "warnings": modal_warnings }),
+                serde_json::json!({
+                    "legs": legs, "frequenciesHz": dlf.frequencies, "damping": check.damping,
+                    "modalMass": dlf.mass,
+                    "modalConditionId": network.conditions.first().map(|c| &c.id),
+                    "stressConditionId": cond.id,
+                    "spanMeshLimited": dlf.span_mesh_limited, "warnings": dlf.warnings
+                }),
             );
         }
         map.insert("occasionalStress".into(), serde_json::to_value(&occasional).map_err(|e| e.to_string())?);
@@ -1796,9 +1820,9 @@ pub fn describe_tools() -> Value {
                             "description": "Optional occasional stress check of the surge leg forces.",
                             "properties": {
                                 "dynamicLoadFactor": { "type": "number", "minimum": 0, "description": "Zero skips the static check with timeHistory. DLF on the peak leg forces (default 2, a suddenly applied step)." },
-                                "timeHistory": { "type": "boolean", "description": "Return structuralHistory separately from the static occasional check. Inspect verified and verificationIssues for stress, supportModeCheck for reaction loads and damperModeCheck for viscous devices." },
+                                "timeHistory": { "type": "boolean", "description": "Return structuralHistory separately from the static occasional check. Inspect verified and verificationIssues for stress, supportModeCheck for reaction loads and damperModeCheck for viscous devices. Without a smaller modal basis stress stays unverified (modeNotCompared). When a requested trace is omitted, structuralHistory.recordingOmissions lists nodeId, quantity (probeMotion or supportHistory) and reason (sampleLimit, stationUnavailable, nonFiniteMotion, noReaction or incompleteHistory). An omitted trace does not imply zero motion or load." },
                                 "recordProbeMotion": { "type": "boolean", "description": "With timeHistory, return dynamic translationM [X,Y,Z] in metres for the hydraulic history nodes on structuralHistory.timesS. A trimmed corner uses its bend midpoint. Omitted with a warning above 250000 node-time samples." },
-                                "recordSupportHistory": { "type": "boolean", "default": false, "description": "Requires timeHistory and explicit options.historyNodes. structuralHistory.supportHistory reports the dynamic reaction of each selected support on the pipe in global XYZ, excluding SUS. Each row has nodeId, timesS at structural interval midpoints, simultaneous forceKn and momentKnm. Free nodes are omitted. Omitted with a warning above 250000 node-time samples." },
+                                "recordSupportHistory": { "type": "boolean", "default": false, "description": "Requires timeHistory and explicit options.historyNodes. structuralHistory.supportHistory reports the dynamic reaction of each selected support on the pipe in global XYZ, excluding SUS. Each row has nodeId, timesS at structural interval midpoints, simultaneous forceKn and momentKnm. A free probe with a snubber can still report a reaction. Missing reactions have reason noReaction. All histories of this quantity are omitted above 250000 node-time samples." },
                                 "dampers": { "type": "array", "description": "Viscous dampers to ground for timeHistory. The model's snubbers are rigid and always included.", "items": { "type": "object", "required": ["nodeId","axis","dampingNsM"], "properties": {
                                     "nodeId": {"type":"integer","minimum":0},
                                     "axis": {"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
@@ -1978,7 +2002,7 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "checkPipelineCode",
-                "description": "Check a line against a pipeline code on the 3D beam FEA: ASME B31.4-2012 (liquids) or ASME B31.8-2014 (gas). Returns per edge the hoop stress, required wall, allowed design pressure, the restrained or unrestrained longitudinal, combined and expansion checks with clause, stress, allowable and ratio, and the verdict. Unrestrained expansion checks identify the governing range between states.",
+                "description": "Check a line against a pipeline code on the 3D beam FEA: ASME B31.4-2012 (liquids) or ASME B31.8-2014 (gas). Returns per edge the hoop stress, required wall, allowed design pressure, the restrained or unrestrained longitudinal, combined and expansion checks with clause, stress, allowable and ratio, and the verdict. Unrestrained expansion checks identify the governing range between states. Ignored bend radii withhold verification. Unverified junction factors affect the beam checks except for restrained B31.4 (sifCheckApplies=false). Neither changes the pressure-wall formula.",
                 "provenance": provenance_pipeline(piping_stress::pipeline_codes::PipelineCode::B31_4),
                 "inputSchema": {
                     "type": "object",
@@ -2301,7 +2325,7 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "solveHydrotest",
-                "description": "Verify ambient water-filled hydrostatic testing per ASME B31.3 §302.3.5 / §345 (S_L_hydro <= 0.90 * Sy and hoop stress <= Sy). Automatically computes the §345.4.2 recommended test pressure from operating condition 0 when testPressurePa is omitted.",
+                "description": "Screen ambient water-filled hydrostatic testing (longitudinal project limit 0.90 * Sy and hoop stress <= Sy). Automatically computes the §345.4.2 recommended test pressure from operating condition 0 when testPressurePa is omitted. Check verified and each longitudinalVerified flag. A ratio over 1 still fails when geometry review is pending.",
                 "provenance": provenance_hydrotest(),
                 "inputSchema": {
                     "type": "object",
@@ -3157,7 +3181,7 @@ pub fn execute(cmd: Command) -> CommandResponse {
             };
             match solve_stress(&network, &opts) {
                 Ok(res) => match res.pipeline {
-                    Some(p) => {
+                    Some(mut p) => {
                         let occasional_results = match piping_stress::pipeline_codes::check_pipeline_occasional(
                             &network,
                             &opts,
@@ -3167,7 +3191,14 @@ pub fn execute(cmd: Command) -> CommandResponse {
                             Ok(r) => r,
                             Err(message) => return CommandResponse::Error { message, details: None },
                         };
-                        let all_passed = p.passed && occasional_results.iter().all(|r| r.passed);
+                        // Report the pipeline checks, not the separate B31.3 verdict.
+                        // Retain every geometry hold, even outside the governing case.
+                        for case in &occasional_results {
+                            p.geometry.ignored_bend_nodes.extend(&case.geometry.ignored_bend_nodes);
+                            p.geometry.unverified_sif_nodes.extend(&case.geometry.unverified_sif_nodes);
+                        }
+                        p.verified &= res.converged && occasional_results.iter().all(|r| r.verified);
+                        p.passed &= p.verified && occasional_results.iter().all(|r| r.passed);
                         let mut data = match serde_json::to_value(&p) {
                             Ok(v) => v,
                             Err(e) => return CommandResponse::Error { message: e.to_string(), details: None },
@@ -3179,13 +3210,10 @@ pub fn execute(cmd: Command) -> CommandResponse {
                                     .map(|r| r.max_ratio)
                                     .fold(p.max_ratio, f64::max);
                                 map.insert("occasional".into(), json!(occasional_results));
-                                map.insert("passed".into(), json!(all_passed));
                                 map.insert("maxRatio".into(), json!(max_ratio));
                                 map.insert("steadyMaxRatio".into(), json!(p.max_ratio));
                             }
                             map.insert("converged".into(), json!(res.converged));
-                            // A verdict on a stress solve that did not converge proves nothing.
-                            map.insert("passed".into(), json!(all_passed && res.converged));
                             map.insert("maxDisplacementM".into(), json!(res.max_displacement_m));
                             map.insert("solverWarnings".into(), json!(res.warnings));
                             map.insert("provenance".into(), json!(provenance_pipeline(code)));

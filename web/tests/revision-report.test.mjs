@@ -169,3 +169,14 @@ test("every quantity carries its full unit and reaction reversals are listed bef
   assert.deepEqual(r.reversals.map(x => x.metric), ["moment", "movement"]);
   assert.match(changeReportHtml(r), /<td class="num">\+1<\/td><td class="num">−1<\/td><td>kN·m<\/td>/);
 });
+
+test("a held bend identifies the revision and affected nodes", () => {
+  const after = bundle();
+  after.evaluation.stress.ignoredBendNodes = [3, 17];
+  const revision = report(bundle(), after);
+  after.evaluation.stress.ignoredBendNodes.pop();
+  assert.deepEqual(revision.current.ignoredBendNodes, [3, 17]);
+  const html = changeReportHtml(revision);
+  assert.match(html, /Ignored bend radii.*N3, N17/);
+  assert.match(html, /incomplete or unverified/);
+});

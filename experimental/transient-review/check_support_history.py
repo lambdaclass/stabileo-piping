@@ -11,7 +11,7 @@ import re
 import struct
 import sys
 
-from check_loads import ISSUES, check_request, unique_keys
+from check_loads import MASS_COLUMNS, MassColumns, check_request, modal_evidence, unique_keys, valid_history_issues
 
 HEADER = ("node_id sample time_s fx_kn fy_kn fz_kn mx_knm my_knm mz_knm load_side axes scope "
           "clock full_modes history_rows export_rows hydraulic_pass column_separation separation_time_s "
@@ -67,8 +67,7 @@ def retained(stream, node):
     issues = r["stress_issues"]
     require(isinstance(issues, str) and r["stress_verified"] is (not issues), "inconsistent stress evidence")
     codes = issues.split("|") if issues else []
-    require(len(codes) == len(set(codes)) and set(codes) <= ISSUES | {"unknownIssue", "unverified"}
-            and ("unverified" not in codes or len(codes) == 1), "invalid stress evidence")
+    require(valid_history_issues(codes), "invalid stress evidence")
 
     check_request(r)
     histories = r["support_histories"]
@@ -83,8 +82,11 @@ def retained(stream, node):
         by_node[n] = h
     require(node in by_node, "expected support absent")
     h = by_node[node]
-    if h["load_mode_check"] == "notCompared":
-        require(not loads["supports"] and "modeSensitive" not in codes, "unexpected modal comparison")
+    if h["full_modes"] == 1 or h["load_mode_check"] == "notCompared":
+        require("modeNotCompared" in codes, "missing modal stress hold")
+    if "modeNotCompared" in codes:
+        require(not loads["supports"] and "modeSensitive" not in codes and
+                h["load_mode_check"] in ("notCompared", "unknown"), "unexpected modal comparison")
     elif h["load_mode_check"] != "unknown":
         require(h["full_modes"] > 1 and loads["supports"] >= 2 * len(histories), "missing modal comparison")
     return r, h
@@ -92,15 +94,17 @@ def retained(stream, node):
 
 def rows(stream):
     reader = csv.reader(stream, strict=True)
-    require(next(reader, None) == HEADER, "invalid history schema or units")
+    header = next(reader, None)
+    require(header in (HEADER, HEADER + MASS_COLUMNS), "invalid history schema or units")
     for cells in reader:
-        require(len(cells) == len(HEADER), "ragged history")
-        yield dict(zip(HEADER, cells))
+        require(len(cells) == len(header), "ragged history")
+        yield dict(zip(header, cells))
 
 
 def inspect(expected_run, history, side, node, sample=None):
     require(side in SIDES and count(node), "invalid expected side or node")
     r, h = retained(expected_run, node)
+    mass = MassColumns(r)
     flags, total = r["hydraulics"], h["rows"]
     expected = dict(node_id=str(node), load_side=side, axes="plantXYZ", scope="dynamicOnly", clock="midpoint",
                     full_modes=str(h["full_modes"]), history_rows=str(total), export_rows=str(total),
@@ -114,6 +118,7 @@ def inspect(expected_run, history, side, node, sample=None):
         single = rows(sample)
         selected = next(single, None)
         require(selected and next(single, None) is None and selected["export_rows"] == "1", "expected one sample")
+        mass.check(selected)
         selected["export_rows"] = str(total)
 
     digest = hashlib.sha256()
@@ -121,6 +126,7 @@ def inspect(expected_run, history, side, node, sample=None):
     dt = r["resolved"]["timeStepS"] if "resolved" in r else None
     previous, index = 0.0, 0
     for index, row in enumerate(rows(history), 1):
+        mass.check(row)
         if index == 1:
             onset = row["separation_time_s"]
             require((decimal(onset) if onset else None) == flags["separation_time_s"], "separation time mismatch")
@@ -146,14 +152,17 @@ def inspect(expected_run, history, side, node, sample=None):
 
     ratio = r["network_peak_stress_ratio"]
     over = None if ratio is None else ratio > 1
-    review = (over is not False or not r["stress_verified"] or h["load_mode_check"] != "withinThreshold"
+    evidence, modal_review = modal_evidence(r, mass)
+    review = (modal_review
+              or over is not False or not r["stress_verified"] or h["load_mode_check"] != "withinThreshold"
               or not flags["pass"] or flags["column_separation"] or bool(flags["warnings"] or flags["violations"]))
     return dict(valid=True, expected_run_matched=True, node_id=node, load_side=side, history_rows=index,
                 sample_matched=True if sample is not None else None, full_modes=h["full_modes"],
-                load_mode_check=h["load_mode_check"], stress_verified=r["stress_verified"], over_limit=over,
+                load_mode_check=h["load_mode_check"], stress_verified=r["stress_verified"],
+                stress_issues=r["stress_issues"], over_limit=over,
                 hydraulic_pass=flags["pass"], column_separation=flags["column_separation"],
                 warnings=flags["warnings"], violations=flags["violations"], review_required=review,
-                transfer_authorized=False, scope=SCOPE)
+                transfer_authorized=False, scope=SCOPE, **evidence)
 
 
 class Parser(argparse.ArgumentParser):

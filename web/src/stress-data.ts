@@ -1,4 +1,4 @@
-import type { PipingNetwork, StressSectionData } from "./types";
+import type { PipingNetwork, PipingNode, StressSectionData, Vec3 } from "./types";
 
 // Edits of the model's stress data when runs are split, joined or removed. Its entries are keyed
 // by run and point id: a piece without them would fall back to the catalogue wall, no allowance
@@ -36,6 +36,86 @@ const caseRuns = (net: PipingNetwork): Keyed[] =>
 /** A run that is one chord of an imported elbow arc, which cannot be split or joined. */
 export function isArcPiece(net: PipingNetwork, edgeId: number): boolean {
   return net.stressData?.sections?.[String(edgeId)]?.bendArc !== undefined;
+}
+
+/** Preserve the direction of the straight approaches to a physical arc.
+ * Reorienting one would require reconstructing the bend and its stations. */
+export function importedBendEdits(net: PipingNetwork, nodes: ReadonlyMap<number,PipingNode>) {
+  const stations = new Map<number,string>();
+  const ends = new Set<number>();
+  const interior = new Set<number>();
+  const approaches = new Map<number,{edge:number; station:number}[]>();
+  const data = net.stressData;
+  const chords = new Set<number>();
+  if (Array.isArray(data?.ciiBends)) for (const bend of data.ciiBends) {
+    if (Array.isArray(bend?.chords)) for (const id of bend.chords) chords.add(id);
+    for (const id of Object.keys(bend?.stations ?? {}))
+      stations.set(Number(id), "Coordinates of an imported bend station are locked.");
+  }
+  if (data?.sections || chords.size) for (const { id, from, to } of net.edges) {
+    if (!isArcPiece(net, id) && !chords.has(id)) continue;
+    for (const node of [from,to]) {
+      stations.set(node, "Coordinates on imported bend E" + id + " are locked.");
+      if (ends.has(node)) interior.add(node);
+      ends.add(node);
+    }
+  }
+  // A branch attached to an intermediate chord station is not a tangent.
+  if (ends.size) for (const { id, from, to, kind } of net.edges) {
+    if (kind.kind !== "pipe") continue;
+    for (const station of [from,to]) {
+      const peer = station === from ? to : from;
+      if (!ends.has(station) || interior.has(station) || stations.has(peer)) continue;
+      const list = approaches.get(peer) ?? [];
+      list.push({edge:id,station});
+      approaches.set(peer,list);
+    }
+  }
+
+  function tangentIssue(id: number, position: Vec3, blocked?: ReadonlyMap<number,unknown>) {
+    const runs = approaches.get(id);
+    if (!runs) return;
+    const old = nodes.get(id)!.position;
+    if (old.every((x,j)=>x===position[j])) return;
+    for (const {edge,station} of runs) {
+      // A movement of the station itself already blocks the entire edit.
+      if (blocked?.has(station)) continue;
+      const origin = nodes.get(station)?.position;
+      if (!origin || !sameRay(origin,old,position))
+        return `E${edge} at N${station} joins an imported bend. Move N${id} along the existing pipe without reversing it.`;
+    }
+  }
+  // Joining two nearly collinear runs replaces the immediate neighbour of
+  // each tangent with the far end of the other run. Check both rays before
+  // removing the point. The ordinary join angle tolerance is too loose here.
+  function joinIssue(id: number, a: number, b: number) {
+    if (stations.has(id)) return "is a station of an imported bend.";
+    for (const {edge,station} of approaches.get(id) ?? []) {
+      const origin = nodes.get(station)?.position;
+      const old = nodes.get(id)?.position;
+      const next = nodes.get(station === a ? b : a)?.position;
+      if (!origin || !old || !next || !sameRay(origin,old,next))
+        return `would change the direction of E${edge} at imported bend N${station}. Keep the point or align both runs.`;
+    }
+  }
+  return {stations,tangentIssue,joinIssue};
+}
+
+// Scale on the largest component. A zero component stays exactly zero.
+// Allow subtraction and scaling roundoff when entering oblique coordinates.
+function sameRay(origin: Vec3, old: Vec3, next: Vec3): boolean {
+  const d = old.map((v,i)=>v-origin[i]);
+  const k = d.reduce((k,v,i)=>Math.abs(v)>Math.abs(d[k]) ? i : k,0);
+  const scale = (next[k]-origin[k])/d[k];
+  if (!Number.isFinite(scale) || scale<=0) return false;
+  const roundoff = (i:number) => Math.abs(next[i])+Math.abs(origin[i])+
+    scale*(Math.abs(old[i])+Math.abs(origin[i]));
+  return d.every((v,i)=>{
+    if (v===0) return next[i]===origin[i];
+    const error = Math.abs((next[i]-origin[i])-scale*v);
+    const bound = 4*Number.EPSILON*(roundoff(i)+Math.abs(v/d[k])*roundoff(k));
+    return Number.isFinite(bound) && error<=bound;
+  });
 }
 
 const withoutBend = (s: StressSectionData): StressSectionData => {

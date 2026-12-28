@@ -12,6 +12,7 @@
 use piping_ir::{NodeId, PipingNetwork, SupportKind};
 
 use crate::coupled::{evaluate_coupled, CoupledConstraints, CoupledEvaluation, IssueSeverity};
+use crate::support_opt::SupportLocks;
 
 /// Friction of the rest supports placed here (steel on steel).
 pub const RELIEF_REST_FRICTION: f64 = 0.3;
@@ -83,6 +84,14 @@ pub fn relieve_pump_nozzle_loads(
 ) -> Result<NozzleRelief, String> {
     let mut network = net.clone();
     let mut evaluation = evaluate_coupled(&network, constraints)?;
+    // Do not optimize nozzle loads on a different stiffness model. Return
+    // the original checks, including any overloads, for engineering review.
+    if !evaluation.stress.ignored_bend_nodes.is_empty() {
+        return Ok(NozzleRelief { network, evaluation, added_rests: Vec::new() });
+    }
+    // A rest at a declared bend would replace the arc by a straight corner.
+    // Equal failure counts cannot distinguish that change from a resolved span.
+    let locks = SupportLocks::new(net, &[]);
     let mut added_rests = Vec::new();
     // The first state in which every pump passed (possibly only under Annex F): if Table 5
     // is never reached, the extra supports bought nothing and this is what is returned.
@@ -91,7 +100,9 @@ pub fn relieve_pump_nozzle_loads(
     while !pumps_settled(&evaluation) && added_rests.len() < max_rests {
         let current = score(&evaluation);
         let mut best: Option<(NodeId, (usize, f64, f64), PipingNetwork, CoupledEvaluation)> = None;
-        for node in network.nodes.iter().filter(|n| matches!(n.support, SupportKind::Free)) {
+        for node in network.nodes.iter()
+            .filter(|n| matches!(n.support, SupportKind::Free) && !locks.contains(n.id))
+        {
             let mut trial = network.clone();
             if let Some(n) = trial.nodes.iter_mut().find(|n| n.id == node.id) {
                 n.support = SupportKind::Rest {
@@ -102,6 +113,9 @@ pub fn relieve_pump_nozzle_loads(
             let Ok(ev) = evaluate_coupled(&trial, constraints) else {
                 continue;
             };
+            if !ev.stress.ignored_bend_nodes.is_empty() {
+                continue;
+            }
             let s = score(&ev);
             if s.0 > current.0 {
                 continue;

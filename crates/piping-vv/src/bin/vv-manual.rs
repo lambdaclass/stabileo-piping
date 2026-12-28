@@ -250,8 +250,8 @@ const SUITES: &[Suite] = &[
         id: "calculix_references",
         package: "piping-stress",
         class: Class::CodeToCode,
-        title: "Own models solved with CalculiX 2.24",
-        referent: "CalculiX CrunchiX 2.24 with 3D solid elements, run by `tests/data/calculix/generate.py` on two mesh densities. A four-leg DN 100 line in space on spring hangers and on one-way rests (weight, uniform heating, anchor movement, lift-off) and its natural frequencies. 90° elbows with tangents, whose flexibility factor is compared with the two ASME B31J-2017 gives for them (1.65/h and Note (3) 1.3/h), also under pressure (Note (4)): the solid model lies between both. Unreinforced branches on a header, whose flexibility factors are compared with Sketch 2.3.",
+        title: "CalculiX 2.24 models and derived mixed-support references",
+        referent: "CalculiX CrunchiX 2.24 with 3D solid elements, run by `tests/data/calculix/generate.py` on two mesh densities. A four-leg DN 100 line in space on spring hangers and on one-way rests (weight, uniform heating, anchor movement, lift-off) and its natural frequencies. Direct mixed-support rows use 40 linear static runs from mixed.py on two meshes with enumerated seat states. Separate derived rows use superposition of these stored linear fields with the N7 reaction treated as an applied force. They reuse the original runs. 90° elbows with tangents, whose flexibility factor is compared with the two ASME B31J-2017 gives for them (1.65/h and Note (3) 1.3/h), also under pressure (Note (4)): the solid model lies between both. Unreinforced branches on a header, whose flexibility factors are compared with Sketch 2.3.",
     },
     Suite {
         id: "epanet_reference",

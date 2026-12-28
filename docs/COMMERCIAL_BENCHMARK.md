@@ -29,6 +29,58 @@ The XML importer rejects an explicit displacement component that would collide w
 
 These checks apply to the commercial XML comparison. Neutral-file import and the separate geometric diagnostic have their own load conventions. The synthetic regressions exercise failure handling. An export pair still requires independent checks of what was modeled and loaded.
 
+### Follow signed case differences
+
+Reports can list a difference before either operand. The reviewer resolves
+the operand cases first and keeps the report order for display and export.
+A missing or withheld case supplies no rows to a dependent difference.
+The notes identify cycles and cases blocked by a cycle. The existing limit
+of eight nested differences applies in either order.
+
+Where a difference has no printed global force report, the end action note
+lists the actual printed cases with their signs. In the [synthetic
+example](../web/tests/commercial-difference-order.test.mjs),
+`L7 = L6 - L3`, `L6 = L5 - L2` and `L3 = L1 - L2`. Read
+`+L5 -L2 -L1 +L2` as the signed contributions at the **same directed end**.
+The X reference at N10 is −1 kN. The repeated L2 entries show both paths
+through the reports. These are synthetic arithmetic and coverage checks.
+Acceptance requires independent engineering review.
+
+### Check friction before reading a reaction difference
+
+The XML pair does not give the replay a per-case friction multiplier.
+Inspect the active case, its notes and the settings in the downloaded
+report. The base replay can infer zero only when each imported vertical
+rest with positive friction has one identifiable restraint row on the
+expected axis, at least one carries weight, and the loaded rests show
+no horizontal force under the existing reporting thresholds. A
+non-sliding system can show the same pattern. This inference needs
+confirmation from the case settings.
+
+A missing, duplicated or differently labelled row keeps the input
+friction and identifies the first affected node. Check the complete
+restraint report, even if the same node is missing from every case.
+A sustained case requires an operating case at the same pressure and
+with the same friction basis. Check a withheld sustained case before
+using a dependent expansion difference. The **Zero friction** sensitivity
+is an explicit override and has its own note.
+
+The [synthetic XML checks](../web/tests/commercial-friction-evidence.test.mjs)
+exercise Y and Z vertical and partial restraint tables. Their invented
+values and restraint labels do not establish a licensed exporter’s
+behaviour.
+
+### Check the replay settings
+
+Open **Replay settings** above the results. The printable report shows the same evidence. The JSON preserves the numbers in `replayBasis` for both a baseline run and a trial run. These settings can affect every reported displacement. The replay uses numbered weight cases with optional hanger preset and a fully mapped pressure term if present. It excludes repeated terms, forces, imposed displacements, thermal loads and combinations from these two inferences.
+
+- Gravity uses the largest absolute component of the summed restraint forces in each eligible sustained report with a resultant. Conflicting directions stop the replay. Without a resultant the importer uses its restraint-code fallback. The comparison uses that same axis and flags the assumption for review. Check the signed sum in the export axes (N) against the actual load case. A nearly tied pair of components, reversed sign or very small resultant can still pick an axis. The selector does not verify the model weight.
+- The elongation diagnostic uses eligible operating or sustained cases with pressure. Check the supplied pressure and the displacement coverage. A skipped case with incomplete pressure data cannot contribute samples. The case rows give the pressure slot, contributing span count and upper median of axial elongation divided by closed-cylinder pressure strain. The upper median over **all spans pooled** above 0.5 turns on Bourdon. When the single-case choices disagree, the panel opens with a warning. Without a sample, pressure elongation defaults to off. The reference translations also enter the comparison, so their agreement is not an independent check of this choice.
+- The 2022 bend options use the CODE attribute on compared stress reports or their elements. XML comments and skipped stress cases supply no edition. Only explicit B31.3-2018 and B31.3-2022 are supported. Spacing around the hyphen is optional. Other standards, unsupported years, ambiguous labels and conflicting explicit editions stop the replay. An undated B31.3 table or missing CODE is listed separately. One explicit edition supplies the bend options for the entire replay. Without any explicit year, the default bend options remain in effect and the edition stays unknown. Check the printed options against the source job.
+- A difference such as `CASE 3 (EXP) L3=L1-L2` must assign the result to its own case number. A conflicting assignment withholds the difference and any dependent comparisons.
+
+These are consistency checks on the files. They cannot establish which settings were actually used in a commercial run. The public DEMO has invented reference values. L2 gives ΣF = (0, −3400, 0) N and an upper median of 9.20508 over six spans. L2 and L3 give no year. Keep the comparison on hold even though the stretch heuristic selected on. Run `node --test tests/commercial-case-isolation.test.mjs` from `web/` after rebuilding WASM to reproduce the controlled changes.
+
 ## Compare report coverage
 
 Use **Review report coverage** to jump to affected cases. For each family of nonempty reports the comparison uses the largest printed case as a reference, with ties going to the lowest case number. It compares displacement nodes, restraints by node and type including repeated rows, and directed element pairs separately for stress and global forces. Equal row counts alone can hide a changed location. A difference can reflect intentional filtering. Check the scope of both cases before interpreting the results. The comparison cannot detect rows missing from every case, or infer the intended scope of an empty or absent report.

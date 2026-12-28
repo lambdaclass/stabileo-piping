@@ -198,6 +198,7 @@ export function commandInputs(
       } });
     }
     case "solveCirsocResponseSpectrum": {
+      const modes = number("Number of modes", 12, 1, "1");
       const site = cirsocSite(1);
       const direction = select("Ground excitation direction", HORIZONTAL_DIRECTIONS);
       const rule = select("Combination", [["cqc", "CQC"], ["srss", "SRSS"]]);
@@ -208,7 +209,7 @@ export function commandInputs(
       note("The occasional check uses the first operating condition and has no missing-mass term.");
       return () => {
         const [x, y] = directionVector(direction.value);
-        return { command, site: site(), directionXy: [x, y], combinationRule: rule.value,
+        return { command, modalOptions: { numModes: modes.valueAsNumber }, site: site(), directionXy: [x, y], combinationRule: rule.value,
           ...(occasional.checked ? { occasionalCheck: true, kFactor: Number.isFinite(k.valueAsNumber) ? k.valueAsNumber : 1.33 } : {}) };
       };
     }
@@ -219,6 +220,7 @@ export function commandInputs(
       return () => ({ command, spec: { velocity: { mode: "uniform", velocity_m_s: speed.valueAsNumber }, dlf: factor.valueAsNumber } });
     }
     case "solveResponseSpectrum": {
+      const modes = number("Number of modes", 12, 1, "1");
       const direction = select("Excitation direction", DIRECTIONS);
       const rule = select("Combination", [["cqc", "CQC"], ["srss", "SRSS"]]);
       const curve = document.createElement("textarea");
@@ -237,7 +239,7 @@ export function commandInputs(
           }
           return { periodS, saG };
         });
-        return { command, spectrum: { points: points.length ? points : undefined, direction: directionVector(direction.value), combinationRule: rule.value } };
+        return { command, modalOptions: { numModes: modes.valueAsNumber }, spectrum: { points: points.length ? points : undefined, direction: directionVector(direction.value), combinationRule: rule.value } };
       };
     }
     case "solveThermal": {

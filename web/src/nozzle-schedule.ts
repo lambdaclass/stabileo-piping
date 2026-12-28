@@ -1,8 +1,21 @@
 import type { Cell, ReportTable } from "./reports.ts";
-import type { NozzleLoad, PipingBundle, PipingNetwork } from "./types.ts";
+import type { NozzleLoad, PipingBundle, PipingNetwork, PumpCase } from "./types.ts";
 import type { Units } from "./units.ts";
 import { sha256Hex } from "./offline/snapshot.ts";
 import { snapshotNetwork } from "./history.ts";
+
+/** An omitted bend changes the stiffness model for the entire solve. */
+export function nozzleBendNote(nodes?: readonly number[]) {
+  return nodes?.length
+    ? "Ignored bend radii at " + nodes.map(id => "N" + id).join(", ") + ". Recalculate before using nozzle loads."
+    : "";
+}
+
+/** Keep ratios, Annex F requirements and failures in trial exports. A
+ * computed pass in the simplified model cannot approve the nozzle loads. */
+export function reviewedPumpCase(c: PumpCase, nodes?: readonly number[]): PumpCase & { geometryHeld?: true } {
+  return nodes?.length && c.passed === true ? { ...c, passed: null, geometryHeld: true } : c;
+}
 
 export function vesselPoints(network: PipingNetwork) {
   const pumpNodes = new Set(network.edges.filter(e => e.kind.kind === "pump").flatMap(e => [e.from, e.to]));
@@ -12,6 +25,7 @@ export function vesselPoints(network: PipingNetwork) {
 /** Exact, simultaneous pipe-on-equipment vectors, global SI. Build the
  * indexes once per bundle. Never synthesize a row from support envelopes. */
 export function nozzleCases({ network, evaluation: { stress } }: PipingBundle) {
+  const geometryNote = nozzleBendNote(stress.ignoredBendNodes);
   const sets = stress.nozzleLoadSets ?? [];
   const conditions = network.conditions.length ? network.conditions.map(c => c.id) : ["DEFAULT"];
   const variants = [false, true].flatMap(repeat => conditions.flatMap(id => {
@@ -40,7 +54,7 @@ export function nozzleCases({ network, evaluation: { stress } }: PipingBundle) {
           const note = !valid ? "Unavailable" : !set?.converged ? "Unconverged" :
             set.initialStiffnessOnly ? "Initial stiffness" : "";
           const label = (operating ? "OPE" : "SUS") + (split ? " · " + basis : "");
-          yield { id, repeat, label, basis, operating, note, load: valid ? load : undefined };
+          yield { id, repeat, label, basis, operating, note, geometryNote, load: valid ? load : undefined };
         }
       }
     }
@@ -68,12 +82,13 @@ export function nozzleSchedule(bundle: PipingBundle, u: Units, vessels: Readonly
   const rows: Cell[][] = [];
   const cases = nozzleCases(bundle);
   for (const port of ports) {
-    for (const {id, repeat, label, note, load} of cases(port.node, port.pump)) {
+    for (const {id, repeat, label, note, geometryNote, load} of cases(port.node, port.pump)) {
+      const review = [note, geometryNote].filter(Boolean).join(" · ");
       const values = [load?.fx, load?.fy, load?.fz, load?.mx, load?.my, load?.mz];
       rows.push([{ text: port.tag }, { text: port.name }, { text: "N" + port.node, nozzleNode: port.node },
         { text: id }, { text: label }, { text: repeat ? "μ = 0" : "Model" },
         ...values.map((v, i) => ({ text: load ? u.fmt(i < 3 ? "force" : "moment", v, 4) : "—" })),
-        { text: note || "—", tone: note ? "warn" : "muted" }]);
+        { text: review || "—", tone: review ? "warn" : "muted" }]);
     }
   }
   const hasNotes = rows.some(row => row.at(-1)?.tone === "warn");

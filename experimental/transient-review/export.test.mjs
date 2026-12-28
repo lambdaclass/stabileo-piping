@@ -72,6 +72,13 @@ test("external consumer keeps the revision, stress and modal checks separate", a
   const original = await runRecord();
   const linked = await read(reactions, devices, timeline, original);
   assert.equal(linked.expected_run_matched, true);
+  const edited = JSON.parse(original);
+  assert.equal(edited.resolved.damperModeCheck, linked.comparisons.dampers);
+  assert.equal(linked.damper_mode_check, linked.comparisons.dampers);
+  edited.resolved.damperModeCheck = linked.comparisons.dampers === "review" ? "withinThreshold" : "review";
+  const mismatch = await check(reactions, devices, JSON.stringify(edited));
+  assert.equal(mismatch.status, 2);
+  assert.match(mismatch.stderr, /damper comparison mismatch/);
   assert.equal((await check(reactions, devices, original, original)).status, 2);
   assert.equal((await check(reactions, original)).status, 2);
   assert.equal(linked.timeline.samples, timeline.trim().split("\r\n").length - 1);
@@ -107,8 +114,11 @@ test("external consumer keeps the revision, stress and modal checks separate", a
   assert.equal((await check(reactions,coarse)).status,2);
   assert.equal((await check(coarse,timeline)).status,2);
   await solve(1,16);
-  const single = await read(await get("damper loads"));
+  const single = await read(await get("damper loads"), await get("timeline"), await runRecord());
   assert.equal(single.comparisons.dampers,"notCompared");
+  assert.equal(single.damper_mode_check,"notCompared");
+  assert.equal(single.stress_verified,false);
+  assert.match(single.stress_issues,/modeNotCompared/);
 
   network.nodes.find(n => n.id === 17).position[0] = 420;
   network.name = "CSV mesh limit";
@@ -306,7 +316,13 @@ test("HX-201 stretched spans retain the mesh warning even if every CSV drops it"
   await loadFixedLossStation(page, true);
   const { solve, get, runRecord } = await valveWithDamper(page);
   await solve(4, 4, { probes: "10,11,13", points: 100 });
+  const warnings = page.locator(".surge-structural-warnings");
+  await warnings.locator("summary").click();
+  const limit = warnings.locator("p").filter({hasText:"Dynamic mesh capped"});
+  assert.match(await limit.innerText(), /64 divisions on edge\(s\) \[\d+.*Hz target/);
+  if (process.env.SURGE_SHOTS) await limit.screenshot({path:process.env.SURGE_SHOTS+"/mesh.png"});
   const receipt = await runRecord();
+  assert.doesNotMatch(receipt,/Dynamic mesh capped/);
   const tables = [await get("reaction differences"), await get("damper loads"), await get("timeline")];
   const result = await read(...tables, receipt);
   assert.equal(result.stress_verified, false);
@@ -318,4 +334,288 @@ test("HX-201 stretched spans retain the mesh warning even if every CSV drops it"
   const invalid = await check(...stripped, receipt);
   assert.equal(invalid.status, 2);
   assert.match(invalid.stderr, /run record mismatch for stress_verified/);
+});
+
+async function pumpTripDownloads(page) {
+  await page.locator("#btn-open-surge").evaluate(b=>b.click());
+  await page.click('button[data-layout="table"]');
+  await page.selectOption("#surge-event","pump:4");
+  await page.check("#surge-history");
+  await page.check("#surge-record-reactions");
+  for(const [key,v] of Object.entries({duration:.001,wr2:1,rpm:1480,dlf:0,modes:2,reaches:4,probes:"5,7,13",points:100}))
+    await page.fill("#surge-"+key,String(v));
+  await page.click(".surge-form button[type=submit]");
+  const get=name=>download(page,()=>page.getByRole("button",{name,exact:true}).click());
+  const receipt=await get("Export run record JSON");
+  const reactions=await get("Export reaction differences CSV");
+  const timeline=await get("Export timeline CSV");
+  return { receipt, reactions, timeline };
+}
+
+test("a lateral branch holds stress verification while the reaction comparison remains available", async t => {
+  const {read,check}=await csvReader(t);
+  const page=await open(t);
+  page.setDefaultTimeout(25000);
+  await page.setViewportSize({width:1440,height:1280});
+  const {network}=await save(page);
+  network.nodes.find(n=>n.id===3).position[0]+=.35;
+  network.name="Pump trip with a lateral at N3";
+  await page.setInputFiles("#file-upload",{name:"lateral.json",mimeType:"application/json",
+    buffer:Buffer.from(JSON.stringify({network}))});
+  await page.locator("#network-title").filter({hasText:network.name}).waitFor({state:"attached"});
+  const {receipt,reactions,timeline}=await pumpTripDownloads(page);
+  const hold=page.locator(".surge-results .audit-summary").filter({hasText:"intensification factors"});
+  assert.match(await hold.innerText(),/Unverified[\s\S]*factors at N3/);
+  const linked=await read(reactions,timeline,receipt);
+  assert.equal(linked.hydraulics.pass,true);
+  assert.equal(linked.comparisons.supports,"withinThreshold");
+  assert.equal(linked.stress_verified,false);
+  assert.equal(linked.stress_issues,"unverifiedSif");
+  assert.equal(linked.review_required,true);
+  const run=JSON.parse(receipt);
+  assert.deepEqual(run.resolved.unverifiedSifNodes,[3]);
+  for(const ids of [undefined,[],[3,3],[-1],["3"],[true]]) {
+    run.resolved.unverifiedSifNodes=ids;
+    const r=await check(reactions,timeline,JSON.stringify(run));
+    assert.equal(r.status,2);
+    assert.match(r.stderr,/intensification factor/);
+  }
+  // A longer trace changes the independent support comparison. The stress
+  // flag must follow the new run and every row of its signed reaction data.
+  await page.fill("#surge-duration","0.2");
+  await page.click(".surge-form button[type=submit]");
+  const file=name=>download(page,()=>page.getByRole("button",{name,exact:true}).click());
+  const second=JSON.parse(await file("Export run record JSON"));
+  assert.notEqual(second.run_id,run.run_id);
+  assert.deepEqual(second.resolved.unverifiedSifNodes,[3]);
+  const csv=await file("Export support history CSV");
+  const [header,...data]=csv.trimEnd().split("\r\n").map(row=>row.split(","));
+  assert.equal(data.length,second.resolved.steps);
+  assert.ok(data.length>300);
+  for(const row of data) {
+    assert.equal(row[header.indexOf("run_id")],second.run_id);
+    assert.equal(row[header.indexOf("load_mode_check")],"review");
+    assert.equal(row[header.indexOf("stress_issues")],"unverifiedSif");
+    assert.equal(row[header.indexOf("stress_verified")],"false");
+  }
+  if(process.env.SURGE_SHOTS) {
+    await hold.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+    await page.screenshot({path:process.env.SURGE_SHOTS+"/sif.png"});
+  }
+});
+
+test("a quiet first millisecond keeps the modal mass warning in the independent load review", async t => {
+  const {read,check}=await csvReader(t);
+  const page=await open(t);
+  page.setDefaultTimeout(25000);
+  await page.setViewportSize({width:1440,height:1280});
+  const {receipt,reactions,timeline}=await pumpTripDownloads(page);
+  const linked=await read(reactions,timeline,receipt);
+  assert.equal(linked.comparisons.supports,"withinThreshold");
+  assert.equal(linked.stress_verified,true);
+  assert.equal(linked.hydraulics.pass,true);
+  assert.equal(linked.review_required,true);
+  assert.deepEqual(linked.modal_mass,JSON.parse(receipt).resolved.modalMass);
+  assert.equal(linked.modal_mass_check,"belowTarget");
+  assert.deepEqual(linked.low_mass_axes,["X","Y","Z"]);
+  const panel=page.locator(".surge-support");
+  assert.match(await panel.innerText(),/X 17.1% · Y 20.6% · Z 1.0%/);
+  assert.match(await page.locator(".surge-trace").innerText(),/X, Y, Z below 90% target/);
+  const csvOnly=await read(reactions,timeline);
+  assert.equal(csvOnly.modal_mass_source,"csvOnly");
+  assert.deepEqual(csvOnly.modal_mass,linked.modal_mass);
+  assert.equal(csvOnly.review_required,true);
+  const run=JSON.parse(receipt);
+  assert.equal(run.modal_mass_columns,true);
+  assert.equal(linked.modal_mass_source,"runAndCsv");
+  const mass=run.resolved.modalMass;
+  for(const csv of [reactions,timeline]) {
+    const [header,...rows]=csv.trimEnd().split("\r\n");
+    assert.ok(header.endsWith(",modal_mass_x,modal_mass_y,modal_mass_z,modal_mass_target"));
+    for(const row of rows) assert.deepEqual(row.split(",").slice(-4).map(Number),[mass.x,mass.y,mass.z,mass.target]);
+    const last=rows.at(-1).split(",");
+    last[last.length-4]="1";
+    rows[rows.length-1]=last.join(",");
+    const changed=[header,...rows].join("\r\n")+"\r\n";
+    const r=await check(csv===reactions?changed:reactions,csv===timeline?changed:timeline,receipt);
+    assert.equal(r.status,2);
+    assert.match(r.stderr,/modal mass/);
+  }
+  Object.assign(mass,{x:1,y:1,z:1});
+  const altered=await check(reactions,timeline,JSON.stringify(run));
+  assert.equal(altered.status,2);
+  assert.match(altered.stderr,/modal mass/);
+  if(process.env.SURGE_SHOTS) {
+    await panel.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+    await panel.screenshot({path:process.env.SURGE_SHOTS+"/mass.png"});
+  }
+});
+
+test("identical zero forces on a fixed axis and inside a deadband have distinct evidence", async t => {
+  const { read, check } = await csvReader(t);
+  const page = await open(t);
+  page.setDefaultTimeout(20000);
+  await page.setViewportSize({width:1520, height:1240});
+  const { out, solve, get, runRecord } = await valveWithDamper(page);
+  await page.click('button[data-layout="table"]');
+  const devices = page.locator(".surge-device");
+  await devices.first().locator("select").selectOption("5");
+  await page.click("#surge-add-device");
+  await devices.last().locator("select").selectOption("13");
+  await devices.last().locator("input").nth(3).fill("10000");
+  await devices.last().locator("input").nth(4).fill("200");
+  await solve(8,4,{probes:"5,13"});
+  const expected = [false,true].map((m,i)=>({nodeId:i?13:5,modalMotion:m,reducedModalMotion:m}));
+  const record = await runRecord(), run = JSON.parse(record);
+  assert.deepEqual(run.resolved.damperMotion,expected);
+  assert.equal(run.resolved.steps,470);
+  const raw = await get("damper loads");
+  const reactions = await get("reaction differences");
+  const report = await read(reactions,raw,record);
+  assert.deepEqual(report.damper_motion,expected);
+  assert.equal(report.damper_motion_check,"unprojected");
+  assert.equal(report.comparisons.dampers,"withinThreshold");
+  assert.equal(report.review_required,true);
+  for (const row of stationRows(raw)) {
+    assert.equal(Number(row.peak_force_on_pipe_N),0);
+    assert.equal(Number(row.dissipated_energy_J),0);
+  }
+  assert.match(await out.locator(".surge-trace").innerText(),/Review damper axes/);
+  const summary=out.locator(".audit-summary").filter({hasText:"Review damper axes"});
+  assert.match(await summary.innerText(),/Damper 1 at N5.*No axial motion/);
+  assert.doesNotMatch(await summary.innerText(),/N13/);
+  const detail=out.locator(".surge-structural-warnings");
+  await detail.locator("summary").click();
+  assert.match(await detail.innerText(),/Damper at node 5 has no motion/);
+  assert.match(await detail.innerText(),/Modal truncation/);
+  assert.equal(await detail.locator("p").count(),run.structural_warning_count);
+  assert.doesNotMatch(record,/Damper at node|Modal truncation/);
+  await detail.locator("summary").click();
+  const table=out.locator("table").filter({hasText:"Reduced peak (N)"});
+  assert.match(await table.innerText(),/No axial motion in retained modes/);
+  if (process.env.SURGE_SHOTS) {
+    await table.screenshot({path:process.env.SURGE_SHOTS+"/devices.png"});
+    await summary.screenshot({path:process.env.SURGE_SHOTS+"/damper-warning.png"});
+  }
+  const area=page.locator(".surge-refine");
+  await area.getByRole("button",{name:"Compare with 16 modes"}).click();
+  const comparison=JSON.parse(await download(page,()=>area.getByRole("button",{name:"Export mode comparison JSON"}).click()));
+  const cells=area.locator("tr").filter({hasText:"Damper checks"}).locator(".sr-flag");
+  assert.equal(await cells.count(),2);
+  for (const [i,r] of comparison.runs.entries()) {
+    assert.deepEqual(r.resolved.damperMotion,expected);
+    assert.equal(r.resolved.damperModeCheck,r.dampers);
+    assert.equal(r.resolved.retainedModes,8*(i+1));
+    assert.match(await cells.nth(i).innerText(),/Damper 1 at N5/);
+  }
+  assert.equal(await runRecord(),record);
+  if (process.env.SURGE_SHOTS) await area.locator("table").screenshot({path:process.env.SURGE_SHOTS+"/damper-modes.png"});
+  delete run.resolved.damperMotion;
+  assert.equal((await read(reactions,raw,JSON.stringify(run))).damper_motion_check,"unknown");
+  run.resolved.damperMotion = expected.toReversed();
+  assert.equal((await check(reactions,raw,JSON.stringify(run))).status,2);
+  await devices.first().locator("button").click();
+  assert.equal(await out.locator(".surge-trace,.surge-structural-warnings,.surge-refine").count(),0);
+  await solve(8,4,{probes:"5,13"});
+  const projected=await read(await get("reaction differences"),await get("damper loads"),await runRecord());
+  assert.equal(projected.damper_motion_check,"projected");
+  assert.doesNotMatch(await out.locator(".surge-trace").innerText(),/Review damper axes/);
+});
+
+test("an ignored bend at a support remains visible from the solve to the signed downloads",async t=>{
+  const {read,check}=await csvReader(t);
+  const page=await open(t);
+  page.setDefaultTimeout(25000);
+  await page.setViewportSize({width:1440,height:1280});
+  const {network}=await save(page);
+  network.nodes.find(n=>n.id===2).support={kind:"rest",friction:0};
+  network.name="Pump trip with a supported corner at N2";
+  await page.setInputFiles("#file-upload",{name:"corner.json",mimeType:"application/json",
+    buffer:Buffer.from(JSON.stringify({network}))});
+  await page.locator("#network-title").filter({hasText:network.name}).waitFor({state:"attached"});
+  const {receipt,reactions,timeline}=await pumpTripDownloads(page);
+  const hold=page.locator(".surge-results .audit-summary").filter({hasText:"Bend radii ignored"});
+  assert.match(await hold.innerText(),/Unverified[\s\S]*ignored at N2/);
+  const linked=await read(reactions,timeline,receipt);
+  assert.equal(linked.stress_verified,false);
+  assert.equal(linked.review_required,true);
+  assert.ok(linked.stress_issues.split("|").includes("ignoredBend"));
+  assert.deepEqual(linked.ignored_bend_nodes,[2]);
+  const run=JSON.parse(receipt);
+  assert.deepEqual(run.resolved.ignoredBendNodes,[2]);
+  const csv=await download(page,()=>page.getByRole("button",{name:"Export support history CSV",exact:true}).click());
+  const [header,...rows]=csv.trimEnd().split("\r\n").map(row=>row.split(","));
+  assert.ok(rows.length);
+  for(const row of rows) {
+    assert.equal(row[header.indexOf("run_id")],run.run_id);
+    assert.equal(row[header.indexOf("stress_issues")],linked.stress_issues);
+    assert.equal(row[header.indexOf("stress_verified")],"false");
+  }
+  delete run.resolved.ignoredBendNodes;
+  assert.equal((await check(reactions,timeline,JSON.stringify(run))).status,2);
+  await page.fill("#surge-dlf","2");
+  await page.click(".surge-form button[type=submit]");
+  const warn=page.locator(".surge-results .occasional-bends");
+  assert.match(await warn.innerText(),/ignored at N2/);
+  const status=page.locator(".surge-results .result-summary").filter({hasText:"B31.3 occasional"});
+  assert.equal(await status.locator(".verdict-badge").innerText(),"Unverified");
+  if (process.env.SURGE_SHOTS) {
+    await warn.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+    await page.screenshot({path:process.env.SURGE_SHOTS+"/bend.png"});
+  }
+});
+
+test("a free bend can report motion but cannot cancel either saved support", async t => {
+  const page = await open(t);
+  const { check, read } = await csvReader(t);
+  await page.setViewportSize({width:1290,height:2050});
+  await page.locator("#btn-open-surge").evaluate(b => b.click());
+  await page.click('button[data-layout="table"]');
+  await page.selectOption("#surge-event", "valve:11");
+  await page.check("#surge-history");
+  await page.check("#surge-record-reactions");
+  for (const [key,value] of Object.entries({duration:.1,tc:.05,dlf:0,modes:8,reaches:4,points:5,probes:"17,13,1"}))
+    await page.fill("#surge-"+key, String(value));
+  await page.click(".surge-form button[type=submit]");
+  const get = name => download(page, () => page.getByRole("button",{name,exact:true}).click());
+  const receipt = await get("Export run record JSON");
+  const run = JSON.parse(receipt);
+  const free = {nodeId:13,quantity:"supportHistory",reason:"noReaction"};
+  assert.deepEqual(run.resolved.recordingOmissions, [free]);
+  const loads = await get("Export reaction differences CSV");
+  await page.getByLabel("Timeline head probe").selectOption("13");
+  const clock = await get("Export timeline CSV");
+  assert.match(clock, /,bendMidpoint,/);
+  assert.deepEqual((await read(loads,clock,receipt)).recording_omissions,[free]);
+  const dir = await mkdtemp(join(tmpdir(), "mixed-probes-"));
+  t.after(() => rm(dir, {recursive:true,force:true}));
+  const expected = join(dir,"run.json"), history = join(dir,"history.csv");
+  const verify = async (id, status) => {
+    await writeFile(expected,JSON.stringify(run));
+    const script = fileURLToPath(new URL("./check_support_history.py",import.meta.url));
+    const r = spawnSync("python3",["-B",script,"--expect-run",expected,"--history",history,
+      "--side","onPipe","--node",String(id)],{encoding:"utf8"});
+    assert.ifError(r.error);
+    assert.equal(r.status,status,r.stderr || r.stdout);
+    const report = JSON.parse(r.stdout);
+    assert.equal(report.transfer_authorized,false);
+    assert.equal(report.valid,status === 1);
+    if (report.valid) {
+      assert.equal(report.history_rows,run.resolved.steps);
+      assert.deepEqual(report.recording_omissions,[free]);
+    }
+  };
+  for (const id of [17,1]) {
+    await page.locator(".surge-support").getByLabel("Recorded support").selectOption(String(id));
+    await writeFile(history,await get("Export support history CSV"));
+    run.resolved.recordingOmissions = [free];
+    await verify(id,1);
+    run.resolved.recordingOmissions.push({...free,nodeId:id});
+    await verify(id,2);
+    assert.equal((await check(loads,clock,JSON.stringify(run))).status,2);
+  }
+  run.resolved.recordingOmissions = [free,{nodeId:13,quantity:"probeMotion",reason:"stationUnavailable"}];
+  const rejected = await check(loads,clock,JSON.stringify(run));
+  assert.equal(rejected.status,2);
+  assert.match(rejected.stderr+rejected.stdout,/timeline motion/);
 });

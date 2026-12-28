@@ -56,18 +56,22 @@ export function readInput(xml) {
     if (num(a.TYPE) === 0 && num(a.CNODE) > 0 && !num(a.GAP) && !num(a.STIFFNESS))
       anchors.push({ cnode: num(a.CNODE), node });
   }
-  function displacements(row) {
+  function displacements(row, block = 1) {
     checkNumbers(row.attrs, ["NODE_NUM"]);
     const node = num(row.attrs.NODE_NUM), seen = new Set();
-    if (!node) return;
     for (const { name, attrs: a } of row.children) {
       if (name !== "VECTOR") continue;
       checkNumbers(a, ["NUMBER", "DX", "DY", "DZ", "RX", "RY", "RZ"]);
       const number = num(a.NUMBER);
       if (number >= 1 && number <= 9 && seen.has(number)) throw Error("Duplicate VECTOR NUMBER");
       seen.add(number);
-      const xyz = ["DX", "DY", "DZ"].map((k) => (num(a[k]) ?? 0) / 1e3);
-      vectors.push({ node, number, xyz, turn: ["RX", "RY", "RZ"].some((k) => num(a[k])) });
+      // An explicit zero restrains that component. Empty slots provide no
+      // evidence that the named displacement was ever applied.
+      const values = ["DX", "DY", "DZ", "RX", "RY", "RZ"].map((k) => num(a[k]));
+      if (values.every((v) => v === null)) continue;
+      if (!Number.isInteger(number) || number < 1 || number > 9) throw Error("Invalid displacement VECTOR NUMBER");
+      const xyz = values.slice(0, 3).map((v) => (v ?? 0) / 1e3);
+      vectors.push({ node, number, xyz, block, present: values.map((v) => v !== null), turn: values.slice(3).some(Boolean) });
       travel[number] = Math.max(travel[number] ?? 0, norm(xyz));
     }
   }
@@ -97,9 +101,10 @@ export function readInput(xml) {
         bend: b ? [1, 2, 3].map((i) => ({ node: num(b[`NODE${i}`]), angle: Number(b[`ANGLE${i}`]) }))
           .filter((s) => s.node > 0) : null,
       });
+      let block = 0;
       for (const child of children) {
         if (child.name === "RESTRAINT") restraint(child.attrs);
-        if (child.name === "DISPLACEMENTS") displacements(child);
+        if (child.name === "DISPLACEMENTS") displacements(child, ++block);
       }
     } else if (name === "RESTRAINT") restraint(a);
     else if (name === "DISPLACEMENTS") displacements(row);

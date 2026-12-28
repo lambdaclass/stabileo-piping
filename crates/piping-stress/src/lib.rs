@@ -856,6 +856,9 @@ pub struct StressResult {
     /// A passing numerical check does not clear these nodes for engineering sign-off.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub unverified_sif_nodes: BTreeSet<NodeId>,
+    /// Declared bends compiled as straight corners in any solved condition or friction case.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ignored_bend_nodes: BTreeSet<NodeId>,
     pub passed: bool,
     pub max_sl_ratio: f64,
     pub max_se_ratio: f64,
@@ -1027,6 +1030,13 @@ impl StressResult {
                 == net.edges.iter().map(|e| e.id).collect::<BTreeSet<_>>()
     }
 
+    /// Include warnings from older serialized evaluations without typed bend evidence.
+    pub fn ignored_bends_for_review(&self) -> BTreeSet<NodeId> {
+        let mut nodes = self.ignored_bend_nodes.clone();
+        nodes.extend(self.warnings.iter().filter_map(|w| diagnostics::ignored_bend_warning_node(w)));
+        nodes
+    }
+
     /// A failed ratio remains a failure; a passing ratio cannot validate a missing junction SIF.
     pub fn sif_check(&self, edge: &piping_ir::PipingEdge, passed: bool) -> Option<bool> {
         let pending = self.unverified_sif_nodes.contains(&edge.from)
@@ -1053,6 +1063,8 @@ pub fn solve_bilinear_stress(net: &PipingNetwork, opts: &StressOptions) -> Resul
 fn solve_static(net: &PipingNetwork, opts: &StressOptions, backbone: bool) -> Result<StressResult, String> {
     // Seal only the completed public result, once for all conditions and friction variants.
     let mut result = solve_observed(net, opts, backbone, &mut |_| {})?;
+    // Apply the geometry hold after selection of the governing numerical case.
+    result.passed &= result.ignored_bend_nodes.is_empty();
     result.network_fingerprint = solve_input_fingerprint(net);
     result.options_fingerprint = options_fingerprint(opts);
     Ok(result)
@@ -3265,6 +3277,45 @@ mod tests {
     }
 
     #[test]
+    fn condition_envelope_matches_by_id_even_when_row_order_differs() {
+        let mut net = straight_anchored(100);
+        net.edges[0].id = 41;
+        net.nodes.push(make_node(3, [4.0, 0.0, 0.0], SupportKind::Free));
+        net.edges.push(pipe_edge(7, 2, 3, 100, None));
+        net.conditions.push(OperatingCondition {
+            id: "OPE2".into(),
+            temperature_c: 120.0,
+            ..net.conditions[0].clone()
+        });
+        let opts = StressOptions::default();
+        let mut runs: Vec<_> = net.conditions.iter()
+            .map(|cond| check::solve_condition(&net, cond, &opts).unwrap())
+            .collect();
+        assert_eq!(runs[0].0.edges.len(), 2);
+        let second = runs[0].0.edges[1].edge_id;
+        assert_eq!(runs[1].0.edges[1].edge_id, second);
+        runs[1].0.edges[1].temperature_within_limits = false;
+        let aligned = check::envelope_conditions(&net, &opts, &runs, 0, None).unwrap();
+        assert!(aligned.edges[0].temperature_within_limits);
+        assert!(!aligned.edges[1].temperature_within_limits);
+
+        runs[1].0.edges.reverse();
+        let mut reordered = check::envelope_conditions(&net, &opts, &runs, 0, None).unwrap();
+        // Each condition retains its own order in the source tables.
+        reordered.condition_stresses[1].edges.reverse();
+        assert_eq!(aligned, reordered);
+
+        // A second occurrence at the matching index cannot override the first.
+        let mut duplicate = runs[1].0.edges[0].clone();
+        duplicate.temperature_within_limits = true;
+        runs[1].0.edges[1] = duplicate;
+        let repeated = check::envelope_conditions(&net, &opts, &runs, 0, None).unwrap();
+        assert!(repeated.edges[0].temperature_within_limits);
+        assert!(!repeated.edges[1].temperature_within_limits);
+        assert!(repeated.edges[0].governing_ratio_upper_bound.is_none());
+    }
+
+    #[test]
     fn incompatible_condition_frames_cannot_pass_with_a_missing_range() {
         let mut net = straight_anchored(100);
         net.conditions.push(OperatingCondition { id: "OPE2".into(), ..net.conditions[0].clone() });
@@ -3280,6 +3331,123 @@ mod tests {
         assert!(!result.ranges_verified() && !result.passed);
         assert!(result.solver_diagnostics.iter().any(|d| d.is_unverified_range()
             && d.cases == ["OPE1", "OPE2"] && d.message.contains("could not be evaluated")));
+    }
+
+    /// Native timing of envelope_conditions only. Use the same file on both revisions.
+    /// cargo test -p piping-stress --release --lib bench_condition_envelope -- --ignored --nocapture --test-threads=1
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn bench_condition_envelope() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        // Mirror web/tests/pressure-wall-models.mjs line(n, 8) and its extra cases.
+        // This is a stress solve with prescribed conditions, without hydraulic or thermal coupling.
+        fn line(n: usize, count: usize) -> PipingNetwork {
+            let raw: serde_json::Value =
+                serde_json::from_str(include_str!("../../../docs/examples/pressure-tee.json")).unwrap();
+            let mut net: PipingNetwork = serde_json::from_value(raw["network"].clone()).unwrap();
+            let junction = net.nodes[1].clone();
+            let outlet = net.nodes[2].hydraulic.clone();
+            let pipe = net.edges[0].clone();
+            net.name = "Straight DN150".into();
+            net.nodes.truncate(1);
+            net.edges.clear();
+            let mut x = 0.0;
+            for i in 1..=n {
+                x += 5.5 * 0.1683 / 4.0;
+                let mut node = junction.clone();
+                node.id = i + 1;
+                node.name = Some(format!("N{}", i + 1));
+                node.position = [x, 0.0, 0.0];
+                if i * 8 / n > (i - 1) * 8 / n {
+                    node.support = SupportKind::Rest { friction: 0.25 };
+                }
+                if i == n {
+                    node.hydraulic = outlet.clone();
+                }
+                net.nodes.push(node);
+                net.edges.push(PipingEdge {
+                    id: i, from: i, to: i + 1, name: Some(format!("E{i}")), ..pipe.clone()
+                });
+            }
+            for i in net.conditions.len()..count {
+                net.conditions.push(OperatingCondition {
+                    id: format!("S{i}"), name: format!("Step {i}"),
+                    temperature_c: 21.0 + 10.0 * i as f64,
+                    pressure_pa: 100_000.0 + 20_000.0 * i as f64,
+                    ..net.conditions[0].clone()
+                });
+            }
+            net
+        }
+
+        const REPETITIONS: usize = 21;
+        for (n, count) in [(120, 5), (640, 2)] {
+            let net = line(n, count);
+            let opts = StressOptions::default();
+            let sols: Vec<_> = net.conditions.iter()
+                .map(|c| check::solve_solution(&net, c, &opts, false).unwrap())
+                .collect();
+            let floors = check::SustainedFloors::collect(&net, &opts, &sols, &mut Vec::new()).unwrap();
+            let mut runs: Vec<_> = sols.into_iter().map(|sol| {
+                let res = check::evaluate_solution(&net, &opts, &sol, Some(&floors)).unwrap();
+                (res, sol)
+            }).collect();
+            let mut governing = 0;
+            for (i, (r, _)) in runs.iter().enumerate() {
+                assert!(r.converged && r.edges.len() == n);
+                assert!(r.edges.iter().map(|e| e.edge_id).eq(runs[0].0.edges.iter().map(|e| e.edge_id)));
+                let best = &runs[governing].0;
+                if (!r.passed && best.passed) || (r.passed == best.passed && r.max_ratio > best.max_ratio) {
+                    governing = i;
+                }
+            }
+            let expected = check::envelope_conditions(&net, &opts, &runs, governing, Some(&floors)).unwrap();
+            assert_eq!(expected.edges.iter().map(|e| e.edge_id).collect::<BTreeSet<_>>().len(), n);
+            assert_eq!(expected.condition_ranges.len(), count * (count - 1) / 2);
+            assert!(expected.condition_ranges.iter().all(|pair| pair.edges.len() == n));
+            let fingerprint = solve_input_fingerprint(&expected).unwrap();
+            let mut samples = [Vec::new(), Vec::new()];
+            let mut reversed = false;
+            // Alternate order within each pair. Validate both layouts before taking any samples.
+            for round in 0..REPETITIONS + 2 {
+                for reverse in [round % 2 != 0, round % 2 == 0] {
+                    if reversed != reverse {
+                        for (i, (r, _)) in runs.iter_mut().enumerate() {
+                            if i != governing {
+                                r.edges.reverse();
+                            }
+                        }
+                        reversed = reverse;
+                    }
+                    let input = black_box(runs.as_slice());
+                    let start = (round >= 2).then(Instant::now);
+                    let result = black_box(check::envelope_conditions(&net, &opts, input, governing, Some(&floors)));
+                    let elapsed = start.map(|t| t.elapsed().as_nanos());
+                    // Source tables retain their input order. Restore it for the full equality check.
+                    let mut actual = result.unwrap();
+                    if reverse {
+                        for (i, table) in actual.condition_stresses.iter_mut().enumerate() {
+                            if i != governing {
+                                table.edges.reverse();
+                            }
+                        }
+                    }
+                    assert!(actual == expected, "different envelope for {n} x {count}, reversed={reverse}");
+                    if let Some(ns) = elapsed {
+                        samples[reverse as usize].push(ns);
+                    }
+                }
+            }
+            for (order, values) in ["aligned", "reversed"].into_iter().zip(samples) {
+                assert_eq!(values.len(), REPETITIONS);
+                let mut sorted = values.clone();
+                sorted.sort_unstable();
+                println!("envelope_conditions runs={n} cases={count} order={order} result={fingerprint} median_ns={} samples_ns={values:?}",
+                    sorted[REPETITIONS / 2]);
+            }
+        }
     }
 
     fn pump_line(pump_from_rest: bool) -> PipingNetwork {

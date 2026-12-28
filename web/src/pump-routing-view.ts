@@ -1,3 +1,4 @@
+import { nozzleBendNote } from "./nozzle-schedule.ts";
 import type { RouteRack } from "./bypass-rack.ts";
 import type { PipingNetwork } from "./types.ts";
 import { offerPortal, type PortalCheck } from "./pump-portal-view.ts";
@@ -329,6 +330,8 @@ export function suggestRoutes(
           "  ·  " +
           (m.verdict === "pass" ? "Network checks passed" : "Network " + m.verdict.toUpperCase()),
       ).className = "pr-decision";
+      const geometry = nozzleBendNote(m.ignoredBendNodes);
+      if (geometry) line(info, geometry).className = "pr-warning";
       if (r.frictionless) {
         const repeat = r.frictionless;
         const f = line(
@@ -337,6 +340,8 @@ export function suggestRoutes(
         );
         if (repeat.dutyNeedsReview || repeat.verdict !== "pass" || repeat.decision !== "Table 5")
           f.className = "pr-decision";
+        const repeatNote = nozzleBendNote(repeat.ignoredBendNodes);
+        if (repeatNote && repeatNote !== geometry) line(info, "μ = 0 · " + repeatNote).className = "pr-warning";
         if (m.seatLoads && rack)
           portalChecks = showBearingLoads(info, r, rack, valid, draft.network, search.pumps);
         else if (draft.rests.length)
@@ -435,7 +440,9 @@ export function suggestRoutes(
             pct(c.annexF) +
             " · " +
             (c.passed == null
-              ? "Unknown"
+              ? c.geometryHeld
+                ? "Incomplete" + (c.requiresPurchaserApproval ? " · Approval required" : "")
+                : "Unknown"
               : !c.passed
                 ? "Fail"
                 : c.requiresPurchaserApproval
@@ -465,8 +472,9 @@ export function suggestRoutes(
         : "Search one sliding rest on each horizontal suction offset at the same share from the header, or none.";
       const metrics = (m: Metrics, repeat?: Metrics) => {
         const cells = dataCells(m);
+        if (m.ignoredBendNodes?.length) cells[1] += " · " + m.decision;
         if (search.rests) {
-          cells.splice(2, 0, pct(repeat?.nozzle));
+          cells.splice(2, 0, pct(repeat?.nozzle) + (repeat?.ignoredBendNodes?.length ? " · " + repeat.decision : ""));
           cells[0] = pct(
             m.expansion != null && repeat?.expansion != null
               ? Math.max(m.expansion, repeat.expansion)

@@ -38,6 +38,10 @@
 .surge-support footer { padding-top:10px; }
 .surge-support footer button:nth-child(2) { margin-right:auto; }
 .surge-support footer+p { margin-bottom:0; font-size:11px; color:var(--text-muted); }
+@container (width >= 620px) {
+  /* A signed mantissa and exponent should fit on the same line. */
+  .surge-support > table tr > :is(:nth-child(2),:nth-child(3),:last-child) { width:108px; }
+}
 @container (width < 620px) {
   .surge-support tr > :first-child { width:44px; }
   .surge-support tbody th span { display:block; margin:0; }

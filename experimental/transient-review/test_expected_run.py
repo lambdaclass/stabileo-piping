@@ -25,11 +25,13 @@ class ExpectedRunTest(unittest.TestCase):
     def test_agreeing_exports_and_optional_timeline(self):
         report = inspect([sample()], expected_run=record())
         self.assertTrue(report["expected_run_matched"])
-        self.assertFalse(report["review_required"])
+        self.assertTrue(report["review_required"])
+        self.assertEqual(report["modal_mass_check"], "unknown")
         self.assertNotIn("expected_run_matched", inspect([sample()]))
         report = inspect([device(), sample()], timeline(), record(load_rows={"supports": 2, "dampers": 2}))
         self.assertEqual(report["timeline"]["samples"], 3)
-        self.assertFalse(report["review_required"])
+        self.assertTrue(report["review_required"])
+        self.assertEqual(report["modal_mass_check"], "unknown")
 
     def test_another_solve_of_the_same_network(self):
         with self.assertRaisesRegex(ValueError, "run_id"):

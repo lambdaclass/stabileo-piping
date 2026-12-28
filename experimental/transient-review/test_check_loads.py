@@ -56,7 +56,10 @@ class LoadTest(unittest.TestCase):
     def test_at_both_thresholds(self):
         result = inspect([sample()])
         self.assertIs(result["stress_verified"], True)
-        self.assertFalse(result["review_required"])
+        self.assertTrue(result["review_required"])
+        self.assertEqual(result["modal_mass_check"], "unknown")
+        self.assertFalse(result["over_limit"])
+        self.assertEqual(result["comparisons"]["supports"], "withinThreshold")
         self.assertNotIn("passed", result)
 
     def test_stress_review_even_when_modes_agree(self):
@@ -84,7 +87,13 @@ class LoadTest(unittest.TestCase):
         for modes in [(8, 2), (4, 1), (4, None)]:
             with self.subTest(modes=modes), self.assertRaisesRegex(ValueError, "mixed modal bases"):
                 inspect([sample(), device(*modes)])
-        single = inspect([device(full=1, reduced=None)], timeline())
+        with self.assertRaisesRegex(ValueError, "modal stress comparison"):
+            inspect([device(full=1, reduced=None)], timeline())
+        hold = dict(stress_verified="false", stress_issues="modeNotCompared")
+        with self.assertRaisesRegex(ValueError, "modal stress comparison"):
+            inspect([sample(**hold)])
+        single = inspect([device(full=1, reduced=None, **hold)])
+        self.assertFalse(single["stress_verified"])
         self.assertEqual(single["comparisons"], {"dampers": "notCompared"})
         self.assertTrue(single["review_required"])
         with self.assertRaisesRegex(ValueError, "without reduced basis"):
@@ -112,7 +121,8 @@ class LoadTest(unittest.TestCase):
 
     def test_structural_clock_and_stress_peak(self):
         result = inspect([device(), sample()], timeline())
-        self.assertFalse(result["review_required"])
+        self.assertTrue(result["review_required"])
+        self.assertEqual(result["modal_mass_check"], "unknown")
         self.assertEqual(result["timeline"], {"samples": 3, "probe_node_id": 7})
         for change in [dict(time_s=0), dict(time_s=0.3), dict(probe_node_id=1),
                        dict(network_governing_ratio=1.0001), dict(run_id="b" * 32),

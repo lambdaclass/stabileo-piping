@@ -150,3 +150,6 @@ fn high_frequency_modes_mark_the_modal_mesh_as_limited() {
     assert!(result.span_mesh_limited);
     assert!(result.warnings.iter().any(|w| w.contains("capped at 10000 Hz")));
 }
+
+#[path = "modal_span_mesh/signed_pulses.rs"]
+mod signed_pulses;

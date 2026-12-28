@@ -1,3 +1,4 @@
+import { recordingEvidence } from "./surge-recording.ts";
 import { checkSupportComparison, supportHistories } from "./surge-support.ts";
 import { checkRecord, holdUnlinked } from "./calculation-record.ts";
 import { calculationNetwork } from "./pump-declaration.ts";
@@ -5,7 +6,7 @@ import { verifyStopRates, verifySheetRates } from "./line-stop-input.ts";
 import { restoreLineSpecs, restoreLoopLine, restoreSupportLines } from "./line-spec.ts";
 import { readWarning, warningText } from "./import-warnings.ts";
 import type { ReducerCandidate } from "./reducer-review.ts";
-import { parseOccasional } from "./load-cases.ts";
+import { parseHydrotest, parseOccasional } from "./load-cases.ts";
 import initWasm, * as wasmApi from "./wasm/piping_wasm.js";
 import {
   DEFAULT_CONSTRAINTS,
@@ -231,32 +232,64 @@ export function toWasmNetwork(network: PipingNetwork) {
   return calculationNetwork(wire) as typeof wire;
 }
 
-/** Older browser exports kept the viewer's camelCase fields inside tagged node kinds. */
-function toImportWireText(content: string): string {
-  if (!content.trimStart().startsWith("{")) return content;
-  let bundle: Partial<PipingBundle> | null;
-  try {
-    bundle = JSON.parse(content) as Partial<PipingBundle> | null;
-  } catch {
-    return content;
-  }
-  const nodes = bundle?.network?.nodes;
-  if (!bundle?.evaluation || !Array.isArray(nodes) || !nodes.some((node) => {
+type ImportDocument = Partial<PipingBundle> & {
+  data?: Partial<PipingBundle>;
+  reportInfo?: unknown;
+  command?: string;
+  conditionId?: string;
+};
+
+function withoutResults<T extends { evaluation?: unknown; report?: unknown }>(source: T) {
+  const { evaluation: _evaluation, report: _report, ...rest } = source;
+  return rest;
+}
+
+// Only the live engine ignores previous results. The preview, source notes
+// and drawing restoration must still see the original project.
+export function liveImport(content: string) {
+  if (!content.trimStart().startsWith("{")) return { input: undefined, wire: content };
+  const input = JSON.parse(content) as ImportDocument;
+  const nodes = input.network?.nodes;
+  // Older browser exports kept the viewer's camelCase fields inside tagged
+  // node kinds. Detect those before removing any evaluation.
+  const legacy = input.evaluation && Array.isArray(nodes) && nodes.some(node => {
     const hydraulic = node?.hydraulic;
     return hydraulic && typeof hydraulic === "object" &&
       ("demandM3S" in hydraulic || "totalHeadM" in hydraulic || "levelM" in hydraulic);
-  })) {
-    const wrapped = (bundle as {data?: {network?:unknown}} | null)?.data;
-    if (!bundle?.network && wrapped?.network) {
-      const wire = calculationNetwork(wrapped.network);
-      return wire === wrapped.network ? content : JSON.stringify({...bundle, data:{...wrapped, network:wire}});
-    }
-    const net = bundle?.network ?? bundle;
-    const wire = calculationNetwork(net);
-    if (wire === net) return content;
-    return JSON.stringify(bundle?.network ? {...bundle, network: wire} : wire);
+  });
+  if (legacy) {
+    const network = toWasmNetwork(readProjectBundle(input).network);
+    return {input, wire: JSON.stringify({network, command:input.command, importFormat:input.importFormat})};
   }
-  return JSON.stringify({ network: toWasmNetwork(readProjectBundle(bundle).network) });
+
+  const wrapped = !input.network && input.data?.network;
+  const source = wrapped ? input.data! : input;
+  const net = source.network ?? source;
+  const calculation = calculationNetwork(net);
+  const hasResults = "evaluation" in input || "report" in input ||
+    (wrapped && ("evaluation" in source || "report" in source));
+  // Serializing arbitrary JSON can change integer tokens, overflow to null
+  // or collapse duplicate keys. Optimize only an exact workbench encoding.
+  const compact = hasResults && JSON.stringify(input, null, content.startsWith("{\n  ") ? 2 : 0) === content;
+  if (!compact && calculation === net) return {input, wire: content};
+  const document = source.network ? {...source, network: calculation} : calculation as ImportDocument;
+  const body = compact ? withoutResults(document) : document;
+  const wire = wrapped ? {...(compact ? withoutResults(input) : input), data: body} : body;
+  return {input, wire: JSON.stringify(wire)};
+}
+
+type ReadSource = (project: Readonly<ImportDocument>) => void;
+
+// Keep only inputs needed after the live solve. The previous evaluation and
+// report can be released before the solver produces their replacements.
+function liveInputs(content: string, readSource?: ReadSource) {
+  const { input, wire } = liveImport(content);
+  if (input) readSource?.(input);
+  return {
+    wire,
+    source: input?.network ?? input?.data?.network ?? (input && withoutResults(input)),
+    importFormat: input?.importFormat, command: input?.command, conditionId: input?.conditionId,
+  };
 }
 
 export interface SupportChange {
@@ -353,10 +386,10 @@ export type CommandRequest =
       city?: string; speedMS?: number; riskCategory: string; exposure: string; direction: string;
       groundZM: number; surface: string;
     } }
-  | { command: "solveCirsocResponseSpectrum"; site: CirsocSiteInput; directionXy: [number, number];
+  | { command: "solveCirsocResponseSpectrum"; modalOptions: { numModes: number }; site: CirsocSiteInput; directionXy: [number, number];
       combinationRule: string; occasionalCheck?: boolean; kFactor?: number }
   | { command: "solveSlugOccasional"; spec: { velocity: { mode: "uniform"; velocity_m_s: number }; dlf: number } }
-  | { command: "solveResponseSpectrum"; spectrum: {
+  | { command: "solveResponseSpectrum"; modalOptions: { numModes: number }; spectrum: {
       points?: { periodS: number; saG: number }[]; direction: Vec3; combinationRule: string;
     } }
   | { command: "solveThermal"; options: { ambientTemperatureC: number; windSpeedMS: number; maxTouchTemperatureC: number } }
@@ -487,7 +520,7 @@ export class PipingEngine {
     return { bundle, solveMs: this.lastSolveMs };
   }
 
-  public async importText(content: string, options: ImportOptions = {}): Promise<ImportSolveResult> {
+  public async importText(content: string, options: ImportOptions = {}, readSource?: ReadSource): Promise<ImportSolveResult> {
     const t0 = performance.now();
     if (this.mode !== "wasm") {
       const parsed: unknown = JSON.parse(content);
@@ -512,6 +545,7 @@ export class PipingEngine {
         }
         bundle.solvedBy = source;
       } else holdUnlinked(bundle);
+      readSource?.(parsed as ImportDocument);
       this.lastSolveMs = performance.now() - t0;
       return {
         bundle,
@@ -522,8 +556,9 @@ export class PipingEngine {
         solveMs: this.lastSolveMs,
       };
     }
+    const {wire, source, importFormat, command, conditionId} = liveInputs(content, readSource);
     const response: WasmEnvelope = JSON.parse(
-      wasmApi.import_text_and_solve_with_options_json(toImportWireText(content), JSON.stringify({
+      wasmApi.import_text_and_solve_with_options_json(wire, JSON.stringify({
         ...options, workbenchHydraulics: true,
       })),
     );
@@ -531,15 +566,14 @@ export class PipingEngine {
     // Never treat parse/validation errors or a user-supplied evaluation as a valid solve.
     const details = response.details as { validatedGeometry?: boolean; format?: string } | undefined;
     const validated = response.status === "error" && details?.validatedGeometry === true;
-    const input = content.trimStart().startsWith("{") ? JSON.parse(content) : undefined;
-    const draftFormat = validated && details.format === "json" ? input?.importFormat : details?.format;
+    const draftFormat = validated && details.format === "json" ? importFormat : details?.format;
     const review = validated && (draftFormat === "stress" || draftFormat === "cii" || draftFormat === "pcf");
     const raw = review ? details : unwrapResponse(response);
     const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
     const initial = normalizeBundle(raw);
-    verifyStopRates(input?.network ?? input,initial.network);
-    checkPendingBranches(input?.network ?? input?.data?.network ?? input,initial.network);
-    restoreLineSpecs(input?.network ?? input?.data?.network ?? input, initial.network);
+    verifyStopRates(source, initial.network);
+    checkPendingBranches(source, initial.network);
+    restoreLineSpecs(source, initial.network);
     let bundle = initial;
     if (!review) {
       const applied = rec.workbenchHydraulics as CoupledConstraints["hydraulicOptions"];
@@ -551,11 +585,11 @@ export class PipingEngine {
         bundle = (await this.evaluate(initial.network)).bundle;
       }
     }
-    if (input?.command === "compareWeldingTees" && input.conditionId !== undefined) {
-      if (bundle.network.conditions.filter(c => c.id === input.conditionId).length !== 1) {
+    if (command === "compareWeldingTees" && conditionId !== undefined) {
+      if (bundle.network.conditions.filter(c => c.id === conditionId).length !== 1) {
         throw new Error("The tee comparison requires a unique conditionId from this model.");
       }
-      bundle.teeConditionId = input.conditionId;
+      bundle.teeConditionId = conditionId;
     }
     // Import warnings arrive as `{ code, message, line? }` records.
     const rawWarnings = Array.isArray(rec.warnings) ? rec.warnings : [];
@@ -737,7 +771,7 @@ export class PipingEngine {
       bundle,
       trials: typeof rec.trials === "number" ? rec.trials : 0,
       improved: typeof rec.improved === "boolean" ? rec.improved : false,
-      summary: typeof rec.summary === "string" ? rec.summary : "Expansion loop inserted.",
+      summary: typeof rec.summary === "string" ? rec.summary : rec.improved === true ? "Expansion loop inserted." : "No improved loop was returned.",
       solveMs: this.lastSolveMs,
     };
   }
@@ -807,27 +841,7 @@ export class PipingEngine {
     >;
     const solveMs = performance.now() - t0;
     this.lastSolveMs = solveMs;
-    return {
-      result: {
-        provenance: raw.provenance as HydrotestResult["provenance"],
-        testPressurePa: typeof raw.testPressurePa === "number" ? raw.testPressurePa : 0,
-        recommendedPressureUsed:
-          typeof raw.recommendedPressureUsed === "boolean"
-            ? raw.recommendedPressureUsed
-            : undefined,
-        passed: Boolean(raw.passed),
-        maxSlRatio: typeof raw.maxSlRatio === "number" ? raw.maxSlRatio : 0,
-        maxHoopRatio: typeof raw.maxHoopRatio === "number" ? raw.maxHoopRatio : 0,
-        governingRatio: typeof raw.governingRatio === "number" ? raw.governingRatio : 0,
-        maxDisplacementM: typeof raw.maxDisplacementM === "number" ? raw.maxDisplacementM : 0,
-        edges: Array.isArray(raw.edges) ? (raw.edges as HydrotestResult["edges"]) : [],
-        reactions: Array.isArray(raw.reactions) ? (raw.reactions as HydrotestResult["reactions"]) : [],
-        warnings: Array.isArray(raw.warnings)
-          ? raw.warnings.filter((w): w is string => typeof w === "string")
-          : [],
-      },
-      solveMs,
-    };
+    return { result: parseHydrotest(raw, network), solveMs };
   }
 
   /**
@@ -902,8 +916,11 @@ export class PipingEngine {
     // All workbench histories, including the refined grid and modal repeats,
     // cross this boundary before a support verdict can be shown or exported.
     const history = (data as {structuralHistory?: Record<string, unknown>}).structuralHistory;
-    if (history) checkSupportComparison(history, supportHistories(history,
-      Array.isArray(options.historyNodes) ? options.historyNodes : []));
+    if (history) {
+      recordingEvidence(data as Record<string,unknown>, history, options.historyNodes, stress);
+      checkSupportComparison(history, supportHistories(history,
+        Array.isArray(options.historyNodes) ? options.historyNodes : []));
+    }
     return data;
   }
 

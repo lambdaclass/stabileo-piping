@@ -18,8 +18,31 @@ Check **Draft preview**. N12 remains a guide with a 6.5 mm gap and friction 0.22
 - Select the first destination cell and paste a rectangle without headers or IDs. Pasting into a multi-cell selection requires an exact size match. Use decimal points without suffixes or grouping separators. Ragged, quoted and oversized blocks leave the draft unchanged.
 - Move with Tab, Shift+Tab, Enter, Shift+Enter or the arrows. Shift+click or Shift+arrows extends the selection. **Fill range** copies its top row down. **Fill column down** copies a single cell through the last filtered node, including later pages. Each page holds up to 60 nodes.
 - Use **Draft preview** to review every edited row, including changes to support parameters caused by a type change. Errors appear first. Click a preview row to reveal the node and jump to the first error or change.
-- **Undo edit** reverses one paste, fill or cell editing session, up to 40 draft steps. **Cancel** or Escape discards the draft.
+- **Undo edit** (Ctrl/Cmd+Z) reverses one paste, fill or cell editing session, up to 40 draft steps. **Redo edit** (Ctrl/Cmd+Shift+Z or Ctrl+Y) reapplies the step. A new edit discards later steps. The filter keeps its own text undo. **Cancel** or Escape discards the draft.
 - **Apply & solve** checks the complete draft, including lengths of connected runs after all moves. The workbench solves a separate copy. A failed solve leaves the worksheet open with the error and preserves the original model. A successful solve creates one **History** entry. **Undo** and **Redo** act on the whole batch.
+
+### Verify a paste with a filter
+
+In the default public model filter by **RACK**. Enter 65 in **N12 Gap · mm**, then paste two temporary tags on separate lines starting at **N12 Tag**. With a cell focused, press Ctrl/Cmd+Z. Both original tags should reappear and the preview should still show the 65 mm gap. After **Apply & solve**, a saved project has `clearance_m` of 0.065 on N12. Workbench Undo restores the whole original model. A second regression pastes 66 tags across two pages and checks every node after undoing the block.
+
+### Correct a locked support in a pasted range
+
+The type column can be read-only when the support carries additional
+data such as a cold load or custom stop stiffness. An incompatible paste
+or fill shows the attempted type and blocks the batch. Correct the type
+in the source and paste the range again, or use **Undo edit**. A change
+to the locked type alone leaves the draft gap, friction and spring rate
+intact. A column you pasted explicitly, even a blank, is still a draft
+edit and has to pass validation.
+
+Try [rack-restraints](examples/rack-restraints.json). N3 starts with
+80 kN/m and a cold load of 0.7 kN. Enter 92 kN/m. At **N2 Support**
+paste two lines, `Guide` and `Free`. Check the error on N3. Starting
+again at N2, paste `Guide` and `Spring`. Preview should show the N2
+type and the N3 change from 80 to 92 kN/m. With no prior rate edit,
+only N2 should change. Use **Apply & solve** to record both rows as a
+single revision. After reloading, project **Undo** and **Redo** should
+recover both versions. Closing the worksheet discards unapplied edits.
 
 ## Stop and retry
 
@@ -69,3 +92,91 @@ node --test tests/worksheet-solve.test.mjs tests/node-sheet.test.mjs tests/node-
 ```
 
 Set `NODE_SHEET_SHOTS` to a directory to capture the public example with valid and invalid drafts.
+
+## Protect imported bend stations
+
+Changing a chord endpoint can change the physical bend angle while leaving the imported flexibility angle and virtual corner unchanged. The worksheet now locks coordinates at either end of each imported arc piece, including internal stations. A section arc, chord list or explicit CII station is enough to protect a point. A paste that moves one of these points marks the affected cells and blocks the full batch. Undo the paste or restore the original coordinates. You can still edit a tag or a permitted support property.
+
+The Points grid, point inspector and downstream axis edits also reject such moves before changing the model. This includes moving both ends together. Revise the geometry in the originating model and reimport it if a bend must move.
+
+Run `cd web && npm run build && node --test tests/imported-bend-editor.test.mjs`. The synthetic four-point case shortens a 90° bend of radius 381 mm at N3. The test checks both cells, undo, a tag change, project save and reopen. These editor checks do not certify the geometry of a file modified outside the application.
+
+### Keep the direction of a bend approach
+
+At an imported arc end, the other point of a connected straight pipe
+may slide along the existing line. Shorten or extend it without crossing
+the fixed tangent point. For an oblique line, paste all three coordinates
+together. A shared point has to preserve the direction of each approach.
+The worksheet checks the full draft even across filters. **Move** uses
+the same check for its preview and when applying an edit. The Points
+grid, inspector and downstream coordinate edits reject the move before
+committing any point or pump centre.
+
+On the four-point example, N3 is fixed at (1.381, 0.381, 0) m. Changing
+N4 from (1.381, 1.381, 0) to (1.3815, 1.381, 0) would introduce a kink.
+Moving it to (1.381, 1.6, 0) is allowed. After CII export and reimport,
+the 381 mm radius and right angle are preserved. The simple example
+uses a virtual corner. With a physical support at 45°, the neutral file
+retains the station and its support.
+
+This guard preserves the directions present at import. It does not
+certify that the original geometry was tangent. At an arc end with
+several pipes it conservatively preserves each of their directions.
+A branch on an intermediate chord station is outside this restriction.
+A replacement bend requires revised geometry from the source model.
+
+### Remove a split point next to an imported bend
+
+**Remove point** checks both approaches before joining two straight
+pieces. If joining would rotate the segment at the imported bend, the
+message names the point, segment and station. Keep the point or align the
+pieces before trying again. A rejected removal leaves the saved model
+and undo history unchanged.
+
+The [browser regression](../web/tests/imported-bend-editor.test.mjs)
+splits E3 half a metre from N3 and moves N4 sideways by 0.5 mm. The
+split point N6 must stay in place. The downloaded CII reopens in Piping
+with the 45° station and its rest. Undoing the movement restores alignment,
+so N6 can then be removed. Reopening in CAESAR II remains a separate check.
+
+### Edit both faces of an imported reducer
+
+The CII importer represents one reducer with two analysis runs meeting at
+a generated midpoint. Keep that point free of supports, snubbers, loads
+and new branches. Use a face for attachments. The worksheet checks all
+three final positions together, including hidden rows. To move the reducer
+0.5 mm in Y, add 0.0005 m to the Y coordinate of both faces and the
+midpoint in one draft. The midpoint must stay within 0.002 mm of the
+average face position in three dimensions.
+
+The point inspector and Move check individual position edits as well.
+Splitting a half or removing a face can lose the original component.
+The [synthetic example](../web/tests/imported-reducer.test.mjs) checks
+the downloaded CII by reopening it in Stabileo Piping. It covers an
+intact imported reducer. Review export warnings for previously modified
+layouts. A licensed CAESAR II round trip remains separate.
+
+### Keep connected restraint points together
+
+A rigid connecting-node restraint (CNODE) can couple displacement on
+one axis. The local CII reader checks the **three-dimensional separation**
+of the points even for that single axis. A gap greater than 0.1 mm can
+turn the link into a restraint to ground on reopen. Static convergence
+alone does not establish that the link will survive.
+
+The worksheet, inspector, axis shifts and Move check edits to linked
+points that start within this distance. For a translation, include both
+ends and all linked neighbours in the same draft. An existing offset
+above the limit can still be repaired. Export keeps the CNODE record
+and warns about the risk with the two node numbers and the separation.
+The writer reopens the generated text once for links inside the limit
+and checks the linked node numbers and restrained axes. This catches
+a gap that crosses the limit after rounding and summing the written
+element lengths. The warning leaves the exported coordinates intact.
+This check uses the Stabileo reader. Verify the restraint in the
+receiving application as well.
+
+The [regression](../web/tests/cii-node-links.test.mjs) uses a synthetic
+line that returns to the same position at N2 and N6. Only X is linked.
+It exercises a displacement in Y and checks the actual restraint
+after download and reimport in Stabileo Piping.
