@@ -1,0 +1,147 @@
+:is(#hx-studies, #project-studies) {
+  padding: 0;
+  width: min(950px, 96vw);
+  font: 13px/1.5 var(--font-sans);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+:is(#hx-studies, #project-studies)::backdrop {
+  background: rgb(6 23 34/48%);
+}
+:is(#hx-studies, #project-studies) [hidden] {
+  display: none;
+}
+:is(#hx-studies, #project-studies) .modal-body {
+  display: block;
+  overflow: auto;
+}
+:is(#hx-studies, #project-studies) :is(nav, form, .modal-foot) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+:is(#hx-studies, #project-studies) nav {
+  border-bottom: var(--rule);
+}
+:is(#hx-studies, #project-studies) nav button {
+  font: inherit;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 9px 12px;
+  border: 0;
+  background: transparent;
+  border-bottom: 3px solid transparent;
+  cursor: pointer;
+}
+:is(#hx-studies, #project-studies) nav button[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: currentColor;
+  background: var(--accent-soft);
+}
+:is(#hx-studies, #project-studies) p {
+  margin: 13px 0;
+  color: var(--text-muted);
+}
+:is(#hx-studies, #project-studies) label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+:is(#hx-studies, #project-studies) input[type="number"] {
+  width: 76px;
+  padding: 6px;
+}
+:is(#hx-studies, #project-studies) .modal-foot span {
+  margin-right: auto;
+}
+:is(#hx-studies, #project-studies) .modal-foot b {
+  color: #ab6307;
+}
+:is(#hx-studies, #project-studies) [role="alert"] {
+  color: var(--fail);
+  overflow-wrap: anywhere;
+}
+:is(#hx-studies, #project-studies) :is(output, [role="alert"]):not(:empty) {
+  display: block;
+  margin: 18px 0;
+}
+:is(#hx-studies, #project-studies) .hx-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  border: var(--rule);
+  border-radius: 7px;
+  margin: 17px 0;
+  background: var(--bg-subtle);
+}
+:is(#hx-studies, #project-studies) .hx-stats div {
+  padding: 10px 14px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+:is(#hx-studies, #project-studies) .hx-stats strong {
+  display: block;
+  font-size: 19px;
+  color: var(--text);
+}
+:is(#hx-studies, #project-studies) .hx-stats div:first-child strong {
+  color: var(--accent);
+}
+:is(#hx-studies, #project-studies) h3 {
+  margin: 16px 0 6px;
+  font-size: 13px;
+}
+:is(#hx-studies, #project-studies) svg {
+  display: block;
+  width: 100%;
+  font: 12px var(--font-sans);
+  fill: currentColor;
+}
+:is(#hx-studies, #project-studies) .hx-scroll {
+  overflow: auto;
+  max-height: 318px;
+  border: var(--rule);
+  border-radius: 6px;
+  margin-top: 9px;
+}
+:is(#hx-studies, #project-studies) table {
+  width: 100%;
+  border-collapse: collapse;
+  font: inherit;
+}
+:is(#hx-studies, #project-studies) :is(th, td) {
+  padding: 6px 10px;
+  white-space: nowrap;
+  text-align: right;
+  border-bottom: var(--rule);
+}
+:is(#hx-studies, #project-studies) :is(th, td):first-child {
+  text-align: left;
+  font-weight: 600;
+}
+:is(#hx-studies, #project-studies) th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-subtle);
+  font-size: 12px;
+}
+:is(#hx-studies, #project-studies) details {
+  margin: 13px 0 0;
+  overflow-wrap: anywhere;
+}
+:is(#hx-studies, #project-studies) summary {
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+:is(#hx-studies, #project-studies) .modal-foot {
+  padding: 12px 18px;
+  border-top: var(--rule);
+}
+:is(#hx-studies, #project-studies) nav button:disabled {
+  cursor: wait;
+}
+:is(#hx-studies, #project-studies) nav button:disabled[aria-pressed="false"] {
+  opacity: 0.6;
+}

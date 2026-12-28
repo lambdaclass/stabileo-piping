@@ -1,0 +1,7 @@
+Synthetic UI exercise. Dimensions and result factors are illustrative.
+
+CAESAR II REDUCER REPORT
+FROM TO D1 T1 D2 T2 ALPHA R2 L2 SIFi SIFo SIFt U
+(mm.) (mm.) (mm.) (mm.) (deg.) (mm.) (mm.)
+----------------
+10 20 219.100 8.180 168.300 7.110 25.00 21.910 16.830 1.111 1.111 1.000

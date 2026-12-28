@@ -1,3 +1,6 @@
+import { openCommercialBenchmark } from "./commercial-benchmark-view.ts";
+import { openProjectStudies } from "./project-studies.ts";
+import { openStationStudies } from "./station-studies.ts";
 import { setStopRate } from "./line-stop-input.ts";
 import { replacePlan } from "./line-plan.ts";
 import { openPlantEquipment } from "./plant-equipment-view.ts";
@@ -26,6 +29,7 @@ import station from "../../docs/examples/industrial-station.json";
 import stationCatalog from "../../docs/examples/industrial-station.catalog.json";
 import stationBraces from "../../docs/examples/industrial-station.braces.txt?raw";
 import stationSeats from "../../docs/examples/industrial-station.seats.txt?raw";
+import { openSeatResponse } from "./seat-response-view.ts";
 import { stationSeatOption } from "./station-seats.ts";
 import stationFrame from "../../docs/examples/industrial-station.frame.txt?raw";
 import { addPressureExamples, pressureExamples } from "./pressure-examples.ts";
@@ -537,7 +541,8 @@ class PipingWorkbenchApp {
   /** Structural model (Stabileo model code) the support loads are attached to. */
   private stabileoModel: { name: string; text: string } | null = null;
   private stabileoTimer: number | undefined;
-  private reference?: { layer: StructuralLayer; name: string; source: "demo" | "file" | "loads" };
+  private studySource?: string;
+  private reference?: { layer: StructuralLayer; text: string; name: string; source: "demo" | "file" | "loads" };
   private clearance: ClearanceReview;
   private exportRevision=0;
   private referenceRead = 0;
@@ -2169,6 +2174,10 @@ class PipingWorkbenchApp {
         this.applyCatalog(parseCatalog(JSON.stringify(stationCatalog), res.bundle.network));
         this.showStructure(proposed ? stationSeatOption(stationFrame, stationSeats) + (braced ? stationBraces : "") : stationFrame,
           braced ? "HX-201 · braced platform · review only" : proposed ? "HX-201 · proposed seats · review only" : "HX-201 · reference steel", "file");
+        if (proposed && !braced) {
+          this.studySource=snapshotNetwork(this.bundle.network);
+          byId("station-studies").hidden=false;
+        }
         this.viewer.setViewPreset("fit");
       }
       this.updateExampleSelection(name);
@@ -4851,6 +4860,39 @@ class PipingWorkbenchApp {
     byId<HTMLInputElement>("structure-fade").onchange = () => {
       this.reference?.layer.setFaded(byId<HTMLInputElement>("structure-fade").checked);
     };
+    byId("station-studies").onclick = () => {
+      const ref=this.reference, net=this.bundle.network;
+      const valid=()=>!!ref && this.reference===ref && ref.layer.visible && this.pendingReference!==this.referenceRead &&
+        ref.layer.matrixWorld.equals(ref.layer.matrixWorld.clone().identity()) && this.solveState==="solved" &&
+        engine.mode==="wasm" && net===this.bundle.network && this.studySource===snapshotNetwork(net) &&
+        ref.text===stationSeatOption(stationFrame,stationSeats);
+      if (!valid()) return this.toast("warn","Station studies","Reload HX-201 · proposed seats and keep the original model and steel placement.");
+      openStationStudies(valid,downloadText);
+    };
+    byId("btn-commercial-benchmark").onclick = () => openCommercialBenchmark(downloadText);
+    byId("btn-project-studies").onclick = () => {
+      const net=this.bundle.network, ref=this.reference, matrix=ref?.layer.matrixWorld.clone();
+      const snapshot=snapshotNetwork(net), visible=ref?.layer.visible;
+      const valid=()=>net===this.bundle.network && this.solveState==="solved" && engine.mode==="wasm" &&
+        this.reference===ref && this.pendingReference!==this.referenceRead && snapshotNetwork(net)===snapshot &&
+        (!ref || (ref.layer.visible===visible && ref.layer.matrixWorld.equals(matrix!)));
+      if (!valid()) return this.toast("warn","Project studies","Resolve the current model and finish loading any steel reference first.");
+      const steel=ref?.source==="file" && visible && matrix?.equals(matrix.clone().identity()) ? {text:ref.text,name:ref.name} : undefined;
+      openProjectStudies(net,{format:this.bundle.importFormat??"project",warnings:this.bundle.importWarnings??[],
+        records:this.bundle.importWarningRecords??[],steel},valid,downloadText);
+    };
+    byId("structure-moving").onclick = () => {
+      const ref=this.reference, net=this.bundle.network;
+      try {
+        if (!ref || !this.visibleRack() || engine.mode!=="wasm" || this.solveState!=="solved")
+          throw Error("Solve the network and show a geometry-only steel file first.");
+        const matrix=ref.layer.matrixWorld.clone(), snapshot=snapshotNetwork(net);
+        if (!matrix.equals(matrix.clone().identity())) throw Error("Use steel in plant coordinates. Clear placement offsets first.");
+        openSeatResponse(net,ref.text,ref.name,()=>this.reference===ref && ref.layer.visible &&
+          this.pendingReference!==this.referenceRead && ref.layer.matrixWorld.equals(matrix) &&
+          this.solveState==="solved" && net===this.bundle.network && snapshotNetwork(net)===snapshot,downloadText);
+      } catch(error) { this.toast("warn","Moving supports",String(error)); }
+    };
     byId("structure-demo").onclick = () => this.showStructure(EXAMPLE_RACK, "Demo rack", "demo");
     byId("structure-clear").onclick = () => this.clearStructure();
     byId("structure-fit").onclick = () => this.viewer.setViewPreset("fit");
@@ -4868,7 +4910,9 @@ class PipingWorkbenchApp {
       offsets.open = false;
       offsets.querySelectorAll("input").forEach(input => { input.value = "0"; });
       this.referenceRead++;
-      this.reference = {layer, source, name};
+      this.studySource=undefined;
+      byId("station-studies").hidden=true;
+      this.reference = {layer, source, name, text};
       this.viewer.setStructure(layer);
       this.clearance.reference(layer);
       byId("project-fit-label").textContent = "Fit pipes";

@@ -51,7 +51,7 @@ Open **Model → Examples → HX-201 · proposed seats**. It loads the same pipe
 - In **All runs → Supports → Load paths**, inspect N3, N10, N14, N40 and N41. The 20 proposed beam seats have a 25.85 mm nominal gap to insulation. Open **Path totals** to see which loads go to steel. N10 is open in both cases. The model retains the seat for other load states.
 - N1 remains **Unassigned**. The [structural report](STATION_STEEL_SCENARIO.md#proposed-seat-alternative) lists all six components for the header designer. Its anchor and the six equipment connections are outside the steel solve.
 
-The structural reference is separate from a saved piping project. Reopen the example to restore its reference. The browser displays geometry candidates. The experimental runner separately solves the steel with assumed material, foundations and arms.
+The structural reference is separate from a saved piping project. Reopen the example to restore its reference. Choose **Structure → Moving supports** to compare fixed and moving seats under operating loads. In **HX-201 · proposed seats**, choose **Structure → Station studies** for [thermal histories, wind, stiffness and seismic comparisons](STATION_OPERATING_STUDIES.md#station-studies-in-the-workbench).
 
 ## Compare the platform braces
 

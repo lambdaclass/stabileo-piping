@@ -26,6 +26,10 @@ The [welding tee comparison](CORE_4_TEE_COMPARISON.md) now computes the historic
 
 ## Six XML models
 
+**23 December 2026 update.** The [current paired replay](COMMERCIAL_BENCHMARK.md) converges for A–D and F. E is withheld because contact at gap 33 fails in both the base and bilinear trials. The all-pairs test reports that failure. See the separate [movement and friction study](CAESAR_MECHANICS.md) and [XML intersection review](CAESAR_IMPORT_REVIEW.md).
+
+### Historical comparison on 18 December 2026
+
 The [comparison harness](../crates/piping-stress/src/caesar_xml_bench.rs) obtained a converged solution for each import. It rejects unconverged models and flags unverified operating ranges in the comparison output. A successful run with the local exports means each selected model contributed data. It imposes no acceptance limit. The table uses the initial stiffness K1 throughout and gives selected maximum absolute differences over matched points for individual cases. A dash marks missing stress comparisons. Each row is a different network and load combination.
 
 | Model | Imported edges | Operating translation | Stress difference | Interpretation |
@@ -41,7 +45,7 @@ The harness also skips unsupported terms such as WW+HP, omits unmatched points a
 
 ### Model C and tee sensitivity
 
-The earlier result (1.649 mm on L3 and 0.943 MPa on L8) came from an automatic retry with the tee fittings disabled. That option changed the model. The harness now propagates solver errors. The six paired imports converged with their fitting settings intact.
+The earlier result (1.649 mm on L3 and 0.943 MPa on L8) came from an automatic retry with the tee fittings disabled. That option changed the model. The harness now propagates solver errors. In that earlier run, the six paired imports converged with their fitting settings intact.
 
 The structural compiler now uses 2.5 × 10¹¹ kN/m for the translational penalty of a B31J tee connector. The other node links, snubbers, rotational properties and numerical rejection thresholds are unchanged. This applies to every model using these tee connectors. A component test applies 1000 kN on each global axis and checks 4 nm of connector slip. In a separate two-condition input-only solve of C, doubling the penalty changed individual operating translation components by at most 0.00155 mm and operating reaction components by less than 0.000024 kN and 0.000064 kN·m. This checks sensitivity to the penalty only.
 
@@ -58,11 +62,13 @@ In the existing export for C, L8 and L9 both report **1.000000 in each plane at 
 
 On 35–85 the default gives 93.052 MPa against 17.476 MPa. The smaller discrepancy with tee modeling disabled cannot establish that assumption. Removing the fittings changes both stiffness and stress factors. Unit factors in the output cannot establish the original flexibility settings or the as-built branch type. Obtain the tee declarations, flexibility options and source end actions at both nodes before accepting a model change. The default remains unchanged.
 
+The [paired export study](CAESAR_TEE_EVIDENCE.md) now checks moment and rotation evidence for C independently of the Stabileo results.
+
 ### Reducer sensitivity
 
 Changing only the XML reducer inference option moves the maximum expansion stress difference for model D, L21 from 100.785 to 41.390 MPa. The worst location moves to 22100–22110. For model A, L5 the same option increases the difference from 1.747 to 24.239 MPa. Keep inference opt-in. Obtain the actual part type and cone geometry for each candidate, then repeat both cases. Do not select the option based on which result is closer.
 
-### Selective inference in Model D
+### Selective inference in Model D (historical run)
 
 An additional run applied only the proposed eccentric reducer between source nodes 20280 and 20290. The table reports the largest absolute expansion stress difference across the same 83 matched runs in each load case.
 
@@ -71,6 +77,8 @@ An additional run applied only the proposed eccentric reducer between source nod
 | All four candidates retained as pipe | 100.785 | 85.700 |
 | Only 20280 → 20290 treated as a reducer | 46.086 | 29.586 |
 | All four candidates treated as reducers | 41.390 | 69.517 |
+
+The [current browser replay](CAESAR_TRIALS.md) gives 39.331 MPa for L40 with all four candidates inferred. It does not reproduce the historical 69.517 MPa above. The reason for that difference remains open. The new replay also tests separately supplied fitting dimensions.
 
 The selective run moves both maxima to 22100–22110. The ranking changes with the load case. Resolve the original fitting geometry and cone angle before drawing engineering conclusions.
 
@@ -110,6 +118,8 @@ The static option supports individual global axes at grounded, two-way flexible 
 **Hold movements at zero** keeps prescribed axes restrained, clears their imposed travel and leaves free axes free. **Frictionless** sets the support friction multiplier to zero in every operating condition. Both are temporary alternatives. Changing a setting discards the last review and cancels running work. The stored network and its import notes are unchanged.
 
 The input-only and output-matched runs have different load definitions. E includes the 2.2 m lift in L2. F contains a 2.2 m movement in the input, but the reference L2 is W+T1+P1 without D1. Use **Hold movements at zero** for the latter sensitivity study. The paired harness also reconstructs other terms and assumptions. The workbench cannot infer the reference case from the input alone.
+
+The table below records historical results. The current solver withholds E under both stop laws. F still reproduces the reported L9 expansion differences.
 
 | Paired output comparison | K1 maximum error | K1 → K2 maximum error | Matched points or runs |
 |---|---:|---:|---:|
@@ -164,7 +174,7 @@ The result ranks every sampled station by the distance between the two predicted
 
 For both commands, `geometry` describes the element with the largest swing. The independent `axial` record describes the greatest absolute change in element length and preserves the sign. The quantities refer to the indicated mesh element, whose reference length is included. The length minus its axial projection measures geometric shortening relative to the original axis. The corotational solution already includes this effect. None of these metrics measures stress error or the extension of a whole pipeline.
 
-This mode requires zero gauge pressure on all members and excludes thermal strain, nonzero imposed motion, contact gaps, rotational springs, partial rotational restraints and bilinear stops. At a support, leave all three rotations free or fix all three. Fixing only selected components of a finite rotation vector would require a separate hinge formulation. It rejects node links, whose connector axes remain fixed in the pinned solver. Convergence alone cannot establish their validity at finite rotation.
+This mode requires zero gauge pressure and excludes thermal strain, gap contact and node links. It supports prescribed translations on restrained axes and grounded bilinear stops. A rotational stop requires a single hinge axis with both other rotations fixed. See [mechanical rotation review](ROTATION_REVIEW.md) for endpoint checks and exclusions.
 
 Tees are included. In this mode one flexible member, one run diameter long and centred on the run surface, replaces the zero-length connector and the rigid length of the linear model. It carries the B31J in-plane, out-of-plane and torsional stiffness in axes that turn with the joint, including on branches skewed to the global axes. The first member of each branch must be longer than one run diameter. The B31J factors are linear, so a large rotation *across* the joint remains outside their basis. The review still reports motion only, not joint moments or stresses. Unsupported conditions and failed increments produce no comparison. **E and F still need simultaneous finite rotations, imposed motion, strain and contact history.** Both diagnostics leave the coupled evaluation unchanged.
 

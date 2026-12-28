@@ -38,7 +38,8 @@ export const warningGroups = {
   Omissions: {
     action: "Check missing components and connections against the source drawing.",
     codes: ["pcfComponentOmitted", "pcfBranchOmitted", "pcfMissingBore", "ciiReducerSkipped",
-      "ciiRestraintSkipped", "ciiForceSkipped", "disconnectedComponents", "degenerateEdge"],
+      "ciiRestraintSkipped", "ciiForceSkipped", "ciiXmlBranchNode", "ciiXmlIntersectionUntyped",
+      "ciiXmlSifEmpty", "disconnectedComponents", "degenerateEdge"],
   },
   Supports: {
     action: "Verify support types, clearances, stiffness and friction before using reactions.",

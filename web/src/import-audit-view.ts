@@ -8,6 +8,7 @@ import type { Change, TiePoint, Transfer, roundTrip, compareReceived } from "./i
 import { auditImport, auditLabels, type AuditKind, type AuditSource } from "./import-audit.ts";
 import { fingerprint } from "./offline/snapshot.ts";
 import { pipe_metal_area_m2 } from "./wasm/piping_wasm.js";
+import { runNavigator, runQuery } from "./import-audit-navigator.ts";
 import "./import-audit.css";
 
 const value = (n?: number) => n === undefined ? "—" : String(+n.toFixed(5));
@@ -34,10 +35,18 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
       <div id="ia-sections">
       <div id="ia-metrics"></div>
       <details id="ia-notes"></details>
-      <div id="ia-controls"><input type="search" aria-label="Find imported run" placeholder="Edge, node, tag or material">
+      <div id="ia-controls"><input type="search" aria-label="Find imported run" aria-describedby="ia-search-help" placeholder="Edge, node, pair, tag or material">
         <select aria-label="Section status"><option value="">All sections</option></select>
         <select aria-label="Sort imported runs" id="ia-order"><option value="model">Model order</option><option value="area">Largest |Δ area|</option></select>
         <output aria-live="polite"></output></div>
+      <div id="ia-search-help">Exact ID: E2 or N20 · Either direction: 20-30 · From → To: 20&gt;30 · Quoted text: "E2" · ↑ ↓ to review, Enter to locate</div>
+      <div id="ia-navigator" hidden>
+        <button class="btn" type="button" data-prev aria-label="Previous matching run">↑</button>
+        <span data-position></span>
+        <button class="btn" type="button" data-next aria-label="Next matching run">↓</button>
+        <div data-detail aria-live="polite"></div>
+        <button class="btn" type="button" data-locate></button>
+      </div>
       <div id="ia-grid"><table aria-label="Recorded and catalogue sections">
         <thead><tr><th>Locate</th><th>Nodes</th><th>Size</th><th>Recorded · mm</th><th>Catalogue · mm</th><th>Δ area</th><th>Review</th></tr></thead>
         <tbody></tbody></table></div>
@@ -137,8 +146,14 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
     const count = rows.filter(row => row.status === kind).length;
     if (count) filter.add(new Option(auditLabels[kind] + " (" + count + ")",kind));
   }
+  const preview = runNavigator(get("#ia-navigator"), get("#ia-grid"), search, net, locateNode ? id => {
+    if (!valid()) return;
+    dialog.close();
+    locateNode(id);
+  } : undefined);
   function draw() {
-    const term = search.value.trim().toLowerCase();
+    const matches = runQuery(search.value);
+    const visible: typeof rows = [];
     body.replaceChildren();
     const magnitude = (r: typeof rows[number]) => r.grossAreaDeltaPct === undefined ? -1 : Math.abs(r.grossAreaDeltaPct);
     const sorted = order.value === "area" ? rows.slice().sort((a,b) => magnitude(b) - magnitude(a)) : rows;
@@ -146,7 +161,8 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
       if (filter.value && row.status !== filter.value) continue;
       const edge = "E" + row.edgeId, nodes = "N" + row.from + " → N" + row.to;
       const spec = "DN" + row.dn + " · " + row.schedule;
-      if (term && ![edge,nodes,spec,row.name,row.material].join(" ").toLowerCase().includes(term)) continue;
+      if (!matches(row)) continue;
+      visible.push(row);
       const tr = body.insertRow();
       const pick = document.createElement("button");
       pick.textContent = edge;
@@ -168,6 +184,7 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
       tag.dataset.kind = row.status;
       tag.textContent = auditLabels[row.status] + (row.arc ? " · Arc" : "");
     }
+    preview(visible);
     get("output").textContent = body.rows.length + " / " + rows.length;
     if (!body.rows.length) {
       const empty = body.insertRow().insertCell();

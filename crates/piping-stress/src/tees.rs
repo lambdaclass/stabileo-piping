@@ -706,6 +706,14 @@ pub enum ReducerKind {
     Eccentric,
 }
 
+/// Non-serializable overrides belonging only to the XML comparison.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReviewGeometry {
+    pub(crate) reducers: BTreeMap<usize, ReducerGeometry>,
+    pub(crate) run_only: BTreeMap<usize, LegFactors>,
+    pub(crate) plain: std::collections::BTreeSet<usize>,
+}
+
 /// Optional geometric overrides for an ASME B16.9 concentric reducer (item 3.1).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -1203,6 +1211,15 @@ pub fn junction_sifs(
     junctions: &[Junction],
     nodes: Option<&BTreeMap<usize, [f64; 3]>>,
 ) -> JunctionSifSummary {
+    junction_sifs_with_geometry(members, junctions, nodes, &BTreeMap::new())
+}
+
+pub(crate) fn junction_sifs_with_geometry(
+    members: &[PipeLeg],
+    junctions: &[Junction],
+    nodes: Option<&BTreeMap<usize, [f64; 3]>>,
+    geometry: &BTreeMap<usize, ReducerGeometry>,
+) -> JunctionSifSummary {
     let by_id: BTreeMap<usize, &PipeLeg> = members.iter().map(|m| (m.id, m)).collect();
     let mut summary = JunctionSifSummary::default();
 
@@ -1305,7 +1322,9 @@ pub fn junction_sifs(
                 node_id,
                 large,
                 small,
-            } => match reducer_factors(dims(large), dims(small), ReducerGeometry::default()) {
+            } => match reducer_factors(
+                dims(large), dims(small), geometry.get(&node_id).copied().unwrap_or_default(),
+            ) {
                 Err(limit) => summary.out_of_range.push(JunctionOutOfRange {
                     node_id,
                     limit: JunctionLimit::Reducer(limit),

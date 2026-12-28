@@ -14,7 +14,7 @@
 #ia-ready > details ul, #ia-notes ul { overflow: auto; margin: 6px 0 0; overflow-wrap: anywhere; }
 #ia-ready > details ul { max-height: 90px; padding-left: 18px; }
 #ia-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-#ia-controls input { width: min(245px,100%); }
+#ia-controls input { width:min(270px,100%); border:var(--rule); border-radius:4px; background:var(--bg-subtle); color:var(--text); padding:6px 8px; font:inherit; }
 #ia-controls select { width: auto; }
 #ia-controls output { margin-left: auto; font: 12px var(--font-mono); }
 :is(#ia-grid,#ia-table) { overflow: auto; border: var(--rule); max-height: 35vh; border-radius: 5px; }
@@ -132,3 +132,13 @@
 .ib-spans { max-height:19vh; overflow:auto; padding:6px 10px; border:var(--rule); }
 .ib-spans summary { cursor:pointer; color:var(--tool-ink); font-weight:600; }
 .ib-spans div { margin-top:5px; }
+
+#ia-search-help { color:var(--text-muted); margin-top:-4px; }
+#ia-navigator { display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:7px 10px; border:var(--rule); background:var(--bg-subtle); border-radius:6px; }
+#ia-navigator [data-detail] { display:flex; flex:1 1 400px; align-items:center; flex-wrap:wrap; gap:8px; }
+#ia-navigator [data-detail] button { color:var(--tool-ink); font:600 12px var(--font-sans); text-decoration:underline; cursor:pointer; background:transparent; padding:3px; border:none; }
+#ia-navigator [data-detail] button:disabled { cursor:default; text-decoration:none; }
+#ia-navigator [data-detail] span { white-space:pre-wrap; font:12px var(--font-mono); }
+#ia-navigator [data-position] { font-variant-numeric:tabular-nums; }
+#ia-grid tbody tr:has(button) { cursor:pointer; }
+#ia-grid tbody tr[aria-current="true"] { background:var(--accent-soft); box-shadow:inset 3px 0 var(--accent); }

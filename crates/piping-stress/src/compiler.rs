@@ -20,7 +20,7 @@ use piping_ir::{
 
 use crate::tees::{
     note7_issues, Note7Issue,
-    bend_factors, cross3, default_local_yz, fittings_of, junction_sifs, miter_bend_factors, pipe_junctions,
+    bend_factors, cross3, default_local_yz, fittings_of, junction_sifs_with_geometry, miter_bend_factors, pipe_junctions,
     MiterBendFactors, MiterSpacingKind,
     tee_branch_fittings, BranchSpec, FittingPipe, FittingSpec, Junction, PipeLeg,
 };
@@ -1251,7 +1251,12 @@ pub(crate) fn compile_frame(
                 });
             }
         }
-        let junctions = pipe_junctions(&pipe_legs, &node_coords_btree, &branches);
+        let mut junctions = pipe_junctions(&pipe_legs, &node_coords_btree, &branches);
+        for &id in opts.review_geometry.reducers.keys() {
+            if !junctions.iter().any(|j| matches!(j, Junction::Reducer { node_id, .. } if *node_id == id)) {
+                return Err(format!("Reported reducer at N{id} has no matching junction."));
+            }
+        }
         tees = junctions
             .iter()
             .filter(|j| matches!(j, Junction::Tee { .. }))
@@ -1270,8 +1275,40 @@ pub(crate) fn compile_frame(
             });
         }
 
-        if !junctions.is_empty() {
-            let sif_summary = junction_sifs(&pipe_legs, &junctions, Some(&node_coords_btree));
+        // Keep all declared tees and reducers in a plain-junction sensitivity.
+        for &id in &opts.review_geometry.plain {
+            let count = junctions.len();
+            junctions.retain(|j| !matches!(j, Junction::Tee { node_id, branch_type: None, .. } if *node_id == id));
+            if junctions.len() + 1 != count {
+                return Err(format!("No unique undeclared tee at N{id}."));
+            }
+            tees.retain(|j| !matches!(j, Junction::Tee { node_id, .. } if *node_id == id));
+        }
+        if !junctions.is_empty() || !opts.review_geometry.run_only.is_empty() {
+            let mut sif_summary = junction_sifs_with_geometry(
+                &pipe_legs, &junctions, Some(&node_coords_btree), &opts.review_geometry.reducers,
+            );
+            // The source report can describe a welded-on fitting without a
+            // modeled branch. Bound both bending directions by the larger
+            // run factor. Do not fabricate a third pipe, normal or spring.
+            for (&id, factors) in &opts.review_geometry.run_only {
+                let i = factors.i_in.max(factors.i_out);
+                let mut count = 0;
+                for leg in pipe_legs.iter().filter(|l| l.node_i == id || l.node_j == id) {
+                    let ends = sif_summary.by_end.entry(leg.id).or_default();
+                    let end = if leg.node_i == id { &mut ends.i } else { &mut ends.j };
+                    if end.is_some() || leg.rigid {
+                        return Err(format!("Conflicting fitting at N{id}."));
+                    }
+                    *end = Some(crate::tees::EndSif {
+                        i, i_in: i, i_out: i, i_t: factors.i_t,
+                        i_sustained: (0.75*i).max(1.), source: EndSifSource::TeeRun, in_plane: None,
+                    });
+                    count += 1;
+                }
+                if count != 2 { return Err(format!("Expected two pipe ends at N{id}.")); }
+                unverified_sif_nodes.insert(id);
+            }
             for oor in &sif_summary.out_of_range {
                 unverified_sif_nodes.insert(oor.node_id);
                 warnings.push(format!(

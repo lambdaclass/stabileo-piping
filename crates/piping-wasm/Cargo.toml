@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 piping-ir = { workspace = true }
 piping-hydraulics = { workspace = true }
 piping-thermal = { workspace = true }
-piping-stress = { workspace = true }
+piping-stress = { workspace = true, features = ["commercial-review"] }
 piping-optimize = { workspace = true }
 piping-interop = { workspace = true }
 piping-api = { path = "../piping-api" }

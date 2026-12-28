@@ -36,8 +36,10 @@ pub mod tee_comparison;
 pub mod tee_direction;
 pub mod tees;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "commercial-review"))]
 mod caesar_xml_bench;
+#[cfg(feature = "commercial-review")]
+pub use caesar_xml_bench::{compare_caesar_exports, compare_caesar_trial};
 #[cfg(test)]
 mod real_cii;
 
@@ -84,6 +86,11 @@ pub struct StressOptions {
     /// Optional explicit ASME B31J branch connection declarations; undeclared tees default
     /// conservatively to `FabricatedTee` per B31J Table 1-1 Note (7).
     pub branch_specs: Vec<crate::tees::BranchSpec>,
+    /// Isolated fitting assumptions for the paired XML review only.
+    /// Never infer this from the target stresses or read it from ordinary solve options.
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub review_geometry: crate::tees::ReviewGeometry,
     /// Number of flanged or rigid ends (0, 1 or 2) of a bend, keyed by the edge that carries
     /// `bend_radius_m`, for the ASME B31J-2017 Table 1-1 Note (2) factor `c`. Overrides the
     /// count the compiler detects from adjacent valve and pump edges; bends not listed keep
@@ -227,6 +234,7 @@ impl Default for StressOptions {
             use_nonlinear_contact: true,
             enable_tee_fittings: true,
             branch_specs: Vec::new(),
+            review_geometry: Default::default(),
             flanged_bend_ends: BTreeMap::new(),
             rigidize_valves_and_pumps: true,
             enable_bourdon: false,
@@ -938,6 +946,17 @@ pub fn solve_bilinear_stress(net: &PipingNetwork, opts: &StressOptions) -> Resul
 }
 
 fn solve_static(net: &PipingNetwork, opts: &StressOptions, backbone: bool) -> Result<StressResult, String> {
+    solve_observed(net, opts, backbone, &mut |_| {})
+}
+
+// The comparison needs the original element actions, before reducing them to stress maxima.
+// Observe the same solutions as the design check without re-solving or retaining solver inputs.
+fn solve_observed(
+    net: &PipingNetwork,
+    opts: &StressOptions,
+    backbone: bool,
+    observe: &mut dyn FnMut(&check::ConditionSolution),
+) -> Result<StressResult, String> {
     if net.conditions.is_empty() {
         let fallback = OperatingCondition {
             id: "DEFAULT".into(),
@@ -955,7 +974,9 @@ fn solve_static(net: &PipingNetwork, opts: &StressOptions, backbone: bool) -> Re
     }
 
     if net.conditions.len() == 1 {
-        return check::solve_and_check_condition(net, &net.conditions[0], opts, backbone);
+        let sol = check::solve_solution(net, &net.conditions[0], opts, backbone)?;
+        observe(&sol);
+        return check::evaluate_solution(net, opts, &sol, None);
     }
 
     // Evaluate all operating conditions and return the governing condition (highest stress ratio).
@@ -966,7 +987,9 @@ fn solve_static(net: &PipingNetwork, opts: &StressOptions, backbone: bool) -> Re
     // condition and every displacement range between two conditions (`check::envelope_conditions`).
     let mut sols = Vec::with_capacity(net.conditions.len());
     for cond in &net.conditions {
-        sols.push(check::solve_solution(net, cond, opts, backbone)?);
+        let sol = check::solve_solution(net, cond, opts, backbone)?;
+        observe(&sol);
+        sols.push(sol);
     }
     // §302.3.5(d): S_L in the eq. (1b) S_A is the largest of every support condition.
     let mut floor_warnings = Vec::new();
@@ -2502,7 +2525,7 @@ mod tests {
             assert!((step.max_shift_m - step.factor * 0.1).abs() < 1e-4);
         }
         let err = rotation::review_large_rotation(&net, "OPE1", 8, 4).unwrap_err();
-        assert!(err.contains("prescribed movements") && err.contains("thermal"));
+        assert!(err.contains("thermal"), "{err}");
         let mut net = restrained_axis(3, None, 0., 2.);
         assert!(review_load_path(&net, "OPE1", 1, 1).is_err());
         net.conditions.push(net.conditions[0].clone());

@@ -159,3 +159,7 @@ The [lateral trials](../experimental/station-structure/lateral.mjs) apply wind p
 A separate pipe solve uses 30 m/s wind in exposure C or 0.10 g inertia. Its bilateral restraints carry increments at N10, N30 and N48 even though these seats are open in operation. The report withholds those pipe increments from the steel until contact is resolved. The JSON retains all 27 incremental and combined pipe actions in each direction, with `transferred: false`.
 
 Each case includes [base reactions and assumed footing contact](STATION_BASES.md), [shoe bearing and weld demand](STATION_SHOES.md) and the [square tube screen](STATION_RHS.md) under `capacity.bases`, `capacity.shoes` and `capacity.rhs`. The JSON separates `lateral`, `platform` and `bracedAlternative.platform`. Every case remains a study with no release for design or construction.
+
+### Moving supports
+
+The [two-way operating study](STATION_FEEDBACK.md) uses these frames and reapplies the motion at each arm tip to the pipe until the contact loads and steel displacements agree. It has a separate report so the frozen-load comparison above stays reproducible.

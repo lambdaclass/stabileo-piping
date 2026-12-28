@@ -1,0 +1,53 @@
+stabileo-model 1
+mode 3d
+# Illustrative geometry only. One portal per rest.
+section 5 shape="H" b=0.24 h=0.24 tw=0.012 tf=0.018
+node 41 1.1 1.0 0
+node 42 1.1 2.0 0
+node 43 1.1 1.0 0.86
+node 44 1.1 2.0 0.86
+member 41 frame 41 43 sectionId=5
+member 42 frame 42 44 sectionId=5
+member 43 frame 43 44 sectionId=5
+node 71 3 -0.5 0
+node 72 3 0.5 0
+node 73 3 -0.5 0.86
+node 74 3 0.5 0.86
+member 71 frame 71 73 sectionId=5
+member 72 frame 72 74 sectionId=5
+member 73 frame 73 74 sectionId=5
+node 81 6.6 -0.5 0
+node 82 6.6 0.5 0
+node 83 6.6 -0.5 0.86
+node 84 6.6 0.5 0.86
+member 81 frame 81 83 sectionId=5
+member 82 frame 82 84 sectionId=5
+member 83 frame 83 84 sectionId=5
+node 111 7 0.6 0
+node 112 8 0.6 0
+node 113 7 0.6 4.36
+node 114 8 0.6 4.36
+member 111 frame 111 113 sectionId=5
+member 112 frame 112 114 sectionId=5
+member 113 frame 113 114 sectionId=5
+node 131 8.7 3.5 0
+node 132 8.7 4.5 0
+node 133 8.7 3.5 4.36
+node 134 8.7 4.5 4.36
+member 131 frame 131 133 sectionId=5
+member 132 frame 132 134 sectionId=5
+member 133 frame 133 134 sectionId=5
+node 141 12.3 3.5 0
+node 142 12.3 4.5 0
+node 143 12.3 3.5 4.36
+node 144 12.3 4.5 4.36
+member 141 frame 141 143 sectionId=5
+member 142 frame 142 144 sectionId=5
+member 143 frame 143 144 sectionId=5
+node 171 15.0 3.5 0
+node 172 15.0 4.5 0
+node 173 15.0 3.5 1.86
+node 174 15.0 4.5 1.86
+member 171 frame 171 173 sectionId=5
+member 172 frame 172 174 sectionId=5
+member 173 frame 173 174 sectionId=5

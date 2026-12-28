@@ -1,0 +1,46 @@
+#project-studies .ps-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  margin-top: 14px;
+}
+#project-studies .ps-info strong {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+#project-studies .ps-info details {
+  margin: 0 0 0 auto;
+}
+#project-studies .ps-info details[open] {
+  width: 100%;
+}
+#project-studies :is(select, input) {
+  font: inherit;
+  padding: 5px;
+  max-width: 100%;
+  background: var(--bg-subtle);
+  color: var(--text);
+  border: var(--rule);
+  border-radius: 4px;
+}
+#project-studies label {
+  flex-wrap: wrap;
+}
+#project-studies section p:last-child {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+#project-studies section svg {
+  margin-top: 12px;
+}
+#project-studies textarea {
+  width: 285px;
+  max-width: 100%;
+  color: var(--text);
+  background: var(--bg-subtle);
+  font: inherit;
+  border: var(--rule);
+  padding: 4px;
+  border-radius: 4px;
+}

@@ -1,0 +1,81 @@
+{
+  "schema": "hx201-stiffness-evidence/1",
+  "id": "hx201-synthetic-stiffness-1",
+  "basis": "synthetic",
+  "statement": "SYNTHETIC. Every pair was generated from invented springs. No equipment, steel base or foundation was tested.",
+  "scope": {
+    "station": "HX-201",
+    "axes": "plant",
+    "networkSha256": "162bf8b5e30cdb19a1ef7cc06efe8ae1886d2a958066764e203ed050a059c592",
+    "frameSha256": "6f0546a860433cd6544f47152d4f45b240f6d8000385221fa658aea92354dd8b"
+  },
+  "units": {
+    "force": "kN",
+    "moment": "kN·m",
+    "translation": "mm",
+    "rotation": "mrad"
+  },
+  "method": {
+    "loading": "single-component",
+    "movementReference": "ground",
+    "setup": "Invented. No physical setup exists."
+  },
+  "sources": [
+    {
+      "id": "SYN",
+      "kind": "generated",
+      "title": "Invented linear springs with small fixed deviations",
+      "revision": "1",
+      "date": "2026-12-22",
+      "issuer": "stabileo-piping example",
+      "locator": "docs/STATION_STIFFNESS.md#synthetic-example",
+      "calibration": null,
+      "sha256": null
+    }
+  ],
+  "steelBaseSampling": "Synthetic sample of N1 and N112. It does not represent the other 45 bases.",
+  "series": [
+    {"group":"pump","node":4,"component":"fx","source":"SYN","uncertainty":{"load":0.025,"movement":0.001},"fit":{"run":"SYN-01-A","pairs":[[-5,-0.1035],[-3.5,-0.0716],[-2,-0.0419],[2,0.0415],[3.5,0.0716],[5,0.1037]]},"heldOut":{"run":"SYN-01-B","pairs":[[-4.5,-0.0925],[-2.75,-0.0572],[2.75,0.0573],[4.5,0.0924]]}},
+    {"group":"pump","node":4,"component":"fy","source":"SYN","uncertainty":{"load":0.025,"movement":0.001},"fit":{"run":"SYN-02-A","pairs":[[-5,-0.0985],[-3.5,-0.0699],[-2,-0.0393],[2,0.0391],[3.5,0.0699],[5,0.0986]]},"heldOut":{"run":"SYN-02-B","pairs":[[-4.5,-0.0896],[-2.75,-0.0539],[2.75,0.0541],[4.5,0.0896]]}},
+    {"group":"pump","node":4,"component":"fz","source":"SYN","uncertainty":{"load":0.025,"movement":0.001},"fit":{"run":"SYN-03-A","pairs":[[-5,-0.0977],[-3.5,-0.0677],[-2,-0.0393],[2,0.0394],[3.5,0.0676],[5,0.0976]]},"heldOut":{"run":"SYN-03-B","pairs":[[-4.5,-0.0868],[-2.75,-0.0538],[2.75,0.0539],[4.5,0.0868]]}},
+    {"group":"pump","node":5,"component":"fx","source":"SYN","uncertainty":{"load":0.025,"movement":0.001},"fit":{"run":"SYN-04-A","pairs":[[-5,-0.1017],[-3.5,-0.0719],[-2,-0.0402],[2,0.0404],[3.5,0.0719],[5,0.1014]]},"heldOut":{"run":"SYN-04-B","pairs":[[-4.5,-0.0922],[-2.75,-0.0556],[2.75,0.0555],[4.5,0.0921]]}},
+    {"group":"pump","node":5,"component":"fy","source":"SYN","uncertainty":{"load":0.025,"movement":0.001},"fit":{"run":"SYN-05-A","pairs":[[-5,-0.1005],[-3.5,-0.0694],[-2,-0.0404],[2,0.0405],[3.5,0.0694],[5,0.1003]]},"heldOut":{"run":"SYN-05-B","pairs":[[-4.5,-0.0895],[-2.75,-0.0556],[2.75,0.0553],[4.5,0.0895]]}},
+    {"group":"pump","node":5,"component":"fz","source":"SYN","uncertainty":{"load":0.025,"movement":0.001},"fit":{"run":"SYN-06-A","pairs":[[-5,-0.0975],[-3.5,-0.069],[-2,-0.0387],[2,0.0386],[3.5,0.0689],[5,0.0975]]},"heldOut":{"run":"SYN-06-B","pairs":[[-4.5,-0.0888],[-2.75,-0.0536],[2.75,0.0534],[4.5,0.0888]]}},
+    {"group":"pump","node":6,"component":"fx","source":"SYN","uncertainty":{"load":0.025,"movement":0.001},"fit":{"run":"SYN-07-A","pairs":[[-5,-0.1014],[-3.5,-0.0702],[-2,-0.041],[2,0.0407],[3.5,0.0702],[5,0.1016]]},"heldOut":{"run":"SYN-07-B","pairs":[[-4.5,-0.0906],[-2.75,-0.0561],[2.75,0.0562],[4.5,0.0905]]}},
+    {"group":"pump","node":6,"component":"fy","source":"SYN","uncertainty":{"load":0.025,"movement":0.001},"fit":{"run":"SYN-08-A","pairs":[[-5,-0.1026],[-3.5,-0.0728],[-2,-0.0409],[2,0.0407],[3.5,0.0728],[5,0.1027]]},"heldOut":{"run":"SYN-08-B","pairs":[[-4.5,-0.0933],[-2.75,-0.0561],[2.75,0.0563],[4.5,0.0933]]}},
+    {"group":"pump","node":6,"component":"fz","source":"SYN","uncertainty":{"load":0.025,"movement":0.001},"fit":{"run":"SYN-09-A","pairs":[[-5,-0.0996],[-3.5,-0.069],[-2,-0.0401],[2,0.0402],[3.5,0.0689],[5,0.0995]]},"heldOut":{"run":"SYN-09-B","pairs":[[-4.5,-0.0885],[-2.75,-0.0549],[2.75,0.055],[4.5,0.0885]]}},
+    {"group":"pump","node":7,"component":"fx","source":"SYN","uncertainty":{"load":0.025,"movement":0.001},"fit":{"run":"SYN-10-A","pairs":[[-5,-0.0968],[-3.5,-0.0684],[-2,-0.0383],[2,0.0384],[3.5,0.0684],[5,0.0965]]},"heldOut":{"run":"SYN-10-B","pairs":[[-4.5,-0.0878],[-2.75,-0.0529],[2.75,0.0528],[4.5,0.0877]]}},
+    {"group":"pump","node":7,"component":"fy","source":"SYN","uncertainty":{"load":0.025,"movement":0.001},"fit":{"run":"SYN-11-A","pairs":[[-5,-0.1026],[-3.5,-0.0708],[-2,-0.0412],[2,0.0413],[3.5,0.0708],[5,0.1023]]},"heldOut":{"run":"SYN-11-B","pairs":[[-4.5,-0.0913],[-2.75,-0.0567],[2.75,0.0564],[4.5,0.0913]]}},
+    {"group":"pump","node":7,"component":"fz","source":"SYN","uncertainty":{"load":0.025,"movement":0.001},"fit":{"run":"SYN-12-A","pairs":[[-5,-0.0994],[-3.5,-0.0704],[-2,-0.0395],[2,0.0394],[3.5,0.0703],[5,0.0995]]},"heldOut":{"run":"SYN-12-B","pairs":[[-4.5,-0.0906],[-2.75,-0.0547],[2.75,0.0545],[4.5,0.0906]]}},
+    {"group":"pump","node":5,"component":"mx","source":"SYN","uncertainty":{"load":0.01,"movement":0.004},"fit":{"run":"SYN-13-A","pairs":[[-2,-0.3937],[-1.4,-0.2725],[-0.8,-0.1592],[0.8,0.158],[1.4,0.2725],[2,0.3945]]},"heldOut":{"run":"SYN-13-B","pairs":[[-1.8,-0.3518],[-1.1,-0.2176],[1.1,0.218],[1.8,0.3514]]}},
+    {"group":"pump","node":5,"component":"my","source":"SYN","uncertainty":{"load":0.01,"movement":0.004},"fit":{"run":"SYN-14-A","pairs":[[-2,-0.402],[-1.4,-0.2853],[-0.8,-0.1604],[0.8,0.1596],[1.4,0.2853],[2,0.4024]]},"heldOut":{"run":"SYN-14-B","pairs":[[-1.8,-0.3657],[-1.1,-0.2198],[1.1,0.2206],[1.8,0.3657]]}},
+    {"group":"pump","node":5,"component":"mz","source":"SYN","uncertainty":{"load":0.01,"movement":0.004},"fit":{"run":"SYN-15-A","pairs":[[-2,-0.4148],[-1.4,-0.2874],[-0.8,-0.167],[0.8,0.1674],[1.4,0.287],[2,0.4144]]},"heldOut":{"run":"SYN-15-B","pairs":[[-1.8,-0.3687],[-1.1,-0.2285],[1.1,0.2289],[1.8,0.3687]]}},
+    {"group":"pump","node":7,"component":"mx","source":"SYN","uncertainty":{"load":0.01,"movement":0.004},"fit":{"run":"SYN-16-A","pairs":[[-2,-0.3949],[-1.4,-0.2792],[-0.8,-0.156],[0.8,0.1568],[1.4,0.2792],[2,0.3937]]},"heldOut":{"run":"SYN-16-B","pairs":[[-1.8,-0.358],[-1.1,-0.2158],[1.1,0.2154],[1.8,0.3576]]}},
+    {"group":"pump","node":7,"component":"my","source":"SYN","uncertainty":{"load":0.01,"movement":0.004},"fit":{"run":"SYN-17-A","pairs":[[-2,-0.3903],[-1.4,-0.2695],[-0.8,-0.1569],[0.8,0.1573],[1.4,0.2695],[2,0.3895]]},"heldOut":{"run":"SYN-17-B","pairs":[[-1.8,-0.3476],[-1.1,-0.2159],[1.1,0.2148],[1.8,0.3476]]}},
+    {"group":"pump","node":7,"component":"mz","source":"SYN","uncertainty":{"load":0.01,"movement":0.004},"fit":{"run":"SYN-18-A","pairs":[[-2,-0.4057],[-1.4,-0.2873],[-0.8,-0.1612],[0.8,0.1608],[1.4,0.2869],[2,0.4061]]},"heldOut":{"run":"SYN-18-B","pairs":[[-1.8,-0.3698],[-1.1,-0.2233],[1.1,0.2224],[1.8,0.3698]]}},
+    {"group":"exchanger","node":17,"component":"fx","source":"SYN","uncertainty":{"load":0.025,"movement":0.0025},"fit":{"run":"SYN-19-A","pairs":[[-5,-0.251],[-3.5,-0.1737],[-2,-0.1015],[2,0.1008],[3.5,0.1737],[5,0.2515]]},"heldOut":{"run":"SYN-19-B","pairs":[[-4.5,-0.2243],[-2.75,-0.1388],[2.75,0.139],[4.5,0.224]]}},
+    {"group":"exchanger","node":17,"component":"fy","source":"SYN","uncertainty":{"load":0.025,"movement":0.0025},"fit":{"run":"SYN-20-A","pairs":[[-5,-0.2439],[-3.5,-0.173],[-2,-0.0973],[2,0.0968],[3.5,0.173],[5,0.2441]]},"heldOut":{"run":"SYN-20-B","pairs":[[-4.5,-0.2218],[-2.75,-0.1333],[2.75,0.1338],[4.5,0.2218]]}},
+    {"group":"exchanger","node":17,"component":"fz","source":"SYN","uncertainty":{"load":0.025,"movement":0.0025},"fit":{"run":"SYN-21-A","pairs":[[-5,-0.254],[-3.5,-0.176],[-2,-0.1023],[2,0.1025],[3.5,0.1758],[5,0.2538]]},"heldOut":{"run":"SYN-21-B","pairs":[[-4.5,-0.2258],[-2.75,-0.1399],[2.75,0.1402],[4.5,0.2258]]}},
+    {"group":"exchanger","node":46,"component":"fx","source":"SYN","uncertainty":{"load":0.025,"movement":0.0025},"fit":{"run":"SYN-22-A","pairs":[[-5,-0.257],[-3.5,-0.1817],[-2,-0.1015],[2,0.1021],[3.5,0.1817],[5,0.2562]]},"heldOut":{"run":"SYN-22-B","pairs":[[-4.5,-0.233],[-2.75,-0.1405],[2.75,0.1402],[4.5,0.2327]]}},
+    {"group":"exchanger","node":46,"component":"fy","source":"SYN","uncertainty":{"load":0.025,"movement":0.0025},"fit":{"run":"SYN-23-A","pairs":[[-5,-0.2488],[-3.5,-0.1718],[-2,-0.1],[2,0.1002],[3.5,0.1718],[5,0.2483]]},"heldOut":{"run":"SYN-23-B","pairs":[[-4.5,-0.2215],[-2.75,-0.1376],[2.75,0.1369],[4.5,0.2215]]}},
+    {"group":"exchanger","node":46,"component":"fz","source":"SYN","uncertainty":{"load":0.025,"movement":0.0025},"fit":{"run":"SYN-24-A","pairs":[[-5,-0.2413],[-3.5,-0.1709],[-2,-0.0959],[2,0.0956],[3.5,0.1706],[5,0.2415]]},"heldOut":{"run":"SYN-24-B","pairs":[[-4.5,-0.2199],[-2.75,-0.1328],[2.75,0.1323],[4.5,0.2199]]}},
+    {"group":"exchanger","node":17,"component":"mx","source":"SYN","uncertainty":{"load":0.02,"movement":0.008},"fit":{"run":"SYN-25-A","pairs":[[-4,-0.8196],[-2.8,-0.5673],[-1.6,-0.3314],[1.6,0.329],[2.8,0.5673],[4,0.8212]]},"heldOut":{"run":"SYN-25-B","pairs":[[-3.6,-0.7322],[-2.2,-0.4531],[2.2,0.4539],[3.6,0.7314]]}},
+    {"group":"exchanger","node":17,"component":"my","source":"SYN","uncertainty":{"load":0.02,"movement":0.008},"fit":{"run":"SYN-26-A","pairs":[[-4,-0.796],[-2.8,-0.5648],[-1.6,-0.3176],[1.6,0.316],[2.8,0.5648],[4,0.7968]]},"heldOut":{"run":"SYN-26-B","pairs":[[-3.6,-0.724],[-2.2,-0.4352],[2.2,0.4368],[3.6,0.724]]}},
+    {"group":"exchanger","node":17,"component":"mz","source":"SYN","uncertainty":{"load":0.02,"movement":0.008},"fit":{"run":"SYN-27-A","pairs":[[-4,-0.789],[-2.8,-0.5467],[-1.6,-0.3176],[1.6,0.3184],[2.8,0.5459],[4,0.7882]]},"heldOut":{"run":"SYN-27-B","pairs":[[-3.6,-0.7012],[-2.2,-0.4345],[2.2,0.4353],[3.6,0.7012]]}},
+    {"group":"exchanger","node":46,"component":"mx","source":"SYN","uncertainty":{"load":0.02,"movement":0.008},"fit":{"run":"SYN-28-A","pairs":[[-4,-0.8057],[-2.8,-0.5697],[-1.6,-0.3184],[1.6,0.32],[2.8,0.5697],[4,0.8032]]},"heldOut":{"run":"SYN-28-B","pairs":[[-3.6,-0.7305],[-2.2,-0.4404],[2.2,0.4396],[3.6,0.7297]]}},
+    {"group":"exchanger","node":46,"component":"my","source":"SYN","uncertainty":{"load":0.02,"movement":0.008},"fit":{"run":"SYN-29-A","pairs":[[-4,-0.8289],[-2.8,-0.5724],[-1.6,-0.3332],[1.6,0.334],[2.8,0.5724],[4,0.8272]]},"heldOut":{"run":"SYN-29-B","pairs":[[-3.6,-0.7381],[-2.2,-0.4586],[2.2,0.4561],[3.6,0.7381]]}},
+    {"group":"exchanger","node":46,"component":"mz","source":"SYN","uncertainty":{"load":0.02,"movement":0.008},"fit":{"run":"SYN-30-A","pairs":[[-4,-0.7873],[-2.8,-0.5576],[-1.6,-0.3129],[1.6,0.3121],[2.8,0.5568],[4,0.7881]]},"heldOut":{"run":"SYN-30-B","pairs":[[-3.6,-0.7176],[-2.2,-0.4333],[2.2,0.4317],[3.6,0.7176]]}},
+    {"group":"steelBase","node":1,"component":"fx","source":"SYN","uncertainty":{"load":0.1,"movement":0.004},"fit":{"run":"SYN-31-A","pairs":[[-20,-0.3899],[-14,-0.2699],[-8,-0.1577],[8,0.1565],[14,0.2699],[20,0.3907]]},"heldOut":{"run":"SYN-31-B","pairs":[[-18,-0.3483],[-11,-0.2155],[11,0.2159],[18,0.348]]}},
+    {"group":"steelBase","node":1,"component":"fy","source":"SYN","uncertainty":{"load":0.1,"movement":0.004},"fit":{"run":"SYN-32-A","pairs":[[-20,-0.4061],[-14,-0.2882],[-8,-0.162],[8,0.1612],[14,0.2882],[20,0.4065]]},"heldOut":{"run":"SYN-32-B","pairs":[[-18,-0.3694],[-11,-0.222],[11,0.2229],[18,0.3694]]}},
+    {"group":"steelBase","node":1,"component":"fz","source":"SYN","uncertainty":{"load":0.1,"movement":0.004},"fit":{"run":"SYN-33-A","pairs":[[-20,-0.4024],[-14,-0.2788],[-8,-0.162],[8,0.1624],[14,0.2784],[20,0.402]]},"heldOut":{"run":"SYN-33-B","pairs":[[-18,-0.3576],[-11,-0.2216],[11,0.222],[18,0.3576]]}},
+    {"group":"steelBase","node":112,"component":"fx","source":"SYN","uncertainty":{"load":0.1,"movement":0.004},"fit":{"run":"SYN-34-A","pairs":[[-20,-0.391],[-14,-0.2765],[-8,-0.1545],[8,0.1553],[14,0.2765],[20,0.3898]]},"heldOut":{"run":"SYN-34-B","pairs":[[-18,-0.3545],[-11,-0.2137],[11,0.2133],[18,0.3541]]}},
+    {"group":"steelBase","node":112,"component":"fy","source":"SYN","uncertainty":{"load":0.1,"movement":0.004},"fit":{"run":"SYN-35-A","pairs":[[-20,-0.4061],[-14,-0.2804],[-8,-0.1632],[8,0.1636],[14,0.2804],[20,0.4053]]},"heldOut":{"run":"SYN-35-B","pairs":[[-18,-0.3616],[-11,-0.2246],[11,0.2234],[18,0.3616]]}},
+    {"group":"steelBase","node":112,"component":"fz","source":"SYN","uncertainty":{"load":0.1,"movement":0.004},"fit":{"run":"SYN-36-A","pairs":[[-20,-0.4099],[-14,-0.2903],[-8,-0.1629],[8,0.1625],[14,0.2899],[20,0.4103]]},"heldOut":{"run":"SYN-36-B","pairs":[[-18,-0.3736],[-11,-0.2256],[11,0.2247],[18,0.3736]]}},
+    {"group":"steelBase","node":1,"component":"mx","source":"SYN","uncertainty":{"load":0.025,"movement":0.01},"fit":{"run":"SYN-37-A","pairs":[[-5,-0.9941],[-3.5,-0.6881],[-2,-0.402],[2,0.399],[3.5,0.6881],[5,0.996]]},"heldOut":{"run":"SYN-37-B","pairs":[[-4.5,-0.8881],[-2.75,-0.5495],[2.75,0.5505],[4.5,0.8871]]}},
+    {"group":"steelBase","node":1,"component":"my","source":"SYN","uncertainty":{"load":0.025,"movement":0.01},"fit":{"run":"SYN-38-A","pairs":[[-5,-0.966],[-3.5,-0.6854],[-2,-0.3854],[2,0.3835],[3.5,0.6854],[5,0.967]]},"heldOut":{"run":"SYN-38-B","pairs":[[-4.5,-0.8786],[-2.75,-0.5282],[2.75,0.5301],[4.5,0.8786]]}},
+    {"group":"steelBase","node":1,"component":"mz","source":"SYN","uncertainty":{"load":0.025,"movement":0.01},"fit":{"run":"SYN-39-A","pairs":[[-5,-1.0265],[-3.5,-0.7112],[-2,-0.4133],[2,0.4143],[3.5,0.7102],[5,1.0255]]},"heldOut":{"run":"SYN-39-B","pairs":[[-4.5,-0.9122],[-2.75,-0.5653],[2.75,0.5663],[4.5,0.9122]]}},
+    {"group":"steelBase","node":112,"component":"mx","source":"SYN","uncertainty":{"load":0.025,"movement":0.01},"fit":{"run":"SYN-40-A","pairs":[[-5,-0.997],[-3.5,-0.705],[-2,-0.394],[2,0.396],[3.5,0.705],[5,0.994]]},"heldOut":{"run":"SYN-40-B","pairs":[[-4.5,-0.904],[-2.75,-0.545],[2.75,0.544],[4.5,0.903]]}},
+    {"group":"steelBase","node":112,"component":"my","source":"SYN","uncertainty":{"load":0.025,"movement":0.01},"fit":{"run":"SYN-41-A","pairs":[[-5,-0.9853],[-3.5,-0.6804],[-2,-0.3961],[2,0.3971],[3.5,0.6804],[5,0.9833]]},"heldOut":{"run":"SYN-41-B","pairs":[[-4.5,-0.8775],[-2.75,-0.5451],[2.75,0.5422],[4.5,0.8775]]}},
+    {"group":"steelBase","node":112,"component":"mz","source":"SYN","uncertainty":{"load":0.025,"movement":0.01},"fit":{"run":"SYN-42-A","pairs":[[-5,-1.004],[-3.5,-0.7111],[-2,-0.399],[2,0.398],[3.5,0.7101],[5,1.0051]]},"heldOut":{"run":"SYN-42-B","pairs":[[-4.5,-0.9152],[-2.75,-0.5525],[2.75,0.5505],[4.5,0.9152]]}}
+  ]
+}
