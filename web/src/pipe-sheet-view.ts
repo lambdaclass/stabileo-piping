@@ -1,4 +1,6 @@
 import { sheetHistory } from "./sheet-history.ts";
+import { pasteDecimalControl } from "./sheet-decimal.ts";
+import { geometryNotice } from "./worksheet-geometry.ts";
 import { lineAssignments } from "./line-assignment-view.ts";
 import { assignLine, withLineChanges, type LineChanges } from "./line-spec.ts";
 import { pipePreview, pipeSchedulePreview } from "./pipe-sheet-preview.ts";
@@ -11,7 +13,7 @@ import { sha256Hex } from "./offline/snapshot.ts";
 import type { PipingNetwork } from "./types.ts";
 
 export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:PipingNetwork)=>Promise<boolean>,
-  { revision, historyLabel, warnings = [], selected, isolate }: { revision?: string; historyLabel?: string; warnings?: string[];
+  { revision, historyLabel, warnings = [], selected, isolate, geometryOnly }: { revision?: string; historyLabel?: string; warnings?: string[]; geometryOnly?: boolean;
     selected?: Set<number>; isolate?: (ids:number[], name:string)=>void } = {}) {
   const all=editablePipes(net);
   if(!net.edges.length) throw Error("No runs in this line.");
@@ -27,9 +29,10 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
     <button class="btn btn-xs" data-action="fill" title="Copy the active cell through the last filtered pipe">Fill column down</button>
     <button class="btn btn-xs" data-action="undo">Undo edit</button>
       <button class="btn btn-xs" data-action="redo">Redo edit</button>
+      ${pasteDecimalControl}
     <span></span><button class="btn btn-xs" data-action="prev">Previous</button><button class="btn btn-xs" data-action="next">Next</button>
     <button class="btn btn-xs" data-action="export" hidden>Export CSV</button></section>
-    <p class="sheet-help">Paste tab-separated cells without headers. Use decimal points and the units shown. Shift+click or Shift+arrows selects a range. Fill range copies its top row down.</p>
+    <p class="sheet-help">Paste tab-separated cells in the units shown, without headers, run IDs or thousands separators. Type and review with decimal points. Shift+click or Shift+arrows selects a range. Fill range copies the top row down.</p>
     <div class="ls-lines" hidden></div>
     <div class="ls-summary" hidden></div>
     <div class="ls-revision" hidden><span></span><code></code></div>
@@ -41,7 +44,9 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
     <p class="sheet-review">All edited rows apply together, including hidden rows. Review size transitions, bend radii, nozzle sizes and catalogue assignments after resizing.</p>
     <footer><strong role="status"></strong><button class="btn btn-sm">Cancel</button><button class="btn btn-sm btn-primary" disabled>Apply &amp; solve</button></footer>`;
   const get=(s:string)=>dialog.querySelector<HTMLElement>(s)!;
+  const decimal = dialog.querySelector<HTMLSelectElement>("[data-paste-decimal]")!;
   const [fillSelected,fill,undo,redo,prev,next,save,cancel,commit]=Array.from(dialog.querySelectorAll<HTMLButtonElement>("button.btn"));
+  if (geometryOnly) geometryNotice(dialog, commit);
   const filter=dialog.querySelector<HTMLInputElement>("input")!;
   const body=get("tbody"), head=get("thead"), summary=get(".ls-summary"), scroll=get(".sheet-scroll"), status=get("strong");
   const help=get(".sheet-help"), editHead=head.innerHTML, editHelp=help.textContent;
@@ -126,7 +131,7 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
   function block(range:PipeRange,text?:string){
     try{
       if(stale()) throw Error("Model changed. Reopen the worksheet.");
-      const result=text===undefined?{range,draft:fillRange(rows,draft,range)}:pasteRange(rows,draft,range,text);
+      const result=text===undefined?{range,draft:fillRange(rows,draft,range)}:pasteRange(rows,draft,range,text,decimal.value);
       remember();
       draft=result.draft;
       anchor=[result.range.top,result.range.left];

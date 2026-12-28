@@ -6,7 +6,7 @@ import type { ReportInfo } from "./report-info.ts";
 
 export type SolveRequest =
   | ({kind:"sheets"} & SheetInputs)
-  | {kind:"worksheet"; network:PipingNetwork}
+  | {kind:"worksheet"; network:PipingNetwork; importFormat?:GeometryFormat}
   | {kind:"console"; network:{nodes:unknown[];edges:unknown[]}}
   | {kind:"restore"|"revision"|"edit"; network:PipingNetwork; importFormat?:string}
   | {kind:"import"; file:File; preview:boolean; reducerElements?:[number, number][]};
@@ -17,8 +17,9 @@ export function checkReturnedNetwork(network:{nodes:unknown[];edges:unknown[]}) 
   return run<TimedBundleResult>({kind:"console", network});
 }
 
-export function solveWorksheet(network:PipingNetwork):Promise<TimedBundleResult|undefined> {
-  return run({kind:"worksheet", network});
+type GeometryFormat = "cii" | "pcf" | "stress";
+export function solveWorksheet(network:PipingNetwork, importFormat?:GeometryFormat) {
+  return run<TimedBundleResult & {solveError?:string}>({kind:"worksheet", network, importFormat});
 }
 
 export function importProject(file:File, preview:boolean, signal:AbortSignal, reducerElements?:[number, number][]) {
@@ -83,6 +84,18 @@ function run<T extends TimedBundleResult | SupportSheets>(job:SolveRequest, sign
         hint.textContent = "Large contact models can take minutes. " + description;
       }
     },500);
+    // During automatic coordinate solves keep the grid available. Taking
+    // keyboard focus here would send the next Enter to Stop, or drop the
+    // leading digits of the next coordinate. A new edit aborts this worker.
+    const table = job.kind === "edit" && document.activeElement instanceof HTMLInputElement
+      ? document.activeElement.closest<HTMLElement>("#line-table, #points-table, #add-pipe-form") : null;
+    const paused: HTMLElement[] = [];
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancel();
+    };
     let ended=false;
     const cancel=()=>finish();
     function finish(result?:T, error?:unknown) {
@@ -91,6 +104,8 @@ function run<T extends TimedBundleResult | SupportSheets>(job:SolveRequest, sign
       signal?.removeEventListener("abort",cancel);
       clearInterval(ticker);
       worker.terminate();
+      for (const el of paused) el.inert = false;
+      document.removeEventListener("keydown", escape, true);
       panel.close();
       panel.remove();
       if (error!==undefined) reject(error); else resolve(result);
@@ -126,7 +141,30 @@ function run<T extends TimedBundleResult | SupportSheets>(job:SolveRequest, sign
     stop.onclick=cancel;
     try {
       document.body.append(panel);
-      panel.showModal();
+      if (table) {
+        // Keep the rest of the workbench locked just as with showModal.
+        // Leave the table, its scroll container and the Stop button usable.
+        for (let path: HTMLElement | null = table; path?.parentElement && path !== document.body; path = path.parentElement) {
+          for (const sibling of path.parentElement.children) {
+            if (sibling instanceof HTMLElement && sibling !== path && sibling !== panel && !sibling.inert) {
+              sibling.inert = true;
+              paused.push(sibling);
+            }
+          }
+        }
+        document.addEventListener("keydown", escape, true);
+        panel.classList.add("grid-calculation");
+        hint.textContent = table.id === "add-pipe-form"
+          ? "You can type the next offsets. Wait for this calculation before appending. Esc stops it."
+          : "Continue typing to update the calculation. Esc stops it.";
+        panel.open = true;
+      } else {
+        if (job.kind === "edit") {
+          title.tabIndex = -1;
+          title.autofocus = true;
+        }
+        panel.showModal();
+      }
       worker.postMessage(job);
     } catch (e) { finish(undefined,e); }
   });

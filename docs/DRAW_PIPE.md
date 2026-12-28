@@ -98,6 +98,57 @@ The [browser regression](../web/tests/draw-pipe-grips-ui.test.mjs)
 checks both moves, the saved coordinates, local undo and redo, and
 restoration of the original network with one model undo.
 
+## Enter elements by keyboard
+
+Choose **New**. Enter the start X, Y and Z in metres, with Z up. **From**
+and **To** show the node numbers that a single chain will receive before
+any automatic intermediate supports are added. Enter **ΔX, ΔY and ΔZ** in
+metres for each element. Use a decimal point or a decimal comma and omit
+thousands separators. Enter an explicit zero for a component with no
+change, a zero starting coordinate or a bare pipe's insulation thickness.
+
+- **Enter** selects the same component one row down. In the last row it
+  adds a row once the element has a valid length. **Shift+Enter** goes up.
+- Check the endpoint coordinates and isometric drawing. **Rest at To**
+  places a manual sliding rest at the destination of that element.
+  Unchecking the last manual rest restores your earlier automatic placement
+  choice. The elbow loss choice also survives temporarily disabling elbows.
+- **Create & solve** replaces the open model and starts a new history.
+  Activate this button deliberately. **Cancel** keeps the open model.
+
+## Paste a route from a spreadsheet
+
+In **New**, enter the start point in **metres, global Z up**. Select
+**Paste offsets** or paste a block directly into an offset cell. Copy
+exactly three tab-separated columns, ΔX, ΔY and ΔZ, for one continuous
+chain. Each row starts at the previous destination. Omit headers, node
+IDs, thousands separators and units. Enter zero explicitly. For a
+branched model or to review CAESAR station numbers, use the file import
+workflow.
+
+Choose the source units (**mm** or **m**), the vertical axis and the
+decimal separator. These apply to the pasted offsets only. For **Y up**
+the model uses (ΔX, −ΔZ, ΔY), following the CII import orientation.
+The entered start stays in global model coordinates.
+
+Try this block with start (−2, 0, 1.25) m, **mm**, **Y up**, **Comma**.
+
+```text
+2000	0	0
+2000	0	0
+3000,5	0	0
+0	0	2500
+0	1500	0
+```
+
+Review the drawing, the untrimmed length of 11.0005 m and N6 at
+(5.0005, −2.5, 2.75) m. The final support moves to the new endpoint.
+Use **Replace elements** to update the form. **Undo replace** restores
+the previous rows, including incomplete inputs and manual rests, until
+the next element edit or replacement. Cancel returns without replacing.
+The dialog accepts up to 1,000 rows and 1,000,000 characters.
+**Create & solve** is a separate action.
+
 ## Sketch a new line
 
 Open **New → Sketch legs**. Start at the coordinates in the form. Choose X,
@@ -116,8 +167,13 @@ separately.
 
 Tick **Rest** after a leg to place a sliding rest with friction coefficient
 0.30 at a station on a horizontal straight. Selecting any rest disables
-automatic placement. Replacing the legs from a new sketch clears manual
-rests. To try the full workflow, [sketch a cooling-water line and insert
+automatic placement. When replacing rows by sketch or paste, the review
+keeps a rest only at an exact, unique coordinate on a horizontal straight.
+Check the old and new node labels. Even small coordinate differences from
+rounding can require manual review. To remove unmatched rests, accept
+the listed removals explicitly. Otherwise cancel and adjust the route.
+Automatic placement returns to its prior setting when no manual rest
+remains. To try the full workflow, [sketch a cooling-water line and insert
 a pump](PUMP_INSTALLATION.md).
 
 For a support study, select **Add midpoint nodes on horizontal runs**.

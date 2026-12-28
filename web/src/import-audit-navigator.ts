@@ -1,22 +1,14 @@
 import type { auditImport } from "./import-audit.ts";
 import type { PipingNetwork } from "./types.ts";
+import { modelReference } from "./model-reference.ts";
 
 type Run = ReturnType<typeof auditImport>["rows"][number];
 
 /** IDs refer to the current model. Never match N10 to N100 or DN100. */
 export function runQuery(input: string): (r: Run) => boolean {
   const term = input.trim().toLowerCase();
-  const id = /^([ne])(\d+)$/.exec(term);
-  if (id) {
-    const key = Number(id[2]);
-    return id[1] === "e" ? (r) => r.edgeId === key : (r) => r.from === key || r.to === key;
-  }
-  const pair = /^n?(\d+)\s*(->|→|>|-)\s*n?(\d+)$/.exec(term);
-  if (pair) {
-    const a = Number(pair[1]),
-      b = Number(pair[3]);
-    return (r) => (r.from === a && r.to === b) || (pair[2] === "-" && r.from === b && r.to === a);
-  }
+  const ref = modelReference(term);
+  if (ref) return ref.matches;
   const text = term.replace(/^"(.*)"$/, "$1");
   return (r) =>
     !text ||

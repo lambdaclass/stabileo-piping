@@ -10,8 +10,8 @@ let browser;
 before(async () => { browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }); });
 after(async () => browser?.close());
 
-export async function open(t) {
-  const page = await browser.newPage();
+export async function open(t, {deviceScaleFactor = 1} = {}) {
+  const page = await browser.newPage({deviceScaleFactor});
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   t.after(async () => { await page.close(); assert.deepEqual(errors, []); });

@@ -49,7 +49,12 @@ test("Select, fill and correct a filtered block before one model undo",async t=>
   assert.match(await d.locator("strong").innerText(),/matching the selection/);
   await button("Fill range").click();
   await cell("E2 Roughness · mm").click();
+  const kept=await cell("E2 Roughness · mm").inputValue();
   await paste("E2 Roughness · mm","0,045\t-2\t25\t0\n0.064\t0.35\t25\t90");
+  assert.match(await d.innerText(),/contains a comma.*Nothing pasted/);
+  assert.equal(await cell("E2 Roughness · mm").inputValue(),kept);
+  assert.equal(await d.locator('input[aria-invalid="true"]').count(),0);
+  await paste("E2 Roughness · mm","0.045 in\t-2\t25\t0\n0.064\t0.35\t25\t90");
   assert.ok(await apply.isDisabled());
   assert.equal(await d.locator('input[aria-invalid="true"]').count(),4);
   assert.match(await preview.innerText(),/4 errors/);

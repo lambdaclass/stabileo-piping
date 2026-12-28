@@ -1,6 +1,6 @@
 # Edit a block of pipe properties
 
-In a solved model, open **Runs → Worksheet… → Edit pipes**. Filter by the original tag, material ID or exact run ID. The grid follows the network order and skips pumps, valves, recorded sections and inline components. Check the run IDs before you apply a block. Adjacent rows can belong to different branches.
+Open **Runs → Worksheet… → Edit pipes** on a solved model or a [validated import](PIPE_STRESS_WORKFLOW.md#edit-a-validated-import). When every section is recorded, only **Line schedule** opens. Filter by the original tag, material ID or exact run ID. The grid follows the network order and skips pumps, valves, recorded sections and inline components. Check the run IDs before you apply a block. Adjacent rows can belong to different branches.
 
 ## Paste and fill
 
@@ -12,11 +12,13 @@ In a solved model, open **Runs → Worksheet… → Edit pipes**. Filter by the 
 
 ## Stop and retry
 
-**Apply & solve** evaluates a copy in a separate worker. The window shows the elapsed time. **Stop calculation** or Escape terminates that attempt and returns to the draft with the filter and edit history intact. A rejected solve also leaves the original model unchanged. Correct the draft and try again. Once a solve succeeds, review the results and warnings. The entire batch is one workbench **Undo**.
+For input-only geometry, **Check & apply** can record validated edits even if the calculation still fails. In that case each exported schedule row carries **Geometry only** in the history label.
+
+On a solved model, **Apply & solve** evaluates a copy in a separate worker. The window shows the elapsed time. **Stop calculation** or Escape terminates that attempt and returns to the draft with the filter and edit history intact. A rejected solve also leaves the original model unchanged. Correct the draft and try again. Once a solve succeeds, review the results and warnings. The entire batch is one workbench **Undo**.
 
 ## Values and units
 
-The worksheet uses the units printed in its headings, regardless of the drawing display. Use plain tab-separated text, decimal points and no unit suffixes. Quoted fields with embedded tabs or line breaks are unsupported. Ragged or oversized blocks leave the draft unchanged.
+The worksheet uses the units printed in its headings, regardless of the drawing display. Use plain tab-separated text and [choose the paste decimal](#paste-decimal-commas). Omit thousands separators and unit suffixes. Quoted fields with embedded tabs or line breaks are unsupported. Ragged or oversized blocks leave the draft unchanged.
 
 | Column | Entry |
 | --- | --- |
@@ -82,3 +84,15 @@ separate temperature and pressure differences, inherited settings, matching
 settings and undo. The [split test](../web/tests/split-hydraulics-ui.test.mjs)
 checks the saved and solved values at 73.25 °C and 675432 Pa absolute on
 both sides of a new valve and on the valve itself.
+
+## Paste decimal commas
+
+In either the pipe worksheet or the node and support worksheet, choose **Paste decimals** to match your spreadsheet. Each opening starts with **Point · 1.25**. Choose **Comma · 1,25** before pasting numbers such as the following three tab-separated cells into N12 Support in the two-pump example.
+
+```text
+Guide	6,5	0,22
+```
+
+Review the 6.5 mm gap and 0.22 friction coefficient before applying. The choice affects incoming numeric cells only. Type individual values using a decimal point. A recovered draft also uses points. Tags, materials, schedule labels, support types and existing entries keep their original text.
+
+Never include thousands separators. In comma mode `1,234` means 1.234. A mismatched decimal separator in a numeric cell rejects the entire block and identifies its row and column, counted from the top left of the pasted text. Earlier edits and their undo history are preserved. Normal worksheet validation still applies before the model can change.

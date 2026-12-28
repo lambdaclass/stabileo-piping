@@ -23,6 +23,10 @@
 :is(#pipe-sheet,#node-sheet)[open] {display:flex;flex-direction:column}
 :is(#pipe-sheet,#node-sheet) section,:is(#pipe-sheet,#node-sheet) footer {display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px 16px}
 :is(#pipe-sheet,#node-sheet) section span {margin-left:auto;font:12px var(--font-mono)}
+.sheet-decimal { display:flex; align-items:center; gap:6px; color:var(--text-muted); white-space:nowrap; }
+.sheet-decimal select { width:auto; padding:3px 4px; }
+.sheet-decimal select:has(option[value=","]:checked) { border-color:var(--accent); background:var(--accent-soft); color:var(--text); }
+#pipe-sheet.ls-open .sheet-decimal { display:none; }
 :is(#pipe-sheet,#node-sheet) footer {border-top:var(--rule)}
 :is(#pipe-sheet,#node-sheet) [type=search] {width:min(270px,100%);padding:5px 8px;font:12px var(--font-sans);color:var(--text);background:var(--bg-surface);border:1px solid var(--border-strong);border-radius:var(--radius-sm)}
 :is(#pipe-sheet,#node-sheet) strong {margin-right:auto;color:var(--active)}
@@ -74,5 +78,25 @@ dialog.calculation-progress div { display:flex; justify-content:space-between; g
 dialog.calculation-progress time { font: bold 14px var(--font-mono); color:var(--accent); }
 dialog.calculation-progress p { color:var(--text-muted); line-height:1.45; margin:12px 0 18px; }
 
+dialog.calculation-progress.grid-calculation {
+  position:fixed;
+  inset:8px 8px auto auto;
+  z-index:100;
+  margin:0;
+  padding:12px;
+  max-height:36vh;
+  overflow:auto;
+}
+dialog.calculation-progress.grid-calculation h2 { margin-bottom:6px; }
+dialog.calculation-progress.grid-calculation p { margin:4px 0 8px; }
 #import-solve span { overflow-wrap:anywhere; }
 #import-solve time { flex:none; }
+
+.worksheet-geometry {
+  margin:8px 16px 0;
+  padding:7px 10px;
+  background:var(--warn-bg);
+  color:var(--warn);
+  border-left:3px solid currentColor;
+  font:600 12px/1.4 var(--font-sans);
+}

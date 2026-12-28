@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {open, save} from './workbench.mjs';
+import {line} from './pressure-wall-models.mjs';
+
+const search = '#project-filter';
+const edges = '#project-tree button[data-edge]';
+const ids = p => p.locator(edges).evaluateAll(rows=>rows.map(r=>Number(r.dataset.edge)));
+const selected = p => p.inputValue('#quick-select');
+
+test("From and To in an imported XML refer to current model nodes and preserve the stored direction", async t => {
+  const p=await open(t);
+  p.setDefaultTimeout(16000);
+  await p.setViewportSize({width:1440,height:900});
+  await p.click('#pipe-stress');
+  await p.setInputFiles('#file-upload','../docs/examples/commercial-review/DEMO_INPUT.XML');
+  await p.waitForFunction(()=>document.querySelector('#quick-select option[value="node:30"]'));
+  await p.click('#stress-elements');
+  await p.keyboard.press('Control+f');
+  const box=p.locator(search);
+  await box.fill('30>20');
+  assert.deepEqual(await ids(p),[]);
+  assert.match(await p.innerText('#project-search-help'),/both directions/);
+  await box.press('Enter');
+  assert.equal(await selected(p),'');
+  await box.fill('30-20');
+  assert.deepEqual(await ids(p),[2]);
+  assert.match(await p.innerText(edges),/N20 → N30/);
+  await box.press('Enter');
+  assert.equal(await selected(p),'edge:2');
+  const row=p.locator('#line-table tr.selected');
+  assert.deepEqual(await row.locator('td').allInnerTexts().then(c=>c.slice(1,3)),['N20','N30']);
+  assert.equal(Number(await row.locator('[data-edit=x]').inputValue()),1.5);
+  await box.fill('N20 → N30');
+  assert.deepEqual(await ids(p),[2]);
+  if (process.env.FIND_SHOTS) {
+    await p.mouse.move(0,0);
+    await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    const capture = async (name,target,width,height) => {
+      const {x,y}=await p.locator(target).boundingBox();
+      await p.screenshot({path:process.env.FIND_SHOTS+'/'+name+'.png',clip:{x,y,width,height}});
+    };
+    await capture('direction','#project',Math.floor((await p.locator('#project').boundingBox()).width),257);
+    await p.locator('#viewport-stage').screenshot({path:process.env.FIND_SHOTS+'/xml-stage.png'});
+    await capture('offset','#line-table',390,215);
+    await p.screenshot({path:process.env.FIND_SHOTS+'/xml.png'});
+  }
+  await box.fill('N20');
+  assert.deepEqual(await ids(p),[1,2]);
+  await box.press('Enter');
+  assert.equal(await selected(p),'node:20');
+  await box.press('Escape');
+  assert.equal(await box.inputValue(),'');
+});
+
+test("exact references respect tag family, isolation and parallel choices without editing", async t=>{
+  const p=await open(t);
+  const net=line(120,8);
+  net.name='Parallel lines';
+  net.edges[0].name='Feed-a';
+  net.edges[1].name='1-2';
+  net.edges.push({...net.edges[0],id:121,name:'Return-b'});
+  await p.setInputFiles('#file-upload',{name:'parallel.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({network:net}))});
+  await p.waitForFunction(()=>document.querySelector('#network-title').textContent==='Parallel lines');
+  const before=await save(p);
+  const box=p.locator(search);
+  await box.fill('E1');
+  assert.deepEqual(await ids(p),[1]);
+  await box.fill('N10');
+  assert.deepEqual(await ids(p),[9,10]);
+  await box.fill('"1-2"');
+  assert.deepEqual(await ids(p),[2]);
+  await box.fill('1>2');
+  assert.deepEqual(await ids(p),[1,121]);
+  await box.press('Enter');
+  assert.equal(await selected(p),'');
+  assert.equal(await p.getAttribute('#project-tree :focus','data-edge'),'1');
+  await p.keyboard.press('ArrowDown');
+  await p.keyboard.press('Enter');
+  assert.equal(await selected(p),'edge:121');
+  await p.selectOption('#project-line','FEED');
+  assert.deepEqual(await ids(p),[1]);
+  await box.press('Enter');
+  assert.equal(await selected(p),'edge:1');
+  await p.click('#line-isolate');
+  assert.equal(await p.getAttribute('#btn-isolate','aria-pressed'),'true');
+  await p.click('#line-isolate');
+  await box.press('Escape');
+  assert.equal(await p.inputValue('#project-line'),'FEED');
+  assert.deepEqual((await save(p)).network,before.network);
+});

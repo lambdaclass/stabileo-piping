@@ -1,6 +1,7 @@
 import { ReportViews } from "./report-views.ts";
 import type { ColorProperty, DrawingView, PipingViewer3D } from "./viewer3d.ts";
 import type { CutBox } from "./section-box.ts";
+import type { CasePoint } from "./load-cases.ts";
 import type { PipingNetwork, Vec3 } from "./types.ts";
 import type { Units } from "./units.ts";
 
@@ -132,6 +133,14 @@ export class ViewReview {
       this.views = new Map(JSON.parse(localStorage.getItem(this.key) ?? "[]"));
     } catch { el("view-message").textContent = "Saved views unavailable."; }
     this.renderList();
+  }
+
+  revealTarget(kind: "node" | "edge", id: number, point?: CasePoint): void {
+    const changed = kind === "edge" ? this.viewer.revealEdge(id) : this.viewer.revealNode(id, point);
+    if (!changed) return;
+    this.renderBox();
+    this.sync();
+    el("view-message").textContent = `Visibility updated to show ${kind === "edge" ? "E" : "N"}${id}.`;
   }
 
   private renderBox() {

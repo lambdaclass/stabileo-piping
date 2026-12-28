@@ -255,6 +255,23 @@
 #hydraulic-basis:empty { display: none; }
 #hydraulics-edges-table .liquid-override { font-weight: 700; color: var(--active); }
 #app:is([data-stage=deliverables],[data-stage=analysis]) .workspace:not(.custom-height) .inspector { height:min(34vh,340px); }
+#app[data-stage=stress] #workspace[data-layout=split]:not(.custom-height) .inspector { height:min(38vh,400px); }
+@media (max-width:634px) {
+  #app[data-stage=stress] #workspace[data-layout=split]:not(.custom-height) .inspector:has(#tab-tool:not([hidden]) #add-pipe-tool:not([hidden])) {
+    height:min(46vh,380px);
+  }
+}
+.workspaces #pipe-stress { white-space:nowrap; }
+.stress-grid-hint { display:none; color:var(--text-muted); font-size:11px; }
+#app[data-stage=stress] .line-grid { container-type:inline-size; }
+@container (min-width:670px) {
+  #app[data-stage=stress] .stress-grid-hint { display:inline; }
+}
+.stress-grid-hint:has(~ .sub-pills [data-line-grid=runs].active) > :last-child,
+.stress-grid-hint:has(~ .sub-pills [data-line-grid=points].active) > :first-child { display:none; }
+@media (min-width:1024px) and (max-width:1299px) {
+  .ribbon .ribbon-group[data-tools=stress] .ribbon-btn > span { white-space:normal; width:min-content; line-height:1.1; }
+}
 @media(max-width:1000px){ #workspace-hint { display:none; } .workspaces button { padding-inline:11px; } }
 @media(max-width:720px){ .workspaces button { padding:5px 8px; font-size:11px; } .viewport-heading { flex-wrap: wrap; } #stress-context { gap:4px; } }
 
@@ -802,3 +819,52 @@
 #equipment-glb canvas { width:100%; }
 #equipment-glb [data-empty] { padding:50px 12px; }
 #cut-materials { margin:4px 0 8px; line-height:1.4; color:var(--text-muted); font-size:11px; }
+
+/* Keep the combination, limits and case actions in a single reading width. */
+#load-cases-table td:nth-child(2) { width:30%; }
+#load-cases-table .case-code { width:21%; }
+#load-cases-table td:last-child { width:28%; }
+@media (min-width:1410px) {
+  #ribbon .ribbon-group[data-tools=stress] .ribbon-btn { padding-inline:6px; }
+  #ribbon .ribbon-group[data-tools=stress] .ribbon-btn .ui-icon { display:block; }
+}
+
+#project-search-help {
+  display:none;
+  margin:-3px 10px 8px;
+  color:var(--text-muted);
+  font-size:11px;
+  line-height:1.4;
+}
+.project-search:focus-within + #project-search-help,
+#project-search-help.show-reference { display:block; }
+#project-tree button .model-direction:first-child {
+  display:block; font:600 11px/1.5 var(--font-mono); color:var(--active);
+  margin-right:0; white-space:normal; overflow-wrap:anywhere;
+}
+#project .line-filter { min-width:0; }
+#project .line-filter select { flex:1 1 0; width:0; }
+#project .line-filter button { flex:none; }
+#project-tree button:focus-visible { outline:2px solid var(--active); outline-offset:-2px; }
+
+/* Pipe stress navigation and the same case outputs available in Load cases. */
+.workspaces #stress-steps {
+  font-size: 11px;
+  padding: 3px 9px;
+  margin: 0 6px 0 2px;
+  color: #c9f9f8;
+  border: 1px solid #5b929c;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+#stress-guide { margin: auto; width: min(500px, calc(100vw - 1.5rem)); padding: 0; color: var(--text); }
+#stress-guide::backdrop { background: rgb(0 0 0 / 48%); }
+#stress-guide .modal-body { gap: 0; padding: 0; line-height: 1.45; }
+#stress-guide .modal-body > * { flex: none; padding: 12px 16px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+#stress-guide header { background: var(--bg-subtle); border-top: 0; }
+#stress-guide h3 { margin: 0 0 5px; font-size: 13px; }
+#stress-guide p { margin: 4px 0 6px; color: var(--text-muted); }
+#stress-guide [data-row] { display: flex; flex-wrap: wrap; gap: 5px; }
+#stress-guide select { width: 100%; min-width: 0; }
+#steps-reasons, #steps-warning { white-space: pre-line; font-size: 12px; }
+#steps-reasons:not(:empty), #steps-warning:not(:empty) { margin-top: 8px; padding-left: 8px; border-left: 3px solid var(--accent); }

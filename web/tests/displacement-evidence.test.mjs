@@ -175,3 +175,31 @@ test("a single-condition file with an incomplete rotation cannot draw or export 
     for(const key of ["ope:LOW","sus:LOW","exp:LOW"]) unavailable(b,key);
   }
 });
+
+test("only unique, linked case locations can be picked in a docked report", () => {
+  const bundle = normalizeBundle(structuredClone(elbow));
+  const set = buildLoadCases(bundle);
+  const lc = set.cases.find(c => c.key === "sus:COLD_LOW");
+  const html = (id, heading) => buildReport(id, bundle, set, new Units("SI"), [lc.key])
+    .map(t => tableToHtml(t, String, heading)).join("");
+  for (const id of ["elements", "restraints", "displacements"]) {
+    assert.match(html(id), /data-locate-id/);
+    assert.doesNotMatch(html(id, "h2"), /data-locate-id/);
+    bundle.evaluation.unlinkedPreview = true;
+    assert.doesNotMatch(html(id), /data-locate-id/);
+    assert.match(html(id), /Saved results have no link/);
+    bundle.evaluation.unlinkedPreview = false;
+    set.cases.push(lc);
+    assert.doesNotMatch(html(id), /data-locate-id/);
+    set.cases.pop();
+  }
+  const first = lc.displacements.find(d => d.nodeId === 1);
+  first.positionM = [0, 1, 7];
+  assert.doesNotMatch(html("displacements"), /data-locate-id="1"/);
+  const mid = lc.displacements.find(d => d.bendPoint === "mid");
+  lc.displacements.push(mid);
+  assert.doesNotMatch(html("displacements"), /data-locate-point="mid"/);
+  assert.match(html("displacements"), /data-locate-point="far"/);
+  lc.stresses.push(lc.stresses[0]);
+  assert.doesNotMatch(html("elements"), new RegExp('data-locate-id="' + lc.stresses[0].edgeId + '"'));
+});

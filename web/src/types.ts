@@ -390,12 +390,12 @@ export interface ElementStressResult {
   edgeId: number;
   nodeId?: number;
   label?: string;
-  slMpa: number;
-  shMpa: number;
-  seMpa: number;
-  saMpa: number;
-  sustainedRatio: number;
-  expansionRatio: number;
+  slMpa?: number;
+  shMpa?: number;
+  seMpa?: number;
+  saMpa?: number;
+  sustainedRatio?: number;
+  expansionRatio?: number;
   governingRatio: number;
   pressureThicknessOk: boolean;
   flexibilityFactorK: number;
@@ -1268,33 +1268,25 @@ function rangeEdge(value: unknown): RangeEdgeStress | undefined {
   return {edgeId, seMpa, saMpa, seRatio, seSupportState, saSustained, pressureChange};
 }
 
-function normalizeElementStress(el: unknown, fallbackEdgeId: number): ElementStressResult {
+function normalizeElementStress(el: unknown, edgeId: number): ElementStressResult {
   const r = asRec(el);
-  const slMpa = pickNum(r, ["slMpa", "sl_mpa", "sustainedMpa"]);
-  const shMpa = pickNum(r, ["shMpa", "sh_mpa", "allowableSustainedMpa"], 138);
-  const seMpa = pickNum(r, ["seMpa", "se_mpa", "expansionMpa"]);
-  const saMpa = pickNum(r, ["saMpa", "sa_mpa", "allowableExpansionMpa"], 207);
-  const sustainedRatio = pickNum(
-    r,
-    ["slRatio", "sustainedRatio", "sl_ratio", "sustained_ratio"],
-    shMpa > 0 ? slMpa / shMpa : 0,
-  );
-  const expansionRatio = pickNum(
-    r,
-    ["seRatio", "expansionRatio", "se_ratio", "expansion_ratio"],
-    saMpa > 0 ? seMpa / saMpa : 0,
-  );
+  const slMpa = pickOptNum(r, ["slMpa", "sl_mpa", "sustainedMpa"]);
+  const shMpa = pickOptNum(r, ["shMpa", "sh_mpa", "allowableSustainedMpa"]);
+  const seMpa = pickOptNum(r, ["seMpa", "se_mpa", "expansionMpa"]);
+  const saMpa = pickOptNum(r, ["saMpa", "sa_mpa", "allowableExpansionMpa"]);
+  const sustainedRatio = pickOptNum(r, ["slRatio", "sustainedRatio", "sl_ratio", "sustained_ratio"]);
+  const expansionRatio = pickOptNum(r, ["seRatio", "expansionRatio", "se_ratio", "expansion_ratio"]);
   const governingRatio = pickNum(
     r,
     ["governingRatio", "governing_ratio", "ratio", "maxRatio", "max_ratio"],
-    Math.max(sustainedRatio, expansionRatio),
+    Math.max(sustainedRatio ?? 0, expansionRatio ?? 0),
   );
   const pressureThicknessOk = pickBool(r, ["pressureThicknessOk", "pressure_thickness_ok"], true);
   const rangeRaw = asRec(r.seRange ?? r.se_range);
   const toCondition = asOptStr(rangeRaw.toCondition ?? rangeRaw.to_condition);
   const temperatureWithinLimits = r.temperatureWithinLimits ?? r.temperature_within_limits;
   return {
-    edgeId: pickNum(r, ["edgeId", "edge_id", "id"], fallbackEdgeId),
+    edgeId,
     nodeId: asOptNum(r.nodeId),
     label: typeof r.label === "string" ? r.label : undefined,
     slMpa,
@@ -1796,8 +1788,28 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       evalRaw.linearFemCertificate,
   );
 
-  const elements: ElementStressResult[] = stressElemsRaw.map((el, idx) =>
-    normalizeElementStress(el, network.edges[idx]?.id ?? idx + 1));
+  // A saved table may be sorted differently from the model. Never assign a
+  // reading to an element by position. Keep independent failures on the model.
+  let elementFailure = false, incompleteElements = false;
+  function elementRows(rows: unknown[]) {
+    const result: ElementStressResult[] = [];
+    for (const row of rows) {
+      const id = pickOptNum(asRec(row), ["edgeId", "edge_id", "id"]);
+      const e = normalizeElementStress(row, id ?? NaN);
+      const { slMpa, shMpa, seMpa, saMpa, sustainedRatio, expansionRatio } = e;
+      if (id === undefined || slMpa === undefined || shMpa === undefined || shMpa <= 0 ||
+          seMpa === undefined || seMpa < 0 || saMpa === undefined || saMpa <= 0 ||
+          sustainedRatio === undefined || sustainedRatio < 0 || expansionRatio === undefined || expansionRatio < 0)
+        incompleteElements = true;
+      if (Math.max(sustainedRatio ?? 0, expansionRatio ?? 0, e.governingRatio) > 1 ||
+          (shMpa !== undefined && shMpa > 0 && slMpa !== undefined && slMpa > shMpa) ||
+          (saMpa !== undefined && saMpa > 0 && seMpa !== undefined && seMpa > saMpa) ||
+          !e.pressureThicknessOk || e.temperatureWithinLimits === false) elementFailure = true;
+      if (id !== undefined) result.push(e);
+    }
+    return result;
+  }
+  const elements = elementRows(stressElemsRaw);
   const reactions = reactionTable(stressRaw.reactions, supports) ?? [];
   // Legacy files may lack an entire table. Never pad a partial one.
   const damagedSummary = !reactions.length && stressRaw.reactions != null &&
@@ -1806,12 +1818,12 @@ export function normalizeBundle(raw: unknown): PipingBundle {
   const maxSlRatio = pickNum(
     stressRaw,
     ["maxSlRatio", "max_sl_ratio"],
-    elements.reduce((m, e) => Math.max(m, e.sustainedRatio), 0),
+    elements.reduce((m, e) => Math.max(m, e.sustainedRatio ?? 0), 0),
   );
   const maxSeRatio = pickNum(
     stressRaw,
     ["maxSeRatio", "max_se_ratio"],
-    elements.reduce((m, e) => Math.max(m, e.expansionRatio), 0),
+    elements.reduce((m, e) => Math.max(m, e.expansionRatio ?? 0), 0),
   );
   const maxRatio = pickNum(
     stressRaw,
@@ -1857,19 +1869,9 @@ export function normalizeBundle(raw: unknown): PipingBundle {
   const stressPassed = stressRaw.passReported === false ? undefined : reportedBool(stressRaw, ["passed", "pass", "ok"]);
   const stressConverged = stressRaw.convergenceReported === false ? undefined : optionalBool(stressRaw.converged);
 
-  // Reject absent or duplicated result rows before display defaults can
-  // supply a position-based ID or a zero stress ratio.
-  function completeRuns(rows: unknown[], range = false): boolean {
+  function completeRuns(rows: { edgeId: number }[]): boolean {
     const unchecked = new Set(network.edges.map(e => e.id));
-    if (!rows.length || rows.length !== unchecked.size) return false;
-    return rows.every(value => {
-      const row = asRec(value);
-      const id = pickOptNum(row, ["edgeId", "edge_id", "id"]);
-      const sus = pickOptNum(row, ["slRatio", "sustainedRatio", "sl_ratio", "sustained_ratio"]);
-      const exp = range ? pickOptNum(row, ["seRatio", "se_ratio"])
-        : pickOptNum(row, ["seRatio", "expansionRatio", "se_ratio", "expansion_ratio"]);
-      return id !== undefined && unchecked.delete(id) && (range || sus !== undefined) && exp !== undefined;
-    });
+    return rows.length > 0 && rows.length === unchecked.size && rows.every(e => unchecked.delete(e.edgeId));
   }
 
   const stress: StressResult = {
@@ -1933,7 +1935,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       const c = asRec(entry);
       return {
         conditionId: asStr(c.conditionId ?? c.condition_id, ""),
-        edges: asArray(c.edges).map((el, idx) => normalizeElementStress(el, network.edges[idx]?.id ?? idx + 1)),
+        edges: elementRows(asArray(c.edges)),
       };
     }),
     conditionRanges: asArray(stressRaw.conditionRanges ?? stressRaw.condition_ranges).map((entry) => {
@@ -1943,7 +1945,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
         const row = rangeEdge(value);
         return row ? [row] : [];
       });
-      const incomplete = c.evidenceIncomplete === true || !completeRuns(raw, true) || raw.length !== edges.length
+      const incomplete = c.evidenceIncomplete === true || !completeRuns(edges) || raw.length !== edges.length
         || edges.some(e => e.seRatio !== e.seMpa / e.saMpa);
       return {
         ...(incomplete ? {evidenceIncomplete:true} : {}),
@@ -2077,21 +2079,18 @@ export function normalizeBundle(raw: unknown): PipingBundle {
   // The linear round-off bound is separate from solver convergence. In
   // particular, contact can converge without a linear certificate.
   const perCondition = stress.conditionStresses ?? [];
-  const conditionGap = network.conditions.length > 1 && (perCondition.length !== order.size ||
+  const conditionGap = network.conditions.length === 1 ? stress.conditionId !== network.conditions[0].id :
+    network.conditions.length > 1 && (perCondition.length !== order.size ||
     new Set(perCondition.map(c => c.conditionId)).size !== order.size || perCondition.some(c => !order.has(c.conditionId)));
-  const incompleteRows = bends.damaged || damagedSummary || conditionGap || ranges.some(r => r.evidenceIncomplete) ||
-    incompleteSpringReadings(network, stressRaw) || !completeRuns(stressElemsRaw) ||
-    asArray(stressRaw.conditionStresses ?? stressRaw.condition_stresses).some(c => !completeRuns(asArray(asRec(c).edges)));
+  const incompleteRows = incompleteElements || bends.damaged || damagedSummary || conditionGap || ranges.some(r => r.evidenceIncomplete) ||
+    incompleteSpringReadings(network, stressRaw) || !completeRuns(elements) ||
+    perCondition.some(c => !completeRuns(c.edges));
   const missing = evalRaw.evidenceIncomplete === true || hydConverged === undefined || hydCertified === undefined ||
     stressConverged === undefined || stressPassed === undefined || incompleteRows;
   const blockers = issues?.filter(i => i.severity === "fail") ?? [];
   // A stale envelope must never override a reported overload in a constituent case.
-  const caseOverload = perCondition.some(c => c.edges.some(e =>
-    Math.max(e.sustainedRatio, e.expansionRatio, e.governingRatio) > 1)) ||
-    ranges.some(r => r.edges.some(e => e.seRatio > 1 || e.seMpa > e.saMpa));
+  const caseOverload = elementFailure || ranges.some(r => r.edges.some(e => e.seRatio > 1 || e.seMpa > e.saMpa));
   const stressFailure = caseOverload || stressConverged === false || stress.maxRatio > 1 ||
-    stress.elements.some(e => !e.pressureThicknessOk || e.temperatureWithinLimits === false ||
-      Math.max(e.sustainedRatio, e.expansionRatio, e.governingRatio) > 1) ||
     (stress.pumpChecks ?? []).some(p => p.passed !== true &&
       !(bends.nodes.length && p.edgeId != null && issues?.some(i =>
         i.source === "api610" && i.edgeId === p.edgeId && i.severity === "warn")));

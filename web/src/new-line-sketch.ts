@@ -7,7 +7,7 @@ export function sketchNewLine(
   start: Vec3,
   label: string,
   validate: (legs: Vec3[]) => string[],
-  commit: (legs: Vec3[]) => void,
+  commit: (legs: Vec3[], close: () => void) => void,
 ) {
   const d = document.createElement("dialog");
   d.id = "draw-pipe";
@@ -23,7 +23,7 @@ export function sketchNewLine(
  <label><input type="checkbox" name="stations"> Add midpoint nodes on horizontal runs</label>
  <small class="dp-count"></small>
  <div class="dp-check" role="status"></div>
- <small>Use legs replaces the rows and clears manual rests in New model. Review elbow and support settings there before solving. Enable 90° bend losses in New model if needed.</small>
+ <small>Use legs replaces the rows. Review any manual rests before replacing. Review elbow and support settings there before solving. Enable 90° bend losses in New model if needed.</small>
  <footer><button class="btn btn-sm dp-cancel">Cancel</button><button class="btn btn-sm btn-primary dp-apply" disabled>Use legs</button></footer>
  </div></section>`;
   const find = <T extends HTMLElement = HTMLElement>(s: string) => d.querySelector<T>(s)!;
@@ -198,8 +198,7 @@ export function sketchNewLine(
   apply.onclick = () => {
     const { legs } = planLegs();
     if (!validate(legs).length) {
-      d.close();
-      commit(legs);
+      commit(legs, () => d.close());
     }
   };
   d.onclose = () => {

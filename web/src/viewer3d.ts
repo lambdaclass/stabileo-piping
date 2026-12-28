@@ -39,7 +39,8 @@ import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { formatLoadComponents } from "./types.ts";
-import type { CasePoint } from "./load-cases.ts";
+import type { CasePoint, LoadCase } from "./load-cases.ts";
+import type { Units } from "./units.ts";
 import type { VesselNozzleInput } from "./engine.ts";
 import type {
   EdgeHydraulicResult,
@@ -53,7 +54,6 @@ import type {
   SelectionTarget,
   StressSectionData,
   SupportKind,
-  SupportReactionResult,
   Vec3,
 } from "./types.ts";
 import { patchSurfaceShader, pipeTintOf, steelClassOf, surfaceOf, type SteelClass } from "./viewer-finishes.ts";
@@ -307,6 +307,7 @@ function niceFloor(v: number): number {
 }
 
 export interface Viewer3DCallbacks {
+  onReportPointCleared: () => void;
   onWindow: (ids: number[]) => void;
   onContext: (event:MouseEvent, target: SelectionTarget) => void;
   onSelect: (target: SelectionTarget, extend?: boolean) => void;
@@ -531,7 +532,6 @@ interface BundleLookup {
   pipeLoss: (id: number) => number | undefined;
   pumps: Map<number, PumpNpshResult>;
   stress: Map<number, ElementStressResult>;
-  reactions: Map<number, SupportReactionResult>;
   collidingEdgeIds: Set<number>;
   collidingObstacleIds: Set<string>;
 }
@@ -555,6 +555,10 @@ export class PipingViewer3D {
   public readonly move: DirectMove;
 
   public setReviewMarks(marks: ReviewMark[]) {
+    if (this.reportPoint) {
+      if (!marks.length) return;
+      this.clearReportPoint();
+    }
     this.reviewOverlay.set(marks);
     this.labelsDirty = true;
   }
@@ -649,6 +653,8 @@ export class PipingViewer3D {
   private display: ViewerDisplayOptions = { ...DEFAULT_DISPLAY };
   private labelsDirty = true;
   private nextLabelLayout = 0;
+  private forceFormatter = (kn: number) => kn.toFixed(2) + " kN";
+  private displacementFormatter = (v: Vec3) => v.map(x => (x * 1000).toFixed(2)).join(", ") + " mm";
   private pressureFormatter = (pa: number) => (pa / 1e5).toFixed(2) + " bar g";
   private lengthFormatter: (m: number) => string = (m) => `${m.toFixed(3)} m`;
   private diameterFormatter: (m: number) => string = (m) => `${(m * 1000).toFixed(1)}`;
@@ -1021,6 +1027,7 @@ export class PipingViewer3D {
 
   public playMode<T extends ModalPlayback | WavePlayback | PressurePlayback | undefined>(create: (scene: THREE.Scene) => T): T {
     this.clearMode();
+    this.clearReportPoint();
     const playback = create(this.scene);
     this.playback = playback;
     this.updateCutVisibility();
@@ -1042,6 +1049,9 @@ export class PipingViewer3D {
     // kept apart rather than read from the old bundle.
     const previous = this.knownNodeIds;
     this.knownNodeIds = new Set(bundle.network.nodes.map((n) => n.id));
+    this.clearReportPoint();
+    this.activeCase = undefined;
+    this.reactionForces.clear();
     if (!preserveCamera) {
       this.rackSeats.clear();
       // Clear these session drawings as part of the incoming scene. Calling
@@ -1090,12 +1100,15 @@ export class PipingViewer3D {
       // Re-render at export resolution, without changing CSS size, camera or fit.
       this.renderer.setPixelRatio(scale);
       this.camera.updateMatrixWorld();
-      if (!this.splitLabels) this.updateLabelsProjection();
+      // The interactive station badge is screen-only. Restore the ordinary
+      // node label for the image and put the badge back in charge afterwards.
+      if (!this.splitLabels) this.updateLabelsProjection(true);
       this.playback?.update(performance.now(), this.hiddenEdges, this.isolated);
       this.drawPressureLabels();
       out = this.composeSheet(caption, this.pressurePlayback?.pressureLegend() ?? this.waveLegend ?? legend);
     } finally {
       this.renderer.setPixelRatio(previous);
+      if (this.reportPoint) this.updateLabelsProjection();
       this.renderFrame();
     }
     return await new Promise<Blob>((resolve, reject) =>
@@ -1320,8 +1333,18 @@ export class PipingViewer3D {
     return this.dispMaxMm;
   }
 
-  public setCaseRatios(ratios: Map<number, number> | null): void {
+  private activeCase?: LoadCase;
+  private readonly reactionForces = new Map<number, Vec3>();
+
+  public setCaseResults(ratios: Map<number, number> | null, lc?: LoadCase): void {
     this.caseRatios = ratios;
+    if (lc !== this.activeCase) {
+      this.hideTooltip();
+      this.clearReportPoint();
+      this.activeCase = lc;
+      this.reactionForces.clear();
+      for (const r of lc?.reactions ?? []) this.reactionForces.set(r.nodeId, r.forceKn);
+    }
     this.applyColorMode();
     this.renderSelectionCard();
   }
@@ -1331,6 +1354,7 @@ export class PipingViewer3D {
     this.deformScale = scale;
     this.comparePoints = comparison;
     if (points?.length) this.clearWave();
+    if (points?.length) this.clearReportPoint();
     this.deformPoints = points && points.length ? points : null;
     this.rebuildDeformed();
   }
@@ -1358,8 +1382,27 @@ export class PipingViewer3D {
     return this.deformPoints !== null;
   }
 
-  public setSelection(target: SelectionTarget): void {
+  private reportPoint?: CasePoint;
+  public get locatedPoint() { return this.reportPoint; }
+
+  public clearReportPoint(): void {
+    if (!this.reportPoint) return;
+    this.reportPoint = undefined;
+    this.callbacks.onReportPointCleared();
+    this.reviewOverlay.set([]);
+    this.hideTooltip();
+    this.renderSelectionCard();
+    this.labelsDirty = true;
+  }
+
+  public setSelection(target: SelectionTarget, point?: CasePoint): void {
+    this.clearReportPoint();
     this.selection = target;
+    if (point && target?.kind === "node" && target.id === point.nodeId && this.activeCase) {
+      this.reportPoint = point;
+      const label = `${this.activeCase.name} · N${point.nodeId}${point.bendPoint ? " · " + point.bendPoint : ""}`;
+      this.reviewOverlay.set([{ nodeId: point.nodeId, positionM: point.positionM, label, tone: "a", selected: true }]);
+    }
     this.applySelectionHighlight();
     this.labelsDirty = true;
   }
@@ -1400,13 +1443,16 @@ export class PipingViewer3D {
     }
   }
 
-  /** Formats element lengths and diameters in the callouts (display units). */
-  public setFormatters(length: (m: number) => string, diameter: (m: number) => string, diameterUnit: string, pressure: (pa: number) => string): void {
-    this.pressureFormatter = pressure;
-    this.lengthFormatter = length;
-    this.measure.setFormatter(length);
-    this.diameterFormatter = diameter;
-    this.diameterUnit = diameterUnit;
+  /** Keep the callouts, selection card and report on the same display units. */
+  public setUnits(u: Units): void {
+    this.forceFormatter = kn => `${u.fmt("force", kn)} ${u.label("force")}`;
+    this.displacementFormatter = v => v.map(x => u.fmt("displacement", x)).join(", ") + " " + u.label("displacement");
+    this.pressureFormatter = pa => `${u.fmt("pressure", pa)} ${u.label("pressure")}`;
+    this.lengthFormatter = m => `${u.fmt("length", m)} ${u.label("length")}`;
+    this.measure.setFormatter(this.lengthFormatter);
+    this.diameterFormatter = m => u.fmt("diameter", m);
+    this.diameterUnit = u.label("diameter");
+    this.hideTooltip();
     if (this.bundle) {
       this.buildLabels();
       this.renderSelectionCard();
@@ -2165,6 +2211,33 @@ export class PipingViewer3D {
     this.framePoints(this.boxCorners(bounds),dir,true);
   }
 
+  /** Restore hidden geometry only around the requested report location. */
+  public revealEdge(id: number): boolean {
+    const edge = this.edgeGeoms.get(id);
+    const clipped = edge && this.section && (!this.section.contains(edge.a) || !this.section.contains(edge.b));
+    if (clipped) this.setCut();
+    const hidden = this.hiddenEdges.delete(id);
+    const faded = this.fadedEdges.delete(id);
+    if (hidden || faded) this.refreshVisibility();
+    return !!clipped || hidden || faded;
+  }
+
+  public revealNode(id: number, point?: CasePoint): boolean {
+    const node = this.lookup?.nodes.get(id);
+    if (!node) return false;
+    const clipped = this.section && !this.section.contains(vec3ToThree(point?.positionM ?? node.position));
+    if (clipped) this.setCut();
+    if (!this.hiddenNodes.has(id) && !point?.bendPoint) return !!clipped;
+    let changed = false;
+    for (const edge of this.bundle?.network.edges ?? []) {
+      if (edge.from === id || edge.to === id) {
+        if (this.hiddenEdges.delete(edge.id) || this.fadedEdges.delete(edge.id)) changed = true;
+      }
+    }
+    if (changed) this.refreshVisibility();
+    return !!clipped || changed;
+  }
+
   public focusNode(id: number): void {
     this.focusTarget({ kind: "node", id });
   }
@@ -2367,7 +2440,9 @@ export class PipingViewer3D {
     if (this.disposed) return;
     const width = Math.max(1, this.stage.clientWidth);
     const height = Math.max(1, this.stage.clientHeight);
-    if (!force && width === this.viewWidth && height === this.viewHeight) return;
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+    const resized = width !== this.viewWidth || height !== this.viewHeight || pixelRatio !== this.renderer.getPixelRatio();
+    if (!force && !resized) return;
     this.viewWidth = width;
     this.viewHeight = height;
     if (this.camera instanceof THREE.OrthographicCamera) {
@@ -2377,11 +2452,14 @@ export class PipingViewer3D {
       this.camera.aspect = this.paneWidth / height;
     }
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setSize(width, height, false);
+    if (resized) this.renderer.setDrawingBufferSize(width, height, pixelRatio);
     this.matCenterline.resolution.set(this.paneWidth, height);
     this.labelsDirty = true;
     if (this.bundle && this.framingPreset) this.applyCameraPreset(this.framingPreset, false);
+    // ResizeObserver can run after the animation callback, before paint. Resizing
+    // clears WebGL even with preserveDrawingBuffer. Paint the new projection
+    // here so HTML tags never sit over an empty canvas for that frame.
+    if (resized && this.bundle && width > 1 && height > 1) this.renderFrame(true);
   }
 
   public dispose(): void {
@@ -2465,9 +2543,6 @@ export class PipingViewer3D {
     const stress = new Map<number, ElementStressResult>(
       stresses?.elements.map((s) => [s.edgeId, s]),
     );
-    const reactions = new Map<number, SupportReactionResult>(
-      stresses?.reactions.map((r) => [r.nodeId, r]),
-    );
 
     const collidingEdgeIds = new Set<number>();
     const collidingObstacleIds = new Set<string>();
@@ -2519,7 +2594,6 @@ export class PipingViewer3D {
       pipeLoss: hydraulics ? displayedPipeLosses(bundle) : () => undefined,
       pumps,
       stress,
-      reactions,
       collidingEdgeIds,
       collidingObstacleIds,
     };
@@ -2712,7 +2786,8 @@ export class PipingViewer3D {
   /** Frames the drawn extent of a node or element (its component, fitting or support). */
   private focusTarget(target: Exclude<SelectionTarget, null>): void {
     const key = targetKey(target);
-    const bounds = key ? this.targetBounds.get(key)?.clone() ?? new THREE.Box3() : new THREE.Box3();
+    const station = target.kind === "node" && target.id === this.reportPoint?.nodeId ? this.reportPoint : undefined;
+    const bounds = key && !station ? this.targetBounds.get(key)?.clone() ?? new THREE.Box3() : new THREE.Box3();
     if (target.kind === "node") {
       const node = this.lookup?.nodes.get(target.id);
       if (node) {
@@ -2720,8 +2795,16 @@ export class PipingViewer3D {
         const od = Math.max(0.05, ...(this.bundle?.network.edges ?? [])
           .filter((e) => e.from === node.id || e.to === node.id)
           .map((e) => this.edgeGeoms.get(e.id)?.od ?? 0));
-        const p = vec3ToThree(node.position);
-        bounds.union(new THREE.Box3().setFromCenterAndSize(p, new THREE.Vector3(1, 1, 1).multiplyScalar(Math.max(od * 8, 0.6))));
+        const p = vec3ToThree(station?.positionM ?? node.position);
+        let span = Math.max(od * 8, 0.6);
+        if (station?.bendPoint) {
+          // Frame the other stations on this bend around the chosen reading.
+          span = 2 * od;
+          for (const other of this.activeCase?.displacements ?? []) {
+            if (other.nodeId === node.id) span = Math.max(span, 2 * p.distanceTo(vec3ToThree(other.positionM)));
+          }
+        }
+        bounds.union(new THREE.Box3().setFromCenterAndSize(p, new THREE.Vector3(span, span, span)));
       }
     } else if (target.kind === "edge") {
       const g = this.edgeGeoms.get(target.id);
@@ -4335,9 +4418,10 @@ export class PipingViewer3D {
     }
   }
 
-  private updateLabelsProjection(): void {
+  private updateLabelsProjection(exporting = false): void {
     if (!this.labelEntries.length) return;
     const selectedKey = targetKey(this.selection);
+    const stationKey = !exporting && this.reportPoint ? "node:" + this.reportPoint.nodeId : undefined;
     const interactionRank = (entry: LabelEntry) => entry.key === selectedKey ? 2 : entry.key === this.hoveredKey ? 1 : 0;
     const priority = (entry: LabelEntry) => entry.priority + interactionRank(entry) * 4;
     const taggedNodes = new Set(this.display.supportTags && this.display.supports
@@ -4401,7 +4485,7 @@ export class PipingViewer3D {
       const highlighted = interactionRank(entry) > 0;
       const visible = (!dense || highlighted || placed.length < budget) && !this.hiddenKey(entry.key) && (!this.section || this.section.contains(entry.anchor))
         && (entry.category !== "support" || taggedNodes.has(entry.key))
-        && !(entry.category === "node" && taggedNodes.has(entry.key))
+        && !(entry.category === "node" && (entry.key === stationKey || taggedNodes.has(entry.key)))
         && (!this.isolated || this.isolated.has(entry.key));
       if (entry.leader) entry.leader.hidden = true;
       let placement: LabelRect | undefined;
@@ -4800,7 +4884,7 @@ export class PipingViewer3D {
         }
       }
       if (sEdge) {
-        rows.push(["Envelope SL / SE", `${sEdge.slMpa.toFixed(1)} / ${sEdge.seMpa.toFixed(1)} MPa`]);
+        rows.push(["Envelope SL / SE", `${sEdge.slMpa?.toFixed(1) ?? "—"} / ${sEdge.seMpa?.toFixed(1) ?? "—"} MPa`]);
         if (detailed) rows.push(["k / SIF in·out", `${sEdge.flexibilityFactorK.toFixed(2)} / ${sEdge.sifInPlane.toFixed(2)}·${sEdge.sifOutPlane.toFixed(2)}`]);
         const ratio = this.caseRatios ? this.caseRatios.get(edge.id) : sEdge.governingRatio;
         rows.push([this.caseRatios ? "Ratio (case)" : "Ratio (governing)", ratio === undefined ? "—" : `${(ratio * 100).toFixed(1)} %`]);
@@ -4820,7 +4904,7 @@ export class PipingViewer3D {
       const node = this.lookup.nodes.get(target.id);
       if (!node) return null;
       const hNode = this.resultsAvailable ? this.lookup.hydNodes.get(node.id) : undefined;
-      const rx = this.resultsAvailable ? this.lookup.reactions.get(node.id) : undefined;
+      const rx = this.resultsAvailable ? this.reactionForces.get(node.id) : undefined;
       const title = `Node ${node.id}${node.name ? ` · ${node.name}` : ""}`;
       const inc = this.bundle.network.edges.filter((e) => e.from === node.id || e.to === node.id);
       const branch = this.bundle.network.stressData?.branches?.[String(node.id)];
@@ -4834,7 +4918,14 @@ export class PipingViewer3D {
       const reducer = inc.length === 2 && sizes.every((dn) => dn !== undefined) && sizes[0] !== sizes[1]
         ? `Reducer DN${Math.max(sizes[0]!, sizes[1]!)} × DN${Math.min(sizes[0]!, sizes[1]!)}` : "";
       const subtitle = `${reducer ? `${fitting === "Point" ? "" : `${fitting} + `}${reducer}` : fitting} · ${support}`;
-      rows.push(["X, Y, Z", `${len(node.position[0])}, ${len(node.position[1])}, ${len(node.position[2])}`.replace(/ m,/g, ",")]);
+      const point = this.reportPoint?.nodeId === node.id ? this.reportPoint : undefined;
+      const coordinates = (p: Vec3) => p.map(len).join(", ").replace(/ (m|ft),/g, ",");
+      rows.push([point?.bendPoint ? "Vertex X, Y, Z" : "X, Y, Z", coordinates(node.position)]);
+      if (point && this.activeCase) {
+        if (point.bendPoint) rows.push([`Bend ${point.bendPoint} · X, Y, Z`, coordinates(point.positionM)]);
+        const lc = this.activeCase;
+        rows.push([`${lc.name} DX, DY, DZ${lc.verified === false ? " · unverified" : ""}`, this.displacementFormatter(point.disp.translationM)]);
+      }
       if (inc.some(e=>e.kind.kind==="pump") && ["anchor","rest"].includes(node.support.kind))
         rows.push(["Restraint","Pump boundary · analytical"]);
       if (node.hydraulic.kind !== "junction") rows.push(["Hydraulic", node.hydraulic.kind]);
@@ -4849,9 +4940,9 @@ export class PipingViewer3D {
         [item.family==="pipeShoe" ? "Base B / H" : item.family==="splitClamp" || item.family==="fourBoltClamp" ? "Box W / H" : "Ø / span",len(item.diameterM)+" / "+len(item.heightM)+(item.template ? item.template.modified ? " · edited" : " · dimensioned" : " · schematic")]);
       if(item?.template) rows.push(["Part",[item.template.maker,item.template.model,item.template.revision].filter(Boolean).join(" · ")]);
       if (hNode) rows.push(["Head / P", `${hNode.totalHeadM.toFixed(2)} m · ${this.pressureFormatter(hNode.pressurePa)}`]);
-      if (rx) {
-        const fMag = Math.hypot(rx.opeForceKn[0], rx.opeForceKn[1], rx.opeForceKn[2]);
-        rows.push(["OPE |F|", `${fMag.toFixed(2)} kN`]);
+      if (rx && this.activeCase) {
+        const lc = this.activeCase;
+        rows.push([`${lc.name} ${lc.type} |F|${lc.verified === false ? " · unverified" : ""}`, this.forceFormatter(Math.hypot(...rx))]);
       }
       const loads = formatLoadComponents(node.externalLoadKn);
       if (loads.length && detailed) rows.push(["Load", loads.join(" · ")]);
@@ -4899,7 +4990,7 @@ export class PipingViewer3D {
       `<div class="sel-head"><div><div class="sel-title">${escapeHtml(d.title)}</div><div class="sel-sub">${escapeHtml(d.subtitle)}</div></div>` +
       `<div class="sel-actions"><button type="button" class="sel-zoom" title="Zoom to selection (F)">Zoom</button>` +
       `<button type="button" class="sel-close" aria-label="Clear selection" title="Clear selection (Esc)">×</button></div></div>` +
-      d.rows.map(([k, v]) => `<div class="tt-row" data-info="${/^(Length|Size|OD|Material|Shaft|Centre|Suction|Discharge|Casing|Nozzles|X, Y, Z|Support|Wall|Insulation|Hydraulic|Rigid mass|Branch|Joint|Bend radius|Design point|Position|Rated|Opening|Set |[XYZ] range|Margin)/.test(k) ? "geometry" : "results"}"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`).join("");
+      d.rows.map(([k, v]) => `<div class="tt-row" data-info="${/^(Length|Size|OD|Material|Shaft|Centre|Suction|Discharge|Casing|Nozzles|X, Y, Z|Vertex X, Y, Z|Support|Wall|Insulation|Hydraulic|Rigid mass|Branch|Joint|Bend radius|Design point|Position|Rated|Opening|Set |[XYZ] range|Margin)/.test(k) ? "geometry" : "results"}"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`).join("");
     card.querySelector(".sel-close")?.addEventListener("click", () => this.callbacks.onSelect(null));
     card.querySelector(".sel-zoom")?.addEventListener("click", () => this.zoomToSelection());
     card.hidden = false;

@@ -1,3 +1,6 @@
+import { editNumber } from "./edit-number.ts";
+import { positionText } from "./route-paste.ts";
+import { reviewRoute } from "./route-review.ts";
 import { sketchNewLine } from "./new-line-sketch.ts";
 import { engine } from "./engine.ts";
 import {
@@ -42,13 +45,20 @@ function unit(v: Vec3): Vec3 {
   return [v[0] / l, v[1] / l, v[2] / l];
 }
 
+function legError(leg: Vec3, number: number): string | undefined {
+  if (!leg.every(Number.isFinite)) return `Leg ${number}: enter numbers for ΔX, ΔY and ΔZ.`;
+  const length = Math.hypot(...leg);
+  if (!Number.isFinite(length)) return `Leg ${number} exceeds the numeric range.`;
+  if (length < 0.05) return `Leg ${number} is shorter than 50 mm.`;
+}
+
 /** Problems that keep the legs from forming a line, one message per problem. */
 export function validateLegs(legs: Vec3[]): string[] {
   const problems: string[] = [];
   if (!legs.length) problems.push("Enter at least one leg.");
   legs.forEach((leg, i) => {
-    if (!leg.every(Number.isFinite)) problems.push(`Leg ${i + 1}: enter numbers for ΔX, ΔY and ΔZ.`);
-    else if (Math.hypot(...leg) < 0.05) problems.push(`Leg ${i + 1} is shorter than 50 mm.`);
+    const problem = legError(leg, i + 1);
+    if (problem) problems.push(problem);
   });
   for (let i = 0; i + 1 < legs.length; i++) {
     const a = legs[i];
@@ -236,7 +246,13 @@ function drawPreview(svg: SVGSVGElement, legs: Vec3[], startSupport: string, end
     + rests.filter(i=>i<flat.length).map(i=>'<path fill="#007e76" transform="translate('+at(flat[i])+')" d="M0 0L-5 9H5Z"/>').join("")
     + marker(flat[0], startSupport) + (flat.length > 1 ? marker(flat[flat.length - 1], endSupport) : "");
 }
-const num = (id: string) => field<HTMLInputElement>(id).valueAsNumber;
+const num = (id: string) => editNumber(field<HTMLInputElement>(id).value) ?? NaN;
+const startPoint = (): Vec3 => [num("nm-x0"), num("nm-y0"), num("nm-z0")];
+const startError = "Enter all three start coordinates in metres. Use 0 for a zero coordinate.";
+
+function endPoint(start: Vec3, legs: Vec3[]): Vec3 {
+  return legs.reduce<Vec3>((p, d) => [p[0] + d[0], p[1] + d[1], p[2] + d[2]], start);
+}
 
 let materials: { key: string; spec: MaterialSpec }[] | undefined;
 
@@ -260,36 +276,74 @@ export async function openNewModelDialog(version: number): Promise<NewModelResul
   field<HTMLSelectElement>("nm-fluid").replaceChildren(...fluids.map((f, i) => new Option(f.name, f.id, false, i === 0)));
   error.textContent = "";
 
-  const addLeg = (leg: Vec3 = [0, 0, 0], focus = false) => {
+  const form = field<HTMLFormElement>("nm-form");
+  const automatic = field<HTMLInputElement>("nm-place-supports");
+  const losses = field<HTMLInputElement>("nm-losses");
+  // A temporary override by a manually placed rest or a straight corner
+  // must not discard the user's choice when the option is enabled again.
+  let autoChoice = automatic.checked, lossChoice = losses.checked;
+  automatic.onchange = () => { autoChoice = automatic.checked; };
+  losses.onchange = () => { lossChoice = losses.checked; };
+
+  const makeRow = (leg: Vec3) => {
     const row = document.createElement("tr");
-    row.innerHTML = `<td class="nm-leg-no"></td>${["x", "y", "z"].map((axis, k) =>
-      `<td><input type="number" step="any" data-axis="${axis}" value="${leg[k]}" aria-label="Δ${axis.toUpperCase()} (m)" /></td>`).join("")}
+    row.innerHTML = `<td class="nm-leg-no"></td><td class="nm-leg-no"></td>${["x", "y", "z"].map((axis, k) =>
+      `<td><input type="text" inputmode="decimal" data-axis="${axis}" value="${leg[k]}" aria-label="Δ${axis.toUpperCase()} (m)" /></td>`).join("")}
       <td><input type="checkbox" data-rest /></td><td><button type="button" class="icon-close" aria-label="Remove leg">×</button></td>`;
     row.querySelector("button")!.onclick = () => {
+      discardPreviousRoute();
       row.remove();
       renumber();
     };
-    // Enter in the last row adds the next leg, as in a spreadsheet.
-    row.querySelectorAll<HTMLInputElement>("input[data-axis]").forEach((input) => input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && row === legsBody.lastElementChild) {
-        e.preventDefault();
-        addLeg([0, 0, 0], true);
-      }
-    }));
+    return row;
+  };
+  const addLeg = (leg: Vec3 = [0, 0, 0], focus = false) => {
+    discardPreviousRoute();
+    const row = makeRow(leg);
     legsBody.append(row);
     renumber();
-    if (focus) row.querySelector("input")?.focus();
+    if (focus) row.querySelector("input")?.select();
+  };
+  // Create replaces the working model and its history. Avoid implicit
+  // submission while editing any text field, even outside the grid.
+  form.onkeydown = (event) => {
+    const input = event.target;
+    if (event.key !== "Enter" || !(input instanceof HTMLInputElement) || event.isComposing) return;
+    event.preventDefault();
+    const axis = input.dataset.axis;
+    if (!axis || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (editNumber(input.value) === undefined) {
+      error.textContent = "Enter a number for Δ" + axis.toUpperCase() + " in metres.";
+      input.select();
+      return;
+    }
+    const row = input.closest("tr")!;
+    let next = event.shiftKey ? row.previousElementSibling : row.nextElementSibling;
+    if (!next && !event.shiftKey) {
+      const problem = legError(readLegs().at(-1)!, legsBody.rows.length);
+      if (problem) {
+        error.textContent = problem;
+        return;
+      }
+      addLeg();
+      next = legsBody.lastElementChild;
+    }
+    next?.querySelector<HTMLInputElement>(`[data-axis="${axis}"]`)?.select();
   };
   const readLegs = (): Vec3[] => [...legsBody.rows].map((row) =>
-    [...row.querySelectorAll<HTMLInputElement>("input[data-axis]")].map((input) => input.valueAsNumber) as Vec3);
+    [...row.querySelectorAll<HTMLInputElement>("input[data-axis]")].map((input) => editNumber(input.value) ?? NaN) as Vec3);
   const restLegs = () =>
     [...legsBody.rows].flatMap((row, i) =>
       row.querySelector<HTMLInputElement>("[data-rest]")!.checked ? [i + 1] : [],
     );
   const renumber = () => {
-    [...legsBody.rows].forEach((row, i) => (row.cells[0].textContent = String(i + 1)));
     const legs = readLegs();
     for (const [i, row] of [...legsBody.rows].entries()) {
+      row.cells[0].textContent = "N" + (i + 1);
+      row.cells[1].textContent = "N" + (i + 2);
+      row.querySelectorAll<HTMLInputElement>("[data-axis]").forEach((el, j) => {
+        el.setAttribute("aria-invalid", String(!Number.isFinite(legs[i][j])));
+      });
       const rest = row.querySelector<HTMLInputElement>("[data-rest]")!;
       rest.setAttribute("aria-label", "Rest after leg " + (i + 1));
       const current = legs[i],
@@ -302,17 +356,21 @@ export async function openNewModelDialog(version: number): Promise<NewModelResul
       rest.setAttribute("aria-invalid", String(!straight && rest.checked));
     }
     const rests = restLegs();
-    const automatic = field<HTMLInputElement>("nm-place-supports");
     automatic.disabled = rests.length > 0;
-    if (automatic.disabled) automatic.checked = false;
-    const losses = field<HTMLInputElement>("nm-losses");
+    automatic.checked = !automatic.disabled && autoChoice;
     losses.disabled = !field<HTMLInputElement>("nm-elbows").checked;
-    if (losses.disabled) losses.checked = false;
+    losses.checked = !losses.disabled && lossChoice;
+    const end = endPoint(startPoint(), legs);
+    const complete = legs.length > 0 && end.every(Number.isFinite);
+    field("nm-endpoint").title = complete ? positionText(end, true) : "";
+    field("nm-endpoint").textContent = complete
+      ? `End N${legs.length + 1} · ${positionText(end)}`
+      : "Enter the start point and all three offsets per element.";
     const length = legs.reduce((sum, leg) => sum + (leg.every(Number.isFinite) ? Math.hypot(...leg) : 0), 0);
     const elbows = field<HTMLInputElement>("nm-elbows").checked ? countElbows(legs) : 0;
-    field("nm-summary").textContent =
-      `${legs.length} leg${legs.length === 1 ? "" : "s"} · ${length.toFixed(2)} m · ${elbows} elbow${elbows === 1 ? "" : "s"}` +
-      (rests.length ? " · " + rests.length + " rests" : "");
+    field("nm-summary").textContent = !complete ? "Incomplete" :
+      `${legs.length} leg${legs.length === 1 ? "" : "s"} · ${+length.toPrecision(10)} m · ${elbows} elbow${elbows === 1 ? "" : "s"}` +
+      (rests.length ? " · " + rests.length + (rests.length === 1 ? " rest" : " rests") : "");
     drawPreview(
       field<SVGSVGElement & HTMLElement>("nm-preview"),
       legs,
@@ -323,9 +381,67 @@ export async function openNewModelDialog(version: number): Promise<NewModelResul
   };
   field<HTMLSelectElement>("nm-start-support").onchange = () => renumber();
   field<HTMLSelectElement>("nm-end-support").onchange = () => renumber();
+  const undo = field<HTMLButtonElement>("nm-undo-route");
+  undo.hidden = true;
+  undo.onclick = null;
+
+  const discardPreviousRoute = () => {
+    undo.hidden = true;
+    undo.onclick = null;
+  };
+  function replaceRoute(legs: Vec3[], rests: number[]) {
+    const previous = [...legsBody.rows];
+    const manual = new Set(rests);
+    legsBody.replaceChildren();
+    legs.forEach((leg, i) => {
+      const row = makeRow(leg);
+      row.querySelector<HTMLInputElement>("[data-rest]")!.checked = manual.has(i + 1);
+      legsBody.append(row);
+    });
+    renumber();
+    error.textContent = "";
+    undo.hidden = false;
+    undo.onclick = () => {
+      legsBody.replaceChildren(...previous);
+      renumber();
+      discardPreviousRoute();
+      error.textContent = "";
+      field<HTMLButtonElement>("nm-paste").focus();
+    };
+    field("nm-endpoint").focus();
+  }
+  function review(source: string | Vec3[], closeSketch?: () => void) {
+    const start = startPoint();
+    if (!start.every(Number.isFinite)) {
+      error.textContent = startError;
+      return;
+    }
+    const endSupport = field<HTMLSelectElement>("nm-end-support").value;
+    reviewRoute({
+      start, oldLegs: readLegs(), rests: restLegs(), automatic: autoChoice, endSupport,
+      validate: problemsFor, canRest: horizontalStation,
+      draw: (svg, legs, kept) => drawPreview(svg, legs, field<HTMLSelectElement>("nm-start-support").value, endSupport, kept),
+      commit: (legs, kept) => {
+        closeSketch?.();
+        replaceRoute(legs, kept);
+      },
+    }, source);
+  }
+  field<HTMLButtonElement>("nm-paste").onclick = () => review("");
+  legsBody.onpaste = event => {
+    const text = event.clipboardData?.getData("text/plain");
+    if (!text || !/[\t\r\n]/.test(text.replace(/(?:\r\n|\n|\r)$/, ""))) return;
+    event.preventDefault();
+    review(text);
+  };
   legsBody.replaceChildren();
   for (const leg of [[6, 0, 0], [0, 0, 3], [0, 5, 0]] as Vec3[]) addLeg(leg);
-  legsBody.oninput = renumber;
+  form.oninput = () => { error.textContent = ""; };
+  legsBody.oninput = () => {
+    discardPreviousRoute();
+    renumber();
+  };
+  for (const id of ["nm-x0", "nm-y0", "nm-z0"]) field<HTMLInputElement>(id).oninput = renumber;
   field<HTMLInputElement>("nm-elbows").onchange = renumber;
   field<HTMLButtonElement>("nm-add-leg").onclick = () => addLeg([0, 0, 0], true);
   function problemsFor(legs: Vec3[]) {
@@ -335,32 +451,41 @@ export async function openNewModelDialog(version: number): Promise<NewModelResul
     return problems;
   }
   field<HTMLButtonElement>("nm-sketch").onclick = () => {
-    const start: Vec3 = [num("nm-x0") || 0, num("nm-y0") || 0, num("nm-z0") || 0];
+    const start = startPoint();
+    if (!start.every(Number.isFinite)) {
+      error.textContent = startError;
+      return;
+    }
     const label =
       "DN " +
       field<HTMLSelectElement>("nm-dn").value +
       " · Sch " +
       field<HTMLSelectElement>("nm-schedule").value;
-    sketchNewLine(start, label, problemsFor, (legs) => {
-      legsBody.replaceChildren();
-      for (const leg of legs) addLeg(leg);
-      error.textContent = "";
+    sketchNewLine(start, label, problemsFor, (legs, close) => {
+      if (restLegs().length) review(legs, close);
+      else {
+        close();
+        replaceRoute(legs, []);
+      }
     });
   };
   field<HTMLButtonElement>("nm-cancel").onclick = () => dialog.close();
-  field<HTMLSelectElement>("nm-fluid").onchange = () => {
-    const entry = fluids.find((f) => f.id === field<HTMLSelectElement>("nm-fluid").value);
-    if (entry && !Number.isFinite(num("nm-temp"))) field<HTMLInputElement>("nm-temp").valueAsNumber = entry.temperatureC;
-  };
-
   return new Promise((resolve) => {
     let result: NewModelResult | undefined;
-    dialog.addEventListener("close", () => resolve(result), { once: true });
-    field<HTMLFormElement>("nm-form").onsubmit = async (event) => {
+    dialog.addEventListener("close", () => {
+      automatic.checked = autoChoice;
+      losses.checked = lossChoice;
+      resolve(result);
+    }, { once: true });
+    form.onsubmit = async (event) => {
       event.preventDefault();
       error.textContent = "";
       const legs = readLegs();
       const problems = problemsFor(legs);
+      const start = startPoint();
+      if (!start.every(Number.isFinite)) problems.push(startError);
+      else if (!problems.length && !endPoint(start, legs).every(Number.isFinite))
+        problems.push("The coordinates exceed the numeric range.");
       if(legsBody.querySelector('[data-rest][aria-invalid=true]')) problems.push("Clear the marked rest or restore a horizontal straight on both sides.");
       const temperatureC = num("nm-temp");
       const pressureBarG = num("nm-press");
@@ -373,6 +498,7 @@ export async function openNewModelDialog(version: number): Promise<NewModelResul
       } else if (pressureBarG < 0 || flowM3H < 0) {
         problems.push("Pressure and flow cannot be negative.");
       }
+      if (!Number.isFinite(insulationMm) || insulationMm < 0) problems.push("Enter an insulation thickness of 0 mm or more.");
       if (!Number.isFinite(corrosionMm) || corrosionMm < 0) problems.push("Enter a corrosion allowance of 0 mm or more.");
       if (problems.length) {
         error.textContent = problems.join(" ");
@@ -396,7 +522,7 @@ export async function openNewModelDialog(version: number): Promise<NewModelResul
             material: material.spec,
             dn: Number(field<HTMLSelectElement>("nm-dn").value),
             schedule: field<HTMLSelectElement>("nm-schedule").value,
-            insulationMm: Number.isFinite(insulationMm) && insulationMm > 0 ? insulationMm : 0,
+            insulationMm,
             insulationDensityKgM3: 128,
             corrosionMm,
             fluid,
@@ -404,7 +530,7 @@ export async function openNewModelDialog(version: number): Promise<NewModelResul
             pressureBarG,
             installTemperatureC,
             flowM3H,
-            start: [num("nm-x0") || 0, num("nm-y0") || 0, num("nm-z0") || 0],
+            start,
             startSupport: field<HTMLSelectElement>("nm-start-support").value as EndSupport,
             endSupport: field<HTMLSelectElement>("nm-end-support").value as EndSupport,
             legs,
@@ -421,6 +547,7 @@ export async function openNewModelDialog(version: number): Promise<NewModelResul
       }
     };
     dialog.showModal();
+    renumber();
     field<HTMLInputElement>("nm-name").select();
   });
 }

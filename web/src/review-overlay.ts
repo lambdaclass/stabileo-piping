@@ -8,6 +8,8 @@ export interface ReviewMark {
   vector?: Vec3;
   selected?: boolean;
   flangeEquipment?: number;
+  /** Exact undeformed station in plant coordinates for a displacement reading. */
+  positionM?: Vec3;
 }
 
 function svg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>) {
@@ -45,7 +47,8 @@ export class ReviewOverlay {
       const pos = points.get(mark.nodeId);
       if (!pos) continue;
       const joint = mark.flangeEquipment == null ? undefined : flangeCenter?.(mark.flangeEquipment,mark.nodeId);
-      const p = joint?.clone() ?? bends.get(mark.nodeId)?.midpoint.clone() ?? new Vector3(...pos);
+      const p = mark.positionM ? new Vector3(...mark.positionM)
+        : joint?.clone() ?? bends.get(mark.nodeId)?.midpoint.clone() ?? new Vector3(...pos);
       if (!visible(mark.nodeId,p)) continue;
       p.project(camera);
       if (Math.max(Math.abs(p.x),Math.abs(p.y),Math.abs(p.z)) > 1) continue;

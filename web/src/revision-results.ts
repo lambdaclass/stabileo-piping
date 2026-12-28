@@ -89,7 +89,7 @@ function readings(bundle: PipingBundle, metric: RevisionMetric, id: string, comp
   const runs = multi ? conditionRows(stress.conditionStresses, id).edges : stress.elements;
   return runs.map(e => ({
     id: e.edgeId,
-    value: metric === "ratio" ? e.governingRatio * 100 : metric === "sustained" ? e.slMpa : e.seMpa,
+    value: metric === "ratio" ? e.governingRatio * 100 : (metric === "sustained" ? e.slMpa : e.seMpa) ?? NaN,
   }));
 }
 

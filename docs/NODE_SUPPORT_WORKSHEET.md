@@ -1,6 +1,6 @@
 # Edit nodes and supports in a worksheet
 
-Open **Supports → Node & support worksheet** on a solved model. Every existing node appears in network order, including free points. The first column holds the permanent node ID. Filter by the original tag, support type or an exact ID such as **N12**. Changing the filter clears the selection and keeps all draft edits.
+Open **Supports → Node & support worksheet** on a solved model or a [validated import](PIPE_STRESS_WORKFLOW.md#edit-a-validated-import). On input-only geometry, **Check & apply** can record validated edits with results still unavailable. Every existing node appears in network order, including free points. The first column holds the permanent node ID. Filter by the original tag, support type or an exact ID such as **N12**. Changing the filter clears the selection and keeps all draft edits.
 
 ## Try it on the public pump example
 
@@ -15,11 +15,11 @@ Check **Draft preview**. N12 remains a guide with a 6.5 mm gap and friction 0.22
 
 ## Paste, fill and review
 
-- Select the first destination cell and paste a rectangle without headers or IDs. Pasting into a multi-cell selection requires an exact size match. Use decimal points without suffixes or grouping separators. Ragged, quoted and oversized blocks leave the draft unchanged.
+- Select the first destination cell and paste a rectangle without headers or IDs. Pasting into a multi-cell selection requires an exact size match. Use the [paste decimal selector](PIPE_BLOCK_EDITING.md#paste-decimal-commas) for clipboard numbers. Type with decimal points. Omit suffixes and grouping separators. Ragged, quoted and oversized blocks leave the draft unchanged.
 - Move with Tab, Shift+Tab, Enter, Shift+Enter or the arrows. Shift+click or Shift+arrows extends the selection. **Fill range** copies its top row down. **Fill column down** copies a single cell through the last filtered node, including later pages. Each page holds up to 60 nodes.
 - Use **Draft preview** to review every edited row, including changes to support parameters caused by a type change. Errors appear first. Click a preview row to reveal the node and jump to the first error or change.
 - **Undo edit** (Ctrl/Cmd+Z) reverses one paste, fill or cell editing session, up to 40 draft steps. **Redo edit** (Ctrl/Cmd+Shift+Z or Ctrl+Y) reapplies the step. A new edit discards later steps. The filter keeps its own text undo. **Cancel** or Escape discards the draft.
-- **Apply & solve** checks the complete draft, including lengths of connected runs after all moves. The workbench solves a separate copy. A failed solve leaves the worksheet open with the error and preserves the original model. A successful solve creates one **History** entry. **Undo** and **Redo** act on the whole batch.
+- On a solved model, **Apply & solve** checks the complete draft, including lengths of connected runs after all moves. The workbench solves a separate copy. A failed solve leaves the worksheet open with the error and preserves the original model. A successful solve creates one **History** entry. **Undo** and **Redo** act on the whole batch.
 
 ### Verify a paste with a filter
 

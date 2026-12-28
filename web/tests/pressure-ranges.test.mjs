@@ -8,7 +8,7 @@ import { buildReport, tablesToCsv, tableToHtml } from "../src/reports.ts";
 const pair = { fromCondition: "A", toCondition: "B", verified: true, edges: [{edgeId: 1, seRatio: 0.5, seMpa: 50, saMpa: 100}] };
 function saved(conditionRanges, feasible = true, count = 1) {
   const edges = Array.from({length:count}, (_,i)=>({id:i+1,from:i+1,to:i+2}));
-  const results = edges.map(e=>({edgeId:e.id, slRatio:0.3, seRatio:0.5, governingRatio:0.5}));
+  const results = edges.map(e=>({edgeId:e.id, slMpa:30, shMpa:100, seMpa:50, saMpa:100, slRatio:0.3, seRatio:0.5, governingRatio:0.5}));
   return normalizeBundle({
     network: { nodes:Array.from({length:count+1}, (_,i)=>({id:i+1})), edges, conditions: [{ id: "A" }, { id: "B" }] },
     evaluation: { feasible, hydraulics: { converged:true, certificate:{certified:true} },

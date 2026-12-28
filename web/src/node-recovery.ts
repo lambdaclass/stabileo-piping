@@ -118,7 +118,7 @@ export function bindNodeRecovery(dialog: HTMLDialogElement, nodes: ReadonlyMap<n
         discard.onclick = () => choose(false);
         restore.focus();
       }
-    } catch { show("Could not recover a matching draft. The solved model is unchanged.", true); }
+    } catch { show("Could not recover a matching draft. The current inputs are unchanged.", true); }
   }
   window.addEventListener("pagehide", flush);
   const onVisibility = () => { if (document.hidden) flush(); };

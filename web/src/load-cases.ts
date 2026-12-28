@@ -46,8 +46,8 @@ export type StressType = "OPE" | "SUS" | "EXP" | "OCC" | "HYD";
 
 export interface CaseEdgeStress {
   edgeId: number;
-  stressMpa: number;
-  allowableMpa: number;
+  stressMpa?: number;
+  allowableMpa?: number;
   ratio: number;
   sifIn?: number;
   sifOut?: number;
@@ -85,6 +85,9 @@ export interface LoadCase {
   /** A numerical ratio is still available when the underlying solve was unverified. */
   verified?: boolean;
   hydroVerdict?: HydroVerdict;
+  /** Separate occasional / test solves may have their own review nodes. */
+  unverifiedSifNodes?: number[];
+  ignoredBendNodes?: number[];
   stresses?: CaseEdgeStress[];
   stressNA?: string;
   /** Short status when there are no stresses, e.g. "no code check" or "see L3". */
@@ -163,7 +166,7 @@ function stateNote(state: ElementStressResult["slSupportState"]): string | undef
 }
 
 function sustained(edges: ElementStressResult[]): CaseEdgeStress[] {
-  return edges.map((e) => ({
+  return edges.flatMap((e) => e.sustainedRatio === undefined ? [] : ({
     edgeId: e.edgeId,
     stressMpa: e.slMpa,
     allowableMpa: e.shMpa,
@@ -175,7 +178,7 @@ function sustained(edges: ElementStressResult[]): CaseEdgeStress[] {
 }
 
 function expansion(edges: ElementStressResult[]): CaseEdgeStress[] {
-  return edges.map((e) => ({
+  return edges.flatMap((e) => e.expansionRatio === undefined ? [] : ({
     edgeId: e.edgeId,
     stressMpa: e.seMpa,
     allowableMpa: e.saMpa,
@@ -313,8 +316,10 @@ export function buildLoadCases(
     return matches?.length === 1 && matches[0].reactions.length ? matches[0].reactions : undefined;
   };
   const edgesOf = (i: number): ElementStressResult[] | undefined => {
-    if (!multi) return stress.elements;
-    return stress.conditionStresses?.find((c) => c.conditionId === conds[i].id)?.edges;
+    const id = conds[i].id;
+    if (!multi) return stress.conditionId && stress.conditionId !== id ? undefined : stress.elements;
+    const matches = stress.conditionStresses?.filter(c => c.conditionId === id);
+    return matches?.length === 1 ? matches[0].edges : undefined;
   };
   const noDisp = (id: string) =>
     `Displacements unavailable. Motion for ${id} is missing, incomplete or ambiguous. Recalculate before use.`;
@@ -322,7 +327,7 @@ export function buildLoadCases(
     ? `Unverified reactions for ${id}. The support table is missing, incomplete or ambiguous. Recalculate before use.`
     : "No supports in this model.";
   const noStress = multi
-    ? "Per-condition stresses are missing from this result (rebuild the WASM engine)."
+    ? "Per-condition stresses are missing or ambiguous. Recalculate before use."
     : "No element stresses in this result.";
 
   const cases: LoadCase[] = [];
@@ -518,6 +523,8 @@ export function buildLoadCases(
       description: `Sustained (${conds[0].name || conds[0].id}) + ${rec.title}`,
       verified,
       codeCheck: `${qualifier}${CODE_OCC}, k = ${r.kFactor.toFixed(2)}`,
+      unverifiedSifNodes: r.unverifiedSifNodes,
+      ignoredBendNodes: r.ignoredBendNodes,
       stresses: r.edges.map((e) => {
         const env = stress.elements.find((x) => x.edgeId === e.edgeId);
         return {
@@ -544,6 +551,8 @@ export function buildLoadCases(
       description: `Hydrostatic test at ${(hydro.testPressurePa / 1e5).toFixed(2)} bar g`,
       verified: review.verified,
       hydroVerdict: review.verdict,
+      unverifiedSifNodes: hydro.unverifiedSifNodes,
+      ignoredBendNodes: hydro.ignoredBendNodes,
       codeCheck: [CODE_HYD, review.reason].filter(Boolean).join(" · "),
       stresses: hydro.edges.map((e) => {
         const decision = review.byEdge.get(e.edgeId)!;
