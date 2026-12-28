@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Axial pulse · DN 100</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f6f5;color:#16313e;font:16px/1.42 system-ui,sans-serif}
+main{max-width:1100px;padding:26px 30px;margin:auto}
+header,.controls,.values,.legend,.slider{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+header{justify-content:space-between;color:#4e6672;font-size:13px;font-weight:650;letter-spacing:.09em}
+strong{color:#91400a;background:#ffe8c5;padding:5px 10px;letter-spacing:.03em}
+h1{font-size:32px;letter-spacing:-.03em;margin:8px 0 0}
+p{margin:5px 0 15px}
+label,summary,small{color:#4d6471;font-size:14px}
+select,button{color:#123748;background:white;font:inherit;border:1px solid #adbec4;border-radius:5px;padding:6px;cursor:pointer}
+button{font-size:14px;padding:6px 12px}
+select{margin-left:5px}
+article{background:white;margin:18px 0 10px;border:1px solid #d9e1e4;border-radius:8px;padding:18px 20px}
+.values{justify-content:space-between;padding-bottom:13px;border-bottom:1px solid #dde4e4}
+b{display:block;font-size:22px;font-variant-numeric:tabular-nums}
+.legend{margin:16px 0 0;font-size:14px;justify-content:space-between}
+svg{display:block;width:100%;touch-action:pan-y;cursor:crosshair}
+svg text{font:13px system-ui,sans-serif;fill:#47616f}
+input{flex:1;min-width:130px;accent-color:#176271}
+output{font:14px ui-monospace,monospace;display:block;padding:12px 0 0}
+details{padding:10px 0}li{margin:6px 0}
+@media(max-width:650px){main{padding:15px}.values,.controls{gap:9px}article{padding:8px}b{font-size:18px}}
+</style>
+<main>
+<header>TRANSIENT RESPONSE &nbsp; / &nbsp; FIXED ENDS &nbsp; / &nbsp; DN 100 <strong>SUPPORT LOADS · REVIEW</strong></header>
+<h1>Axial pulse at 1.5 m along a 4 m pipe</h1>
+<p>Two opposite ramps in X at N31. Reactions act on the pipe. The analytical solution includes reflections at both anchors.</p>
+<div class="controls">
+<label>Channel <select id="channel"><option value="0">N1 · left Fx (N)</option><option selected value="1">N81 · right Fx (N)</option><option value="2">N31 · motion Ux (µm)</option></select></label>
+<label>Modes <select id="modes"><option>4</option><option>8</option><option>16</option></select></label>
+<label>Steps per transit <select id="ticks"><option>64</option><option selected>256</option></select></label>
+</div>
+<article>
+<div class="values">
+<div><small>Effective mass X</small><b id="mass"></b></div>
+<div><small>Max |Δ| / reference peak</small><b id="error"></b></div>
+<div><small id="label"></small><b id="early"></b></div>
+<div><small id="clock"></small><b id="step"></b></div>
+</div>
+<div class="legend"><span><span style="color:#102d4a">━━ Analytical</span>　<span style="color:#c24e1c">┄┄ Engine</span>　<span style="color:#007776">━━ Δ engine − analytical</span></span><span id="arrival"></span></div>
+<svg viewBox="0 0 1000 330" id="plot" role="img" aria-label="Signed histories and simultaneous difference against time in milliseconds"></svg>
+<div class="slider"><input id="sample" type="range" aria-label="Sample" min="0"><button id="front">Before arrival</button><button id="worst">Max |Δ|</button></div>
+<output id="values"></output>
+</article>
+<small id="scope"></small>
+<details><summary id="count"></summary><ul id="warnings"></ul></details>
+</main>
+<script id="trace" type="application/json">__AXIAL_DATA__</script>
+<script>
+"use strict";
+const {cases,tauS}=JSON.parse(document.getElementById("trace").textContent);
+const el=id=>document.getElementById(id);
+const peak=arr=>arr.reduce((best,x,i)=>Math.abs(x)>Math.abs(arr[best])?i:best,0);
+const unitNum=(v,k)=>v.toFixed(k===2?6:3)+(k===2?" µm":" N");
+const pct=v=>(100*v).toFixed(2)+"%";
+const X=time=>74+904*time/(4*tauS);
+const plot=el("plot"), slider=el("sample");
+function render(){
+  const k=+el("channel").value, s=k===2?1e6:1;
+  const row=cases.find(x=>x.modes===+el("modes").value && x.ticksPerTransit===+el("ticks").value);
+  const ts=k===2?row.endS:row.midpointS;
+  const exact=row.exact.map(x=>x[k]*s), actual=row.leftNRightNTravelM.map(x=>x[k]*s);
+  const diff=actual.map((x,i)=>x-exact[i]), worst=peak(diff);
+  const arrival=tauS*[3/8,5/8,0][k];
+  const early=k===2?0:peak(actual.filter((_,i)=>ts[i]<arrival));
+  const unit=v=>unitNum(v,k);
+  el("mass").textContent=pct(row.modalMass.x);
+  el("error").textContent=pct(Math.abs(diff[worst]/exact[peak(exact)]));
+  el("label").textContent=k===2?"Peak |motion|":"Max |force| before arrival";
+  el("early").textContent=unit(Math.abs(actual[k===2?peak(actual):early]));
+  el("clock").textContent=k===2?"Step end · Δt":"Midpoint · Δt";
+  el("step").textContent=(row.dtS*1e6).toFixed(3)+" µs";
+  el("arrival").textContent=k===2?"At load point":"First arrival "+(arrival*1000).toFixed(5)+" ms";
+  const limit=Math.max(...exact.map(Math.abs),...actual.map(Math.abs));
+  const delta=Math.abs(diff[worst]);
+  let svg=k===2?"":'<rect x="74" y="12" width="'+(X(arrival)-74)+'" height="278" fill="#fff2dc"/>';
+  function line(x,y,x2,y2,color){
+    svg+='<path d="M'+x+' '+y+'L'+x2+' '+y2+'" stroke="'+color+'"/>';
+  }
+  function label(x,y,t,anchor="middle"){
+    svg+='<text x="'+x+'" y="'+y+'" text-anchor="'+anchor+'">'+t+'</text>';
+  }
+  for(let t=0;t<tauS*4000;t+=0.5){
+    const x=X(t/1000);
+    line(x,12,x,290,"#e1eaeb");
+    label(x,313,t.toFixed(1));
+  }
+  label(978,313,"ms","end");
+  for(const [cy,h,max] of [[98,84,limit],[248,42,delta]]){
+    for(const n of [-1,0,1]){
+      line(74,cy-n*h,978,cy-n*h,n?"#e1eaeb":"#9cb2b9");
+      label(64,cy-n*h+4,(max*n).toFixed(k===2?3:1),"end");
+    }
+  }
+  if(k!==2)line(X(arrival),12,X(arrival),290,"#c78c37");
+  function graph(a,cy,h,max,color,dash=""){
+    const points=a.map((v,i)=>X(ts[i])+","+(cy-h*v/max)).join(" ");
+    svg+='<polyline points="'+points+'" fill="none" stroke="'+color+'" stroke-width="2.2" stroke-dasharray="'+dash+'"/>';
+  }
+  graph(exact,98,84,limit,"#102d4a");
+  graph(actual,98,84,limit,"#c24e1c","6 3");
+  graph(diff,248,42,delta,"#007776");
+  plot.innerHTML=svg+'<g id="pointer"><path d="M0 12V290" stroke="#536c78"/><circle r="4.5" fill="#c24e1c"/><circle r="4.5" fill="#007776"/></g>';
+  const pointer=el("pointer");
+  function locate(i){
+    slider.value=i;
+    pointer.setAttribute("transform","translate("+X(ts[i])+",0)");
+    pointer.children[1].setAttribute("cy",98-84*actual[i]/limit);
+    pointer.children[2].setAttribute("cy",248-42*diff[i]/delta);
+    el("values").textContent=(ts[i]*1000).toFixed(6)+" ms　 Analytical "+unit(exact[i])+"　 Engine "+unit(actual[i])+"　 Δ "+unit(diff[i]);
+  }
+  slider.max=ts.length-1;
+  slider.oninput=()=>locate(+slider.value);
+  plot.onclick=e=>{
+    const box=plot.getBoundingClientRect();
+    const x=(e.clientX-box.left)*1000/box.width;
+    locate(Math.min(ts.length-1,Math.max(0,Math.round((x-74)/904*ts.length-(k===2?1:0.5)))));
+  };
+  el("front").hidden=k===2;
+  el("front").onclick=()=>locate(early);
+  el("worst").onclick=()=>locate(worst);
+  locate(worst);
+  el("scope").textContent="Axial response only · 80 uniform elements · Y and Z locked · "+row.modes+" vs "+row.reducedModes+
+    " modes require review. "+(row.stressIssues.length?"Stress flags · "+row.stressIssues.join(", "):"No stress flags.")+" No transfer approval.";
+  el("count").textContent=row.warnings.length+" engine warnings";
+  el("warnings").replaceChildren(...row.warnings.map(w=>{const li=document.createElement("li");li.textContent=w;return li;}));
+}
+document.querySelectorAll("select").forEach(input=>input.onchange=render);
+render();
+</script>
+</html>

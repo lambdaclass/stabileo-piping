@@ -1,3 +1,4 @@
+import { withSusReactions } from "./commercial-reaction-fixture.mjs";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import test from "node:test";
@@ -30,7 +31,9 @@ for (const [name,run] of Object.entries(paths)) {
   test(name+" · replay records signed sums, pressure samples and bend edition sources",()=>{
     const r=compare(input,output);
     const b=r.replayBasis;
-    assert.deepEqual(b.gravity,[{caseNumber:2,restraints:2,resultantN:[0,-3400,0],axis:"Y"}]);
+    assert.deepEqual(b.gravityConvention,{axes:"caesarGlobalXYZ",side:"onRestraint",unit:"N"});
+    assert.deepEqual(b.gravity,[{caseNumber:2,restraints:2,resultantN:[0,-3400,0],axis:"Y",
+      diagnostics:{positiveVertical:false,transverseAxes:[],tiedAxes:[]}}]);
     assert.deepEqual(b.bends,{edition:null,declaredCases:[],undatedCases:[2,3]});
     assert.equal(b.bourdonEnabled,true);
     assert.equal(b.pressureStretch.conflicting,false);
@@ -45,13 +48,61 @@ for (const [name,run] of Object.entries(paths)) {
     const sus=block("RESTRAINT",2);
     const flipped=sus.replaceAll('FY="-1700" FZ="0"','FY="1700" FZ="-1701"');
     const changed=compare(input,output.replace(sus,flipped));
-    assert.deepEqual(changed.replayBasis.gravity[0],{caseNumber:2,restraints:2,resultantN:[0,3400,-3402],axis:"Z"});
+    assert.deepEqual(changed.replayBasis.gravity[0],{caseNumber:2,restraints:2,resultantN:[0,3400,-3402],axis:"Z",
+      diagnostics:{positiveVertical:false,transverseAxes:["Y"],tiedAxes:[]}});
     assert.equal(changed.vertical,"Z");
     const absent=compare(input,output.replace(sus,"").replace(block("DISPLACEMENT",2),"")).replayBasis;
     assert.equal(absent.bourdonEnabled,false);
     assert.deepEqual(absent.pressureStretch,{pooledRatio:null,cases:[],conflicting:false});
     assert.equal(absent.gravity[0].axis,null);
     assert.equal(absent.gravity[0].restraints,0);
+    assert.ok(!("diagnostics" in absent.gravity[0]));
+    assert.deepEqual(absent.gravityConvention,b.gravityConvention);
+  });
+
+  test(name+" · diagnostics preserve the signed sum, exact ties and existing component cutoff",()=>{
+    const sus=block("RESTRAINT",2);
+    const withSum=([x,y,z])=>output.replace(sus,sus
+      .replaceAll('FX="0" FY="-1700" FZ="0"','FX="0" FY="0" FZ="0"')
+      .replace('FX="0" FY="0" FZ="0"',`FX="${x}" FY="${y}" FZ="${z}"`));
+    for(const [sum,axis,positiveVertical,transverseAxes,tiedAxes] of [
+      [[0,3400,0],"Y",true,[],[]],
+      [[0,-3400,3400],"Z",true,["Y"],["Y","Z"]],
+      [[-3400,3400,-3400],"Z",false,["X","Y"],["X","Y","Z"]],
+      [[-3400,3400,0],"Y",true,["X"],["X","Y"]],
+      [[0,-3400,3399.999999],"Y",false,["Z"],[]],
+      [[1e-8,-3400,-1.1e-8],"Y",false,["Z"],[]],
+    ]) {
+      const r=compare(input,withSum(sum));
+      assert.equal(r.vertical,axis);
+      assert.deepEqual(r.replayBasis.gravity,[{caseNumber:2,restraints:2,resultantN:sum,axis,
+        diagnostics:{positiveVertical,transverseAxes,tiedAxes}}]);
+    }
+    for(const sum of [[0,0,0],[1e-8,0,-1e-8]]) {
+      const r=compare(input,withSum(sum));
+      assert.deepEqual(r.replayBasis.gravity,[{caseNumber:2,restraints:2,resultantN:sum,axis:null}]);
+    }
+    const error=JSON.parse(run(input,withSum([3400,0,0])));
+    assert.equal(error.status,"error");
+    assert.match(error.message,/X-up/);
+  });
+
+  test(name+" · opposite signs remain separate sources on the same axis after unit conversion",()=>{
+    const sus=block("RESTRAINT",2);
+    const positive=sus.replace("CASE 2","CASE 5")
+      .replaceAll('UNITS="N." FX="0" FY="-1700" FZ="0" CNVCON="4.448222"',
+        'UNITS="kN" FX="0" FY="1.7" FZ="0" CNVCON="0.004448222"');
+    const expected=compare(input,output);
+    for(const add of [first,last]) {
+      const r=compare(input,add(positive));
+      sameValidCases(expected,r);
+      assert.equal(r.vertical,"Y");
+      const rows=r.replayBasis.gravity;
+      assert.equal(rows.length,2);
+      assert.deepEqual(rows.find(g=>g.caseNumber===2),expected.replayBasis.gravity[0]);
+      assert.deepEqual(rows.find(g=>g.caseNumber===5),{caseNumber:5,restraints:2,resultantN:[0,3400,0],axis:"Y",
+        diagnostics:{positiveVertical:true,transverseAxes:[],tiedAxes:[]}});
+    }
   });
 
   test(name+" · a contradictory pressure case is visible in either order",()=>{
@@ -146,7 +197,8 @@ for (const [name,run] of Object.entries(paths)) {
     const source=input.replace('<RESTRAINT NUM="1" NODE="10"', support+'<RESTRAINT NUM="1" NODE="10"');
     const assumed=compare(source,output.replace(block("RESTRAINT",2),""));
     const sus=block("RESTRAINT",2);
-    const confirmed=compare(source,output.replace(sus,sus.replaceAll('FY="-1700" FZ="0"', 'FY="0" FZ="-1700"')));
+    const rotated=output.replace(sus,sus.replaceAll('FY="-1700" FZ="0"', 'FY="0" FZ="-1700"'));
+    const confirmed=compare(source,withSusReactions(rotated,[[20,"Rigid Z",0,0,-1000]]));
     assert.equal(assumed.vertical,"Z");
     assert.match(assumed.notes.join(" "),/inferred from restraint codes/);
     assert.match(confirmed.notes.join(" "),/inferred from sustained reactions/);

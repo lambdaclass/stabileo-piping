@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { open, download, save } from "./workbench.mjs";
 const shot = (p, id) =>
-  process.env.STATION_SHOTS && p.screenshot({ path: "../thoughts/support-transfer/" + id + ".png" });
+  process.env.STATION_SHOTS && p.screenshot({ path: join(process.env.STATION_SHOTS, id + ".png") });
 test("Imported PCF carries project and warnings through the study", async (t) => {
   const p = await open(t);
   await p.setViewportSize({ width: 1480, height: 960 });
@@ -51,11 +52,31 @@ async function study(p, kind, name) {
   await shot(d, name);
   const r = JSON.parse(await download(p, () => d.locator("[data-save]").click()));
   const html = await download(p, () => d.locator("[data-print]").click());
+  if (kind === "dynamic") {
+    const { modal, cases } = r.result;
+    assert.deepEqual(modal.targetAxes, ["X", "Y"]);
+    const records = [
+      modal.modalDiagnostics,
+      ...cases.flatMap((c) => [c.modalDiagnostics.coarse, c.modalDiagnostics.fine]),
+    ];
+    assert.equal(records.length, 5);
+    assert.equal(r.result.status, "hold");
+    const visible = await d.innerText();
+    for (const label of ["Mass", "X · coarse", "X · fine", "Y · coarse", "Y · fine"]) {
+      assert.ok(visible.includes(label));
+      assert.ok(html.includes("<td>" + label + "</td>"));
+    }
+    for (const text of [visible, html]) {
+      assert.match(text, /90% mass target applies to X and Y.*Z participation.*reference only/);
+      assert.doesNotMatch(text, /Diagnostics unavailable/);
+      for (const record of records) for (const { code } of record.solver) assert.ok(text.includes(code));
+    }
+  }
   assert.ok(html.includes(r.networkSha256));
   assert.ok(html.includes("NO DESIGN APPROVAL"));
   assert.ok(!html.includes("<script"));
   if (process.env.STATION_SHOTS) {
-    const path = "../thoughts/support-transfer/" + name;
+    const path = join(process.env.STATION_SHOTS, name);
     writeFileSync(path + ".html", html);
     writeFileSync(path + ".json", JSON.stringify(r, null, 2));
   }

@@ -54,6 +54,13 @@ export function stressVerdict(passed: boolean, pending: readonly number[], verif
   return !passed ? "FAIL" : !verified || pending.length ? "INCOMPLETE" : "PASS";
 }
 
+/** Keep the summary and extracts on the same raw decision, before display rounding. */
+export function caseVerdict(lc: LoadCase, pending: readonly number[], g = caseGoverning(lc)) {
+  return lc.type === "HYD"
+    ? (g && g.ratio > 1 ? "FAIL" : lc.hydroVerdict ?? "INCOMPLETE")
+    : g && stressVerdict(g.ratio <= 1, pending, lc.verified);
+}
+
 export function sifReview(nodes: readonly number[]): string {
   return nodes.length ? `Unverified SIFs at ${nodes.map(id => `N${id}`).join(", ")}.` : "";
 }
@@ -377,9 +384,7 @@ function reportTables(
       const rows = set.cases.map((lc) => {
         const g = caseGoverning(lc);
         const edge = g ? edges.get(g.edgeId) : undefined;
-        const verdict = lc.type === "HYD"
-          ? (g && g.ratio > 1 ? "FAIL" : lc.hydroVerdict ?? "INCOMPLETE")
-          : g && stressVerdict(g.ratio <= 1, pending, lc.verified);
+        const verdict = caseVerdict(lc, pending, g);
         return [
           c(lc.name), c(lc.combo), c(lc.type), c(lc.codeCheck),
           g ? c(u.fmt("stress", g.stressMpa)) : c("n/a", { tone: "muted" }),
@@ -392,7 +397,7 @@ function reportTables(
       });
       return [{
         title: "Stress summary",
-        caption: `${design} ${warning && !design.includes(warning) ? warning + " " : ""}Case status applies to the highest code stress in that load case only. Element stresses are the larger end of each element. ${sifReview(pending)}`.trim(),
+        caption: `${design} ${warning && !design.includes(warning) ? warning + " " : ""}Case status applies to the highest code stress in that load case only. Element stresses are the larger end of each element. ${sifReview(pending)} ${set.actionNote ?? ""}`.trim(),
         columns: ["Case", "Load combination", "Type", "Code check", u.head("Max code stress", "stress"),
           u.head("Allowable", "stress"), "Ratio %", "Element (from–to)", "Case status"],
         numeric: [4, 5, 6],
@@ -635,6 +640,8 @@ export function tablesToCsv(tables: ReportTable[]): string {
     out.push(csvEscape(t.title));
     if (t.caption) out.push(csvEscape(t.caption));
     out.push(t.columns.map(csvEscape).join(","));
+    // Keep the reason an empty table could not be calculated.
+    if (!t.rows.length && t.empty) out.push(csvEscape(t.empty));
     for (const row of t.rows) out.push(row.map((cell) => csvEscape(cell.text)).join(","));
     out.push("");
   }

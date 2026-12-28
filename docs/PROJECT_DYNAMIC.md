@@ -97,3 +97,14 @@ node --test web/tests/project-dynamic.test.mjs
 ## Limits
 
 The [limits of the HX-201 study](STATION_SEISMIC.md#limits) apply. Vertical excitation is not solved. Pipe stress, nozzles, supports and steel are not checked.
+
+## Reading the solver records
+
+Use the [five basis records](STATION_SEISMIC.md#diagnostics-by-basis)
+with the mode counts selected for this project. On the public cooling
+water example the retained mass basis uses 130 modes, while each horizontal
+refinement uses 13 and 20. The JSON preserves `modal.modalDiagnostics`
+and the separate `cases[].modalDiagnostics.coarse` and `.fine` records.
+`modal.targetAxes` identifies X and Y. The Z fraction and its numerical
+comparison remain available for reference. Missing diagnostics in older
+results require review.

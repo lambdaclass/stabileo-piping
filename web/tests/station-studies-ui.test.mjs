@@ -51,6 +51,13 @@ const cases = [
     "50-seismic",
     (r) => {
       assert.equal(r.modal.modes.length, 130);
+      assert.deepEqual(r.modal.targetAxes, ["X", "Y"]);
+      assert.equal(r.modal.adequate.Z, false);
+      assert.ok(Array.isArray(r.modal.modalDiagnostics.solver));
+      for (const c of r.cases) {
+        assert.ok(Array.isArray(c.modalDiagnostics.coarse.solver));
+        assert.ok(Array.isArray(c.modalDiagnostics.fine.solver));
+      }
       assert.ok(Math.abs(r.cases[0].baseShearKn.amplitude - 6.531) < 0.002);
     },
   ],
@@ -88,6 +95,13 @@ for (const [label, name, check] of cases)
     assert.equal(r.verdict, null);
     assert.ok(r.fixture.proposedFrameSha256);
     check(r);
+    if (label === "Seismic spectrum") {
+      const text = await d.innerText();
+      assert.match(text, /90% mass target applies to X and Y.*Z participation.*reference only/);
+      assert.doesNotMatch(text, /Review modal basis|Diagnostics unavailable/);
+      for (const axis of ["X", "Y"])
+        for (const level of ["coarse", "fine"]) assert.ok(text.includes(axis + " · " + level));
+    }
     if (label === "Thermal cycles") {
       await d.getByText("Moving cycles", { exact: true }).click();
       assert.equal(await d.locator("[data-save]").isVisible(), false);

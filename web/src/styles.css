@@ -1863,6 +1863,32 @@ button.status-units { border: 0; border-left: 1px solid #485f79; background: tra
 button.status-units:hover { color: #ffffff; }
 button.status-units strong { color: #ffffff; padding: 0 5px; border-radius: 2px; background: #2f4c6c; }
 
+#print-selection:not([hidden]) { display: block; padding: 6px 8px; margin-bottom: 8px; color: var(--text); border-left: 3px solid var(--accent); background: var(--bg-subtle); font-size: 12px; overflow-wrap: anywhere; }
+#print-template { width: min(770px, calc(100vw - 2rem)); font-size: 12px; }
+#print-template form { display: flex; flex-direction: column; min-height: 0; }
+#print-template .modal-body { max-height: none; }
+#print-template .modal-body > * { flex: none; }
+#print-template .modal-foot { padding: 12px 16px; align-items: center; border-top: 1px solid var(--border); }
+#print-template .modal-foot span { margin-right: auto; color: var(--text-muted); }
+#print-template .pt-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+#print-template :is(select, input[type=text], #pt-preview) { min-width: 0; max-width: none; flex: 1; }
+#print-template .pt-fixed { background: var(--bg-subtle); border-left: 3px solid var(--accent); padding: 8px 10px; line-height: 1.5; }
+#print-template .pt-fixed strong { margin-right: 6px; }
+#print-template .pt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(192px, 100%), 1fr)); gap: 10px; }
+#print-template fieldset { padding: 5px 8px 8px; min-width: 0; margin: 0; border: 1px solid var(--border); border-radius: 4px; }
+#print-template fieldset:disabled { opacity: .6; }
+#print-template legend { font-weight: 600; padding: 0 4px; }
+#print-template :is(fieldset label, .pt-option) { display: flex; align-items: center; min-height: 25px; gap: 6px; }
+#print-template input[type=checkbox] { accent-color: var(--accent); cursor: pointer; }
+#print-template small { color: var(--text-muted); font-size: 11px; }
+#pt-preview { font-weight: 600; }
+#pt-preview.attention, #pt-status { color: var(--warn); }
+#pt-status:empty { display: none; }
+#view-attachment:not(:empty) { display: block; margin: 4px 0 8px; overflow-wrap: anywhere; font-size: 11px; }
+#report-views { margin-bottom: 8px; padding: 4px 8px; border: 1px solid var(--border); }
+#report-views > div { display: flex; gap: 8px; align-items: center; padding: 3px 0; font-size: 12px; }
+#report-views img { width: 64px; height: 40px; object-fit: contain; }
+#report-views span { flex: 1; overflow-wrap: anywhere; }
 .print-root { display: none; }
 @media print {
   @page { size: A4 landscape; margin: 12mm; }
@@ -1871,8 +1897,16 @@ button.status-units strong { color: #ffffff; padding: 0 5px; border-radius: 2px;
   body.printing-report .print-root { display: block; color: #000; font-size: 9pt; }
   .print-root h1 { font-size: 14pt; margin: 0 0 2mm; }
   .print-root .print-meta { margin: 0 0 4mm; font-size: 9pt; color: #333; }
+  .print-scope { margin-bottom: 4mm; overflow-wrap: anywhere; }
+  .print-scope h2 { margin: 2mm 0 1mm; font-size: 10pt; break-after: avoid; }
+  .print-scope p { margin: .6mm 0; }
+  .print-view { margin: 0; break-before: page; break-inside: avoid; height: 178mm; display: flex; flex-direction: column; }
+  .print-view h2 { margin: 0 0 2mm; font-size: 13pt; overflow-wrap: anywhere; }
+  .print-view figcaption { font-size: 9pt; margin-bottom: 3mm; overflow-wrap: anywhere; }
+  .print-view img { flex: 1; width: 100%; min-height: 0; object-fit: contain; }
   .print-root .report-block { break-inside: auto; margin-bottom: 5mm; }
   .print-root .report-title { font-size: 10.5pt; break-after: avoid; }
+  .print-root .report-caption { break-inside: avoid; break-after: avoid; }
   .print-root .table-wrap { max-height: none; overflow: visible; border: 0; }
   .print-root .data-table { font-size: 8pt; }
   .print-root .data-table th { position: static; background: #eee; color: #000; }
@@ -2013,6 +2047,8 @@ dialog.modal-card:not([open]) { display: none; }
 .toast .toast-action { cursor: pointer; }
 
 /* Supports table: the tag reads as text, the numbers as numbers. */
+/* Reserve the support editor line, padding and borders even before mounting its controls. */
+#supports-table tbody.windowed-editors td:first-child { height:calc(1lh + 14px); }
 #supports-table input.cell-input[data-sup="name"] { text-align: left; font-family: var(--font-sans); min-width: 110px; }
 #supports-table select.cell-input[data-sup="kind"] { min-width: 104px; }
 #points-table input.cell-input[data-point-name] { text-align: left; font-family: var(--font-sans); min-width: 110px; }

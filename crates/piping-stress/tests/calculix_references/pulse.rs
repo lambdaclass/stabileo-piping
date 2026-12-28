@@ -36,6 +36,15 @@ fn norm(x: [f64; 3]) -> f64 {
 }
 
 fn measure(name: &str, reference: &[[f64; 3]], actual: &[[f64; 3]]) -> Value {
+    measure_on(name, reference, actual, midpoint)
+}
+
+pub(super) fn measure_on(
+    name: &str,
+    reference: &[[f64; 3]],
+    actual: &[[f64; 3]],
+    at: impl Fn(usize) -> f64,
+) -> Value {
     assert_eq!(reference.len(), actual.len());
     let mut peak = 0.0_f64;
     let mut computed_peak = 0.0_f64;
@@ -68,11 +77,11 @@ fn measure(name: &str, reference: &[[f64; 3]], actual: &[[f64; 3]]) -> Value {
     let component_relative: [f64; 3] =
         std::array::from_fn(|k| component_delta[k] / component_peak[k]);
     json!({
-        "componentPeak":component_peak, "componentMaxDifference":component_delta,
+        "signedProducts":product, "componentPeak":component_peak, "componentMaxDifference":component_delta,
         "componentRelative":component_relative,
         "quantity":name, "referencePeak":peak, "computedPeak":computed_peak,
         "maxDifference":largest, "relativeToReferencePeak":largest/peak,
-        "timeS":midpoint(index), "reference":reference[index], "computed":actual[index]
+        "timeS":at(index), "reference":reference[index], "computed":actual[index]
     })
 }
 

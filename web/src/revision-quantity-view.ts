@@ -1,11 +1,8 @@
-import type { PipingBundle } from "./types.ts";
-import { pipe_metal_area_m2 } from "./wasm/piping_wasm.js";
-import { compareQuantities, quantitiesCsv } from "./revision-quantities.ts";
+import { quantitiesCsv, type QuantityRow } from "./revision-quantities.ts";
 
 export function quantityView(
-  before: PipingBundle, after: PipingBundle, download: (name: string, content: string, mime: string) => void,
+  rows: QuantityRow[], download: (name: string, content: string, mime: string) => void,
 ) {
-  const rows = compareQuantities(before, after, pipe_metal_area_m2);
   const controls = document.createElement("div");
   controls.className = "review-controls";
   const metric = document.createElement("select");

@@ -125,6 +125,9 @@ pub fn design_spring_hangers(
     };
 
     net.reject_line_stop_stiffness("Spring hanger sizing with linear supports")?;
+    if let Some(id) = targets.iter().find(|&&id| net.stress_data.has_directional_override(id)) {
+        return Err(format!("Hanger sizing at N{id} would replace an explicit directional restraint. Review the support first."));
+    }
 
     // Pass 1: Restrained weight run (rigid vertical restraint at every hanger node under SUS).
     let mut restrained_net = net.clone();

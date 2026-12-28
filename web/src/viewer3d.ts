@@ -1637,6 +1637,39 @@ export class PipingViewer3D {
     this.labelsDirty = true;
   }
 
+  /** Session geometry outside the solved network can also change the drawing. */
+  public reportGeometry() {
+    const {catalog, reference} = this.captureView();
+    return [catalog, reference, [...this.rackSeats], this.vesselNozzles];
+  }
+
+  public modelViewForReport() {
+    const canvas = this.renderer.domElement;
+    if (!canvas.clientWidth || !canvas.clientHeight || this.renderer.getContext().isContextLost())
+      throw Error("Show the drawing before attaching a view.");
+    if (this.colorMode !== "model" || this.playback || this.splitLabels || this.deformPoints ||
+        this.projectionSheet || this.walk || this.loadGroup.children.length || this.flowArrowsGroup.visible)
+      throw Error("Use a single, undeformed Model view without playback, flow or nozzle arrows.");
+    if (this.cameraAnim || this.move.active || this.measure.active || this.accessDraft || this.dimension ||
+        this.envelopeLayer || this.inspected)
+      throw Error("Finish navigation, editing, inspection and measurements before attaching a view.");
+    if (this.hiddenEdges.size === this.bundle?.network.edges.length)
+      throw Error("Show a run before attaching a view.");
+    this.updateDrawingInfo();
+    const view = this.captureView();
+    const framing = [
+      this.viewLabel.textContent, this.display.style, view.box ? "Section cut" : "No cut",
+      view.hidden.length + " hidden", view.faded.length + " faded",
+      view.isolated.length && view.isolated.length + " isolated",
+      !this.display.supports && "Supports off", !this.display.insulation && "Insulation off",
+      !this.display.obstacles && "Obstacles off",
+      view.reference && "Structural reference", view.catalog && "Visual catalog",
+      this.selection && "Selection highlighted", this.groupedRuns.size && "Group highlighted",
+      this.display.collisionRings && this.lookup?.collidingEdgeIds.size && "Clearance rings",
+    ].filter(Boolean).join(" · ");
+    return {view, framing};
+  }
+
   public captureView(): DrawingView {
     return {
       pose: this.capturePose(), display: this.getDisplayOptions(),
@@ -2256,10 +2289,11 @@ export class PipingViewer3D {
   /** Start time and camera motion of each displayed frame, excluding exports. */
   public onFrameSample?: (startMs: number, cameraChanged: boolean) => void;
 
-  private settledGroupDialog: HTMLDialogElement | null = null;
+  private settledDialog: HTMLDialogElement | null = null;
+  private nextImportDraw = 0;
 
   private readonly onContextRestored = () => {
-    this.settledGroupDialog = null;
+    this.settledDialog = null;
     this.occlusion.invalidate();
     this.keyLight.shadow.needsUpdate = true;
   };
@@ -2278,7 +2312,7 @@ export class PipingViewer3D {
   }
 
   private renderFrame(interactive=false) {
-    if (!interactive) this.settledGroupDialog = null;
+    if (!interactive) this.settledDialog = null;
     const r = this.renderer;
     // The same window covers orbit/pan inertia, wheel zoom and animated presets.
     // Never change the saved preference, free the depth target or reduce a PNG.
@@ -2577,6 +2611,7 @@ export class PipingViewer3D {
 
   /** Light gains and direction only: materials, geometry, colours and labels are left alone. */
   private applyLighting(): void {
+    this.settledDialog = null;
     const adjust = this.lightingAdjustable();
     const { key, fill } = lightIntensities(adjust && this.display.inspection, adjust, this.display);
     this.keyLight.intensity = key;
@@ -2816,7 +2851,7 @@ export class PipingViewer3D {
   }
 
   private recolorAll(keys?: string[]): void {
-    this.settledGroupDialog = null;
+    this.settledDialog = null;
     if (!keys && this.colorMode === "property") this.rebuildPropertyColors();
     const cache = new Map<number, number | null>();
     const mapped = (id: number) => {
@@ -2973,7 +3008,7 @@ export class PipingViewer3D {
   }
 
   private rebuildScene(): void {
-    this.settledGroupDialog = null;
+    this.settledDialog = null;
     this.occlusion.invalidate();
     this.stage.dataset.sceneBuilds = String(Number(this.stage.dataset.sceneBuilds ?? 0) + 1);
     for (const g of this.allGroups()) disposeObjectTree(g, this.sharedMaterials);
@@ -4918,19 +4953,28 @@ export class PipingViewer3D {
     this.controlsChanged = false;
     this.previousProjection.copy(this.camera.projectionMatrix);
     if (changed) this.navigationUntil = performance.now() + 180;
-    // The transform dialog previews a separate SVG. Only reuse a preserved
-    // WebGL frame after drawing the settled view once for this exact dialog.
-    // Keep the RAF and controls running. Resize marks labels dirty, and a
-    // closing or removed dialog restores normal rendering on the next frame.
-    const settled = this.groupedRuns.size >= 32 && !changed && !this.labelsDirty &&
+    // Draw the settled scene once for this exact modal. Resize and review
+    // changes mark the labels dirty. A closed or replaced dialog cannot reuse
+    // the frame, even if the incoming project uses the same node numbers.
+    const settled = !changed && !this.labelsDirty &&
       !this.cameraAnim && now >= this.navigationUntil && !this.onFrameSample &&
       !this.walk && !this.playback && !this.deformAnim.length && !this.splitLabels &&
       !this.projectionSheet && !this.move.active && !this.measure.active;
-    const element = settled ? this.stage.ownerDocument.getElementById("group-transform") : null;
+    const doc = this.stage.ownerDocument;
+    const importing = settled && this.pointerDownButton < 0 && !this.deformPoints && !this.activeNozzle &&
+      !this.structure && !this.accessDraft && !this.envelopeLayer && !this.dimension
+      ? doc.getElementById("import-solve") : null;
+    const element = importing ?? (settled && this.groupedRuns.size >= 32 ? doc.getElementById("group-transform") : null);
     const dialog = element instanceof HTMLDialogElement && element.open && element.matches(":modal") ? element : null;
-    if (dialog && this.settledGroupDialog === dialog) return;
-    this.renderFrame(true);
-    this.settledGroupDialog = dialog;
+    const retained = dialog && this.settledDialog === dialog;
+    if (retained && !importing) return; // The group dialog previews a separate SVG.
+    // Only skip the old WebGL scene during import. Keep RAF, controls and
+    // overlays live and refresh at least once per second on longer imports.
+    if (!retained || now >= this.nextImportDraw) {
+      this.renderFrame(true);
+      this.settledDialog = dialog;
+      if (importing) this.nextImportDraw = now + 1000;
+    }
     this.renderAxisGizmo();
     this.measure.draw(this.camera, this.labelsDirty);
     this.drawPressureLabels();

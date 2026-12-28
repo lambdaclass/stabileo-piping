@@ -69,6 +69,22 @@ The [regression tests](../crates/piping-stress/tests/tee_comparison.rs) cover tw
 
 The original suite still records **196 of 207** within tolerance and retains both known disagreements. Its quantities include internal consistency checks and reconstructions. The 11 diagnostic comparisons use a different basis and are tracked separately. Neither set establishes equivalence to a current CAESAR II installation.
 
+## Bounds from the printed actions
+
+The [decimal interval check](../experimental/tutorial-a/README.md) starts
+with the printed N5 reactions and transports their difference to N10.
+Assuming the historical expression above and nearest-digit rounding, the
+out-of-plane factor must lie between about 2.32514 and 2.32933 for the
+printed in-plane factor. This interval contains 2.328. Reversing the
+moment arm or swapping the bending axes fails that check.
+
+The two fixed nominal size pairs change the reconstructed range at the
+centres of the printed actions by 6.29 psi. Converting 8.625 × 0.322 in
+to millimetres and rounding gives 219.1 × 8.18 mm. The display alone
+cannot identify the exact section. The N40 straight-end check and the
+sensitivity to displayed factors are reported separately. All eleven
+differences against the default analysis remain open.
+
 ## Next independent check
 
 For a matched rerun, retain the CAESAR II version, piping code edition, tee sketches, flexibility and SIF settings, component dimensions, corrosion basis, flanged elbows, spring preload, prescribed movements and contact settings. Export the unrounded factors and local end actions at N10 and N25 for OPE and each SUS state, plus the restraint status at N35, local axis convention, governing station, expansion case definition and unit system. Compare the same endpoints and support states before evaluating edge envelopes. Keep the original reference and tolerances alongside any new run.

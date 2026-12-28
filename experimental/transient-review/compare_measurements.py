@@ -107,7 +107,7 @@ def read_timeline(text, contract, record=None):
     motion = "probe_point" in keys
     if channel != "head_m":
         require(motion and channel in keys, "timeline has no motion for this probe")
-    mass = check_loads.MassColumns(record)
+    mass = check_loads.ModalColumns(record)
     identity, times, predicted, previous = None, [], [], None
     peak = 0.0
     for row in reader:

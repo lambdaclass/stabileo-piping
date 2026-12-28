@@ -89,7 +89,13 @@ test("A stop rate changes the actual reaction and survives history, saves and re
       .screenshot({ path: join(process.env.STATION_SHOTS, "20-grid-rate.png") });
   }
   await p.selectOption("#ed-n-sup", "rest");
+  assert.match(await p.innerText("#toast-stack"), /N2.*Line stop replaced[\s\S]*250000 kN\/m/);
   await ready(p);
   assert.equal((await save(p)).network.stressData?.lineStopStiffnessKnM, undefined);
   assert.ok(await settings.isHidden());
+  await p.click("#btn-undo");
+  await ready(p);
+  const restored = await save(p);
+  assert.equal(restored.network.stressData.lineStopStiffnessKnM[2], 250000);
+  assert.equal(force(restored), force(edited));
 });

@@ -785,6 +785,9 @@ fn report_unmapped(net: &PipingNetwork, warnings: &mut BTreeSet<String>) {
 /// Write the supported structural inputs as CAESAR II neutral text. The result
 /// includes the ASCII file and diagnostics about exchange or modeling limitations.
 pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<CiiExport, String> {
+    piping_ir::validate::validate_support_targets(net)?;
+    piping_ir::validate::validate_bend_owners(net)?;
+    piping_ir::validate::validate_case_nodes(net)?;
     if !options.corrosion_allowance_m.is_finite() || options.corrosion_allowance_m < 0.0 {
         return Err("Corrosion allowance must be finite and nonnegative.".into());
     }

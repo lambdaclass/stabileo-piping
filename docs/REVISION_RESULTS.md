@@ -2,6 +2,27 @@
 
 Open **Model → Compare**. Choose a previous accepted model or **Saved JSON…** and select a project saved by the workbench. **Network inputs** opens first. It lists normalized field changes by ID, including additions and removals. Switch **Revision view** to **Compare results** to recalculate both networks locally with the live WASM engine and the same workbench defaults.
 
+## Stop or repeat a comparison
+
+For **Compare results**, **Pipe quantities** and **BOM quantities** the
+workbench starts a dedicated local worker. It recalculates the two models
+in sequence. The saved baseline uses the original calculation inputs. Any
+evaluation stored with the file is ignored.
+
+Choose **Stop comparison** to terminate the running worker. The baseline
+selection remains available. Use **Retry comparison** after stopping or
+correcting a temporary problem. Switching views, changing the baseline,
+replacing the panel or closing it cancels an active calculation. A pending
+design edit immediately clears the old table and download buttons. Finish
+or cancel the edit and verify the selected revision before trying again.
+Undo or opening another model can close the panel. Reopen Compare and
+choose the baseline again.
+
+**Network inputs** works without the calculation engine. Comparing inputs,
+transferring results, building the table, formatting reports and writing
+downloads still occupy the interface. Worker startup and data transfer
+can increase the time to the first table.
+
 ## Read the comparison
 
 1. Choose a metric and, for structural results, a shared operating condition ID. Review changes in the condition's pressure, temperature, cycles and other inputs separately. Matching IDs can describe changed operating assumptions.

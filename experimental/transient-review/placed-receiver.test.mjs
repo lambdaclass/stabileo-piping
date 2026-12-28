@@ -101,7 +101,7 @@ for (const [name, [change, reason]] of Object.entries(refusals)) test("refuses "
 });
 
 const enough = { x: 0.9, y: 1, z: 0.95, target: 0.9 };
-function recorded(t, mutate) {
+function recorded(t, mutate, afterDiagnostics) {
   return probe(t, ({ run, files, review }) => {
     Object.assign(run, {settings:{event:{kind:"valveClosure",edgeId:11},options:{historyNodes:[13,5,7]},
       stress:{modes:3,timeHistory:true,recordSupportHistory:true,dampers:[]}},requested_supports:[7,5],
@@ -116,6 +116,16 @@ function recorded(t, mutate) {
     files["review.json"] = JSON.stringify(review);
     run.support_histories.push({...run.support_histories[0],node_id:7});
     mutate?.(run, files, review);
+    const d = run.resolved?.modalDiagnostics;
+    if (d !== undefined) {
+      run.modal_diagnostics_columns = true;
+      const entries = Array.isArray(d?.solver) ? d.solver.map(e => e?.code + ":" + e?.severity).join("|") : "";
+      const suffix = d === null ? ",,," : "," + [d.nullModeCount, d.finiteSpectrumReported, entries].join(",");
+      files["history.csv"] = files["history.csv"].split("\r\n").map((line, i) =>
+        i ? line && line + suffix : line + ",modal_null_mode_count,modal_finite_spectrum_reported,modal_solver_diagnostics"
+      ).join("\r\n");
+    }
+    afterDiagnostics?.(run, files);
     files["run.json"] = JSON.stringify(run);
   });
 }
@@ -304,7 +314,7 @@ test("malformed damper evidence is refused before integration", t => {
   }
 });
 
-function withMassColumns(t, mass, mutate) {
+function withMassColumns(t, mass, mutate, afterDiagnostics) {
   return recorded(t, (run, files) => {
     run.modal_mass_columns = true;
     run.resolved.modalMass = mass;
@@ -313,7 +323,7 @@ function withMassColumns(t, mass, mutate) {
     for (const row of rows.slice(1)) row.push(...["x", "y", "z", "target"].map(key => String(mass?.[key] ?? "")));
     mutate?.(run, rows);
     files["history.csv"] = rows.map(row => row.join(",")).join("\r\n") + "\r\n";
-  });
+  }, afterDiagnostics);
 }
 
 test("each signed support sample carries the exact retained modal fractions or four empty cells", t => {
@@ -326,7 +336,7 @@ test("each signed support sample carries the exact retained modal fractions or f
   }
 });
 
-test("the marker and exact four-column suffix must agree", t => {
+test("the mass marker and four columns must agree", t => {
   for (const mutate of [
     run => delete run.modal_mass_columns,
     ...[false, null, 1, "true"].map(value => run => { run.modal_mass_columns = value; }),
@@ -594,4 +604,51 @@ test("support receipts and omissions must partition the recorded probes", t => {
     assert.equal(withRows(invalid).status,2,JSON.stringify(invalid));
   }
   assert.equal(withRows([free,motion],false).status,2);
+});
+
+function dropDiagnosticColumns(files) {
+  files["history.csv"] = files["history.csv"].split("\r\n").map(
+    line => line.split(",").slice(0, -3).join(",")).join("\r\n");
+}
+
+test("retained modal diagnostics cannot be cleared or reordered independently of the CSV", t => {
+  const error = { ...warning, severity: "error" };
+  for (const [original, replacement] of [
+    [{ ...noDiagnostics, nullModeCount: 2 }, noDiagnostics],
+    [{ ...noDiagnostics, solver: [error] }, noDiagnostics],
+    [{ ...noDiagnostics, finiteSpectrumReported: true }, noDiagnostics],
+    [{ ...noDiagnostics, solver: [warning, error] }, { ...noDiagnostics, solver: [error, warning] }],
+    [null, noDiagnostics], [noDiagnostics, null],
+  ]) {
+    const r = recorded(t, run => run.resolved.modalDiagnostics = original,
+      run => run.resolved.modalDiagnostics = replacement);
+    assert.deepEqual([r.status, r.ran, r.transferAuthorized], [2, false, false]);
+    assert.match(r.refused, /modal diagnostics/);
+  }
+});
+
+test("the full final empty cell is required, as are all diagnostic columns and the marker", t => {
+  const clear = recorded(t, undefined, (_, f) => assert.ok(f["history.csv"].endsWith(",0,false,\r\n")));
+  assert.equal(clear.status, 0);
+  for (const change of [
+    (_, f) => f["history.csv"] = f["history.csv"].replace(/,\r\n$/, "\r\n"),
+    (_, f) => f["history.csv"] = f["history.csv"].replace(/,0,false,\r\n$/, ",1,false,\r\n"),
+    (_, f) => f["history.csv"] = f["history.csv"].replace(",0,false,", ",00,false,"),
+    (_, f) => f["history.csv"] = f["history.csv"].replace(",modal_solver_diagnostics", ""),
+    (_, f) => dropDiagnosticColumns(f),
+    r => delete r.modal_diagnostics_columns, r => delete r.resolved.modalDiagnostics,
+    ...[false, 1, "true", null].map(marker => r => r.modal_diagnostics_columns = marker),
+  ]) {
+    const r = recorded(t, undefined, change);
+    assert.deepEqual([r.status, r.ran, r.transferAuthorized], [2, false, false], String(change));
+  }
+});
+
+test("a legacy origin with clean diagnostics only in the run still needs review", t => {
+  const r = withMassColumns(t, enough, undefined, (run, files) => {
+    delete run.modal_diagnostics_columns;
+    dropDiagnosticColumns(files);
+  });
+  assert.deepEqual([r.status, r.ran, r.mappedRows, r.changed, r.transferAuthorized], [1, true, 3, [], false]);
+  assert.deepEqual(r.origin.modalDiagnostics, { reported: noDiagnostics, reviewRequired: true });
 });

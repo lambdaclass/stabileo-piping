@@ -5,10 +5,12 @@ import { checkSupportComparison, supportHistories } from "./surge-support.ts";
 import { checkRecord, holdUnlinked } from "./calculation-record.ts";
 import { calculationNetwork } from "./pump-declaration.ts";
 import { verifyStopRates, verifySheetRates } from "./line-stop-input.ts";
+import { projectStressData, verifySupportInputs } from "./stress-data.ts";
 import { restoreLineSpecs, restoreLoopLine, restoreSupportLines } from "./line-spec.ts";
 import { readWarning, warningText } from "./import-warnings.ts";
 import type { ReducerCandidate } from "./reducer-review.ts";
 import { parseHydrotest, parseOccasional } from "./load-cases.ts";
+import { checkUniqueProjectKeys } from "./project-json.ts";
 import initWasm, * as wasmApi from "./wasm/piping_wasm.js";
 import {
   DEFAULT_CONSTRAINTS,
@@ -106,6 +108,7 @@ export function describeValidationError(error: unknown): string | null {
   const e = error as Record<string, unknown>;
   const ids = (v: unknown, p: string) => (Array.isArray(v) ? v.map((x) => `${p}${x}`) : []);
   switch (e.kind) {
+    case "invalidSupportOverride":
     case "invalidOperatingCase": return typeof e.message === "string" ? e.message : null;
     case "duplicateNodeId": return `Point N${e.node_id} is defined twice.`;
     case "duplicateEdgeId": return `Run E${e.edge_id} is defined twice.`;
@@ -260,6 +263,7 @@ export function liveImport(content: string) {
       ("demandM3S" in hydraulic || "totalHeadM" in hydraulic || "levelM" in hydraulic);
   });
   if (legacy) {
+    checkUniqueProjectKeys(content);
     const network = toWasmNetwork(readProjectBundle(input).network);
     return {input, wire: JSON.stringify({network, command:input.command, importFormat:input.importFormat})};
   }
@@ -267,6 +271,7 @@ export function liveImport(content: string) {
   const wrapped = !input.network && input.data?.network;
   const source = wrapped ? input.data! : input;
   const net = source.network ?? source;
+  projectStressData(net);
   const calculation = calculationNetwork(net);
   const hasResults = "evaluation" in input || "report" in input ||
     (wrapped && ("evaluation" in source || "report" in source));
@@ -274,6 +279,9 @@ export function liveImport(content: string) {
   // or collapse duplicate keys. Optimize only an exact workbench encoding.
   const compact = hasResults && JSON.stringify(input, null, content.startsWith("{\n  ") ? 2 : 0) === content;
   if (!compact && calculation === net) return {input, wire: content};
+  // A byte-identical round trip already rules out duplicate fields. Rust
+  // receives original pairs on the unchanged wire path above.
+  if (!compact) checkUniqueProjectKeys(content);
   const document = source.network ? {...source, network: calculation} : calculation as ImportDocument;
   const body = compact ? withoutResults(document) : document;
   const wire = wrapped ? {...(compact ? withoutResults(input) : input), data: body} : body;
@@ -516,6 +524,7 @@ export class PipingEngine {
     const bundle = normalizeBundle(data);
     bundle.solvedBy = {engine:this.version, kind:"evaluate", constraints:JSON.parse(consJson)};
     verifyStopRates(network,bundle.network);
+    verifySupportInputs(network, bundle.network);
     checkPendingBranches(network,bundle.network);
     restoreLineSpecs(network, bundle.network);
     this.lastSolveMs = performance.now() - t0;
@@ -531,6 +540,7 @@ export class PipingEngine {
       if (!saved?.evaluation && !saved?.result) {
         throw new Error("This file has no saved results. Open it with the live WASM engine to calculate them.");
       }
+      checkUniqueProjectKeys(content);
       const linked = await checkRecord(parsed as Record<string, unknown>);
       const bundle = readProjectBundle(parsed);
       if (linked) {
@@ -574,6 +584,7 @@ export class PipingEngine {
     const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
     const initial = normalizeBundle(raw);
     verifyStopRates(source, initial.network);
+    verifySupportInputs(source, initial.network);
     checkPendingBranches(source, initial.network);
     restoreLineSpecs(source, initial.network);
     let bundle = initial;
@@ -634,6 +645,7 @@ export class PipingEngine {
     const bundle = normalizeBundle(evalRaw);
     bundle.solvedBy = {engine:this.version, kind:"evaluate", constraints:structuredClone(cons)};
     verifyStopRates(network,bundle.network);
+    verifySupportInputs(network, bundle.network);
     checkPendingBranches(network,bundle.network);
     restoreLineSpecs(network, bundle.network);
     this.lastSolveMs = performance.now() - t0;
@@ -666,6 +678,7 @@ export class PipingEngine {
     );
     const bundle = normalizeBundle(evalRaw);
     bundle.solvedBy = {engine:this.version, kind:"evaluate", constraints:structuredClone(cons)};
+    verifySupportInputs(network, bundle.network);
     checkPendingBranches(network, bundle.network);
     restoreSupportLines(network, bundle.network);
     this.lastSolveMs = performance.now() - t0;
@@ -694,6 +707,7 @@ export class PipingEngine {
     );
     const bundle = normalizeBundle(evalRaw);
     bundle.solvedBy = {engine:this.version, kind:"evaluate", constraints:structuredClone(cons)};
+    verifySupportInputs(network, bundle.network);
     checkPendingBranches(network, bundle.network);
     restoreSupportLines(network, bundle.network);
     this.lastSolveMs = performance.now() - t0;
@@ -724,6 +738,7 @@ export class PipingEngine {
     );
     const bundle = normalizeBundle(evalRaw);
     bundle.solvedBy = {engine:this.version, kind:"evaluate", constraints:structuredClone(cons)};
+    verifySupportInputs(network, bundle.network);
     checkPendingBranches(network, bundle.network);
     restoreSupportLines(network, bundle.network);
     this.lastSolveMs = performance.now() - t0;
@@ -765,6 +780,7 @@ export class PipingEngine {
     const bundle = normalizeBundle(evalRaw);
     bundle.solvedBy = {engine:this.version, kind:"evaluate", constraints:structuredClone(cons)};
     verifyStopRates(network,bundle.network);
+    verifySupportInputs(network, bundle.network);
     checkPendingBranches(network,bundle.network);
     restoreLineSpecs(network, bundle.network);
     restoreLoopLine(network, bundle.network, edgeId);

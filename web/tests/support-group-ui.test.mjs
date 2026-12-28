@@ -63,7 +63,13 @@ test("combined supports use a common point, shared cursor and independently veri
   assert.equal(JSON.parse(result.stdout).modal_mass_source,"runAndCsv");
   for (const id of [5,7]) {
     const name="n"+id+".csv";
-    await writeFile(join(dir,name),files[name].replace(/,0\.9\r\n$/,",0.85\r\n"));
+    // Find the column by name. Later exports append more evidence after it.
+    const lines=files[name].split("\r\n"), row=lines.length-2, values=lines[row].split(",");
+    const column=lines[0].split(",").indexOf("modal_mass_target");
+    assert.equal(values[column],"0.9");
+    values[column]="0.85";
+    lines[row]=values.join(",");
+    await writeFile(join(dir,name),lines.join("\r\n"));
     assert.equal(verify(["0","0","0"]).status,2,"The last row of N"+id+" contradicts this run");
     await writeFile(join(dir,name),files[name]);
   }

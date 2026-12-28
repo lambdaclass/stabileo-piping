@@ -1562,6 +1562,134 @@ fn one_way_translations(list: &[CiiRestraintPart], pipe_axis: Option<Vec3>) -> [
     std::array::from_fn(|j| if both[j] { 0 } else { sign[j] })
 }
 
+/// Use the chord builder's existing station resolution when identifying
+/// a displacement point. A nearby reporting station can be a distinct node.
+pub const BEND_STATION_RAD: f64 = 1e-5;
+
+impl CiiBendNode {
+    pub fn automatic_midpoint(&self) -> bool {
+        (self.angle + 2.0202).abs() < 1e-6
+    }
+}
+
+// A paired XML report identifies motions and loads by source node alone.
+// Keep the actual tangent decisions even for an unexpanded virtual corner.
+struct BendEnds {
+    angle: f64,
+    fits: bool,
+    near: Option<NodeId>,
+    far: NodeId,
+    next: Option<NodeId>,
+}
+
+fn check_station_ids(
+    raw: &CiiRaw,
+    ids: &HashMap<usize, NodeId>,
+    ends: &HashMap<usize, BendEnds>,
+    warnings: &mut Vec<ImportWarning>,
+) -> Result<(), String> {
+    // A tangent absorbed by an earlier or later bend changes every use of
+    // its node. Compare final identities in either order. Do not use the
+    // station map itself as evidence for the claims being checked.
+    let mut welds = HashMap::new();
+    for end in ends.values() {
+        if let Some(next) = end.next {
+            if welds.insert(next, end.far).is_some_and(|old| old != end.far) {
+                return Err("Ambiguous BEND station on a shared tangent".into());
+            }
+        }
+    }
+    let resolved = |mut node| {
+        for _ in 0..welds.len() {
+            let Some(&to) = welds.get(&node) else {
+                break;
+            };
+            node = to;
+        }
+        node
+    };
+    // Use the same angular resolution and automatic midpoint marker as expand_bend.
+    let same_angle = |a: f64, b: f64| (a - b).abs() < BEND_STATION_RAD;
+    let mut seen = HashMap::new();
+    let mut warned = HashSet::new();
+    for e in &raw.elements {
+        let Some(bend) = raw.bends.get(e.aux.bend.wrapping_sub(1)) else {
+            continue;
+        };
+        for station in &bend.nodes {
+            let node = station.node;
+            let mut angle = station.angle.to_radians();
+            let mut endpoint = None;
+            let mut unplaced = false;
+            if let Some(end) = ends.get(&e.index) {
+                if station.automatic_midpoint() {
+                    angle = end.angle / 2.0;
+                }
+                if same_angle(angle, 0.0) {
+                    endpoint = end.near.map(resolved);
+                } else if same_angle(angle, end.angle) {
+                    endpoint = Some(resolved(end.far));
+                    unplaced = !end.fits;
+                } else if angle > end.angle + BEND_STATION_RAD || angle < -BEND_STATION_RAD {
+                    // An out-of-arc angle cannot place a second station.
+                    // expand_bend skips it. Retain only the existing corner
+                    // number, never promote the angle to an exact far point.
+                    if node == e.to && angle > end.angle {
+                        endpoint = Some(resolved(end.far));
+                    }
+                    unplaced = true;
+                }
+            }
+            let pipe = ids.get(&node).copied().map(resolved);
+            let conflicts = pipe.is_some() && pipe != endpoint;
+            // Compare to the first claim, so a series of close angles cannot drift.
+            let physical = endpoint.filter(|_| !unplaced);
+            let (owner, first, point) = *seen.entry(node).or_insert((e.index, angle, physical));
+            let repeated = if owner == e.index {
+                same_angle(first, angle)
+            } else {
+                point.is_some() && point == physical
+            };
+            if conflicts && !ends.contains_key(&e.index) {
+                return Err(format!(
+                    "Ambiguous BEND station N{node} at input line {}. Review the tangent geometry before pairing this pipe endpoint.",
+                    e.line
+                ));
+            }
+            if conflicts || !repeated {
+                return Err(format!(
+                    "Ambiguous BEND station N{node} at input line {}. Check pipe endpoints and repeated station numbers.",
+                    e.line
+                ));
+            }
+            // A shared tangent may be named by both bends. Count each
+            // source number once, after checking every declaration.
+            if warned.contains(&node) {
+                continue;
+            }
+            if unplaced && pipe.is_none() {
+                warned.insert(node);
+                warnings.push(ImportWarning::new(
+                    "ciiBendStationReview",
+                    format!("Review BEND station N{node}. Its position on the arc could not be confirmed."),
+                    Some(e.line),
+                ));
+            } else if unplaced {
+                warned.insert(node);
+                warnings.push(ImportWarning::new("ciiBendStationReview",
+                    format!("Review BEND station N{node}. Only the original pipe endpoint is identified. The station angle or tangent could not be confirmed."),
+                    Some(e.line)));
+            } else if let Some(id) = pipe.filter(|&id| id != node) {
+                warned.insert(node);
+                warnings.push(ImportWarning::new("ciiBendStationReview",
+                    format!("Review BEND station N{node}. The shared tangent resolves to N{id}. A separate motion at N{node} may be unmatched."),
+                    Some(e.line)));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Replace a virtual vertex with the two tangencies and chorded circular arc.
 #[allow(clippy::too_many_arguments)]
 fn expand_bend(
@@ -1572,6 +1700,7 @@ fn expand_bend(
     segments: &mut Vec<CiiSegment>,
     positions: &mut HashMap<NodeId, Vec3>,
     station_ids: &mut HashMap<usize, NodeId>,
+    review_ends: Option<&mut HashMap<usize, BendEnds>>,
     allocate: &mut impl FnMut() -> NodeId,
     warnings: &mut Vec<ImportWarning>,
 ) -> Option<CiiBendGeometry> {
@@ -1602,18 +1731,29 @@ fn expand_bend(
     let tangent = radius * (angle / 2.0).tan();
     // A leftover tangent shorter than this is absorbed in the bend (`NEGLIGIBLE_LENGTH_OD`).
     let tangent_tol_m = (NEGLIGIBLE_LENGTH_OD * before.od_m).max(1e-6);
-    if !(angle > 1e-3
-        && angle < std::f64::consts::PI - 1e-3
-        && tangent <= len_in.min(len_out) + tangent_tol_m)
-    {
+    if !(angle > 1e-3 && angle < std::f64::consts::PI - 1e-3) {
         return None;
     }
-    let starts_at_from = len_in - tangent <= tangent_tol_m;
-    let ends_at_next = len_out - tangent <= tangent_tol_m;
-    if !attachment && !starts_at_from && !ends_at_next {
-        return None;
-    }
+    let fits = tangent <= len_in.min(len_out) + tangent_tol_m;
+    let starts_at_from = fits && len_in - tangent <= tangent_tol_m;
+    let ends_at_next = fits && len_out - tangent <= tangent_tol_m;
     let next_node = if forward { after.to } else { after.from };
+    let paired = review_ends.is_some();
+    if let Some(ends) = review_ends {
+        ends.insert(
+            before.source_idx,
+            BendEnds {
+                angle,
+                fits,
+                near: starts_at_from.then_some(before.from),
+                far: corner,
+                next: ends_at_next.then_some(next_node),
+            },
+        );
+    }
+    if !fits || (!attachment && !starts_at_from && !ends_at_next) {
+        return None;
+    }
 
     let e_n = mul3(sub3(v, mul3(u, cos)), 1.0 / angle.sin());
     let normal = [
@@ -1685,7 +1825,7 @@ fn expand_bend(
     for station in &bend.nodes {
         // This sentinel accompanies the automatically generated first station.
         // Its angle is inferred from the default midpoint used by CAESAR.
-        let a = if (station.angle + 2.0202).abs() < 1e-6 {
+        let a = if station.automatic_midpoint() {
             warnings.push(ImportWarning::new(
                 "ciiBendStationAssumed",
                 format!(
@@ -1698,9 +1838,14 @@ fn expand_bend(
         } else {
             station.angle.to_radians()
         };
-        if !(-1e-5..=angle + 1e-5).contains(&a)
+        if !(-BEND_STATION_RAD..=angle + BEND_STATION_RAD).contains(&a)
             || ids.get(&station.node).is_some_and(|&id| id != corner)
         {
+            // A paired import checks existing endpoints after all aliases
+            // have settled. Report only that decision for these endpoints.
+            if paired && ids.contains_key(&station.node) {
+                continue;
+            }
             warnings.push(ImportWarning::new(
                 "ciiBendNode",
                 format!(
@@ -1711,7 +1856,7 @@ fn expand_bend(
             ));
             continue;
         }
-        let id = if let Some(&(_, id)) = stations.iter().find(|&&(pos, _)| (pos - a).abs() < 1e-5) {
+        let id = if let Some(&(_, id)) = stations.iter().find(|&&(pos, _)| (pos - a).abs() < BEND_STATION_RAD) {
             id
         } else {
             let id = station.node;
@@ -1724,7 +1869,7 @@ fn expand_bend(
     }
     for k in 1..8 {
         let a = angle * k as f64 / 8.0;
-        if stations.iter().all(|&(pos, _)| (pos - a).abs() >= 1e-5) {
+        if stations.iter().all(|&(pos, _)| (pos - a).abs() >= BEND_STATION_RAD) {
             let id = allocate();
             positions.insert(id, arc_at(a));
             stations.push((a, id));
@@ -2647,6 +2792,7 @@ pub(crate) fn import_records(
         )
         .collect();
     let mut station_ids = HashMap::new();
+    let mut review_ends = review.is_some().then(HashMap::new);
     for (&incoming, &bend_index) in &bend_of {
         let bend = &raw.bends[bend_index];
         let corner_node = raw.elements[segments[incoming].source_idx].to;
@@ -2663,6 +2809,7 @@ pub(crate) fn import_records(
             &mut segments,
             &mut positions,
             &mut station_ids,
+            review_ends.as_mut(),
             &mut alloc_node_id,
             &mut warnings,
         );
@@ -2678,6 +2825,9 @@ pub(crate) fn import_records(
                 format!("Bend at node {corner_node} has an ambiguous or short tangent; using the virtual corner where possible"),
                 None));
         }
+    }
+    if let Some(ends) = review_ends {
+        check_station_ids(&raw, &ids, &ends, &mut warnings)?;
     }
     let resolve_support_node = |caesar_node| {
         station_ids
@@ -2699,6 +2849,9 @@ pub(crate) fn import_records(
     };
 
     // 1. Restraints (`#$ RESTRANT`)
+    // A mapped node can still disappear with the last incident segment.
+    // Check the resolved destination, since a joined node may have a live alias.
+    let mut restraint_targets = Vec::new();
     let mut seen_restraint_blocks = HashSet::new();
     let pipe_nodes: HashSet<NodeId> = segments.iter().flat_map(|s| [s.from, s.to]).collect();
     let mut links: BTreeMap<(NodeId, NodeId), [bool; 6]> = BTreeMap::new();
@@ -2716,6 +2869,11 @@ pub(crate) fn import_records(
         };
         for r in block {
             if joined_restraints.contains(&(r.node, r.connecting_node)) {
+                // Both ends of this rigid anchor resolve to the same input point.
+                // The last incident element can still be removed below.
+                if let Some(id) = resolve_support_node(r.node) {
+                    restraint_targets.push((r.node, id, Some(r.restraint_type), Some(e.line)));
+                }
                 warnings.push(ImportWarning::new(
                     "ciiJoined",
                     format!(
@@ -2739,6 +2897,7 @@ pub(crate) fn import_records(
                 continue;
             };
 
+            restraint_targets.push((r.node, node_id, Some(r.restraint_type), Some(e.line)));
             let name = restraint_type_name(r.restraint_type);
             let at = format!("{} {}", r.node, name);
 
@@ -3108,6 +3267,7 @@ pub(crate) fn import_records(
             ));
             continue;
         };
+        restraint_targets.push((h.node, node_id, None, None));
         let rate_kn_m = if h.rate > 0.0 {
             round_dec(stiffness_kn_m(h.rate) * h.count as f64, 3)
         } else {
@@ -3783,6 +3943,18 @@ pub(crate) fn import_records(
     extensions.restore_loads(&mut network, &mut warnings);
     let live_edges: HashSet<_> = network.edges.iter().map(|e| e.id).collect();
     let live_nodes: HashSet<_> = network.nodes.iter().map(|n| n.id).collect();
+    // A partial CNODE link is part of the restraint model. Dropping it
+    // would free the surviving end and turn a rejected solve into a result.
+    for link in &network.stress_data.node_links {
+        for id in [link.a, link.b] {
+            if !live_nodes.contains(&id) {
+                return Err(format!(
+                    "CII CNODE link N{}–N{} lost node N{id} during geometry cleanup. Check coincident endpoints.",
+                    link.a, link.b
+                ));
+            }
+        }
+    }
     network
         .stress_data
         .sections
@@ -3812,6 +3984,16 @@ pub(crate) fn import_records(
         .stress_data
         .joints
         .retain(|id, _| live_nodes.contains(id));
+    for (source, target, code, line) in restraint_targets {
+        if !live_nodes.contains(&target) {
+            let kind = code.map_or_else(|| "HANGER".to_owned(), restraint_type_name);
+            warnings.push(ImportWarning::new(
+                "ciiRestraintSkipped",
+                format!("Restraint N{source} {kind} lost target N{target} during geometry cleanup"),
+                line,
+            ));
+        }
+    }
     for (slot, source, target, line, nonzero) in movement_targets {
         if !live_nodes.contains(&target) {
             if let Some(r) = review.as_deref_mut() {

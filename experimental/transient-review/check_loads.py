@@ -282,6 +282,61 @@ def modal_diagnostics_review(value):
     return review
 
 
+DIAGNOSTIC_COLUMNS = ["modal_null_mode_count", "modal_finite_spectrum_reported", "modal_solver_diagnostics"]
+
+
+def diagnostic_cells(cells):
+    """Decode once per export set, retaining solver order and the final empty cell."""
+    if cells == ("", "", ""):
+        return None
+    count, finite, solver = cells
+    require(re.fullmatch(r"0|[1-9][0-9]{0,15}", count) and finite in ("true", "false"),
+            "invalid modal diagnostics columns")
+    entries = []
+    for item in solver.split("|") if solver else ():
+        code, _, severity = item.partition(":")
+        entries.append(dict(code=code, severity=severity))
+    value = dict(nullModeCount=int(count), finiteSpectrumReported=finite == "true", solver=entries)
+    modal_diagnostics_review(value)
+    return value
+
+
+class ModalColumns(MassColumns):
+    """Share one independent comparison across load families, probe and history rows."""
+    def __init__(self, record):
+        super().__init__(record)
+        self.diagnostics_present = None if record is None else "modal_diagnostics_columns" in record
+        grid = {} if record is None else record.get("resolved", {})
+        require(isinstance(grid, dict), "invalid resolved run settings")
+        if self.diagnostics_present:
+            require(record["modal_diagnostics_columns"] is True and "modalDiagnostics" in grid,
+                    "invalid modal diagnostics declaration")
+        self.diagnostics = grid.get("modalDiagnostics")
+        modal_diagnostics_review(self.diagnostics)
+        self.retained = record is not None
+        self.cells = None
+
+    def check(self, row):
+        super().check(row)
+        n = sum(key in row for key in DIAGNOSTIC_COLUMNS)
+        require(n in (0, len(DIAGNOSTIC_COLUMNS)), "incomplete modal diagnostics columns")
+        if self.diagnostics_present is None:
+            self.diagnostics_present = bool(n)
+        require(self.diagnostics_present == bool(n), "modal diagnostics columns differ across exports or run")
+        if not n:
+            return
+        suffix = (MASS_COLUMNS if self.present else []) + DIAGNOSTIC_COLUMNS
+        require(list(row)[-len(suffix):] == suffix, "invalid modal diagnostics column order")
+        cells = tuple(row[k] for k in DIAGNOSTIC_COLUMNS)
+        if self.cells is None:
+            value = diagnostic_cells(cells)
+            if self.retained:
+                require(value == self.diagnostics, "modal diagnostics differ from run")
+            self.diagnostics, self.cells = value, cells
+        else:
+            require(cells == self.cells, "modal diagnostics differ across exports or rows")
+
+
 def modal_evidence(record, columns):
     """An axis can be represented and still have zero response in this event."""
     mass = modal_mass(record)
@@ -312,12 +367,15 @@ def modal_evidence(record, columns):
     review |= mode not in ("withinThreshold", "noDampers")
     supports = grid.get("supportModeCheck", "unknown")
     review |= supports not in ("withinThreshold", "noSupports")
-    diagnostics = grid.get("modalDiagnostics")
-    diagnostic_review = modal_diagnostics_review(diagnostics)
+    diagnostics = columns.diagnostics
+    diagnostic_review = modal_diagnostics_review(diagnostics) or record is None or not columns.diagnostics_present
+    diagnostic_source = ("unknown" if diagnostics is None else "csvOnly" if record is None
+                         else "runAndCsv" if columns.diagnostics_present else "legacyRun")
     review |= diagnostic_review
     evidence = dict(mass, damper_motion=motion, damper_motion_check=status, damper_mode_check=mode,
                     support_mode_check=supports, reacting_supports=grid.get("reactingSupports"),
-                    modal_diagnostics=diagnostics, modal_diagnostics_review_required=diagnostic_review)
+                    modal_diagnostics=diagnostics, modal_diagnostics_review_required=diagnostic_review,
+                    modal_diagnostics_source=diagnostic_source)
     # A matched record can locate a hold outside the selected probes.
     # A CSV alone supplies issue codes, never the affected node lists.
     if "meshRefinement" in grid:
@@ -647,7 +705,7 @@ def inspect(files, timeline=None, expected_run=None):
         require(isinstance(record, dict) and record.get("format") == "piping-load-review/v1",
                 "unsupported run record")
         dt = check_request(record)
-    mass = MassColumns(record)
+    mass = ModalColumns(record)
     counts = {"supports": 0, "dampers": 0}
     support_times, device_times = set(), set()
     for stream in files:

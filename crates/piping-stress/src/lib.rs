@@ -93,8 +93,9 @@ pub struct StressOptions {
     pub review_geometry: crate::tees::ReviewGeometry,
     /// Number of flanged or rigid ends (0, 1 or 2) of a bend, keyed by the edge that carries
     /// `bend_radius_m`, for the ASME B31J-2017 Table 1-1 Note (2) factor `c`. Overrides the
-    /// count the compiler detects from adjacent valve and pump edges; bends not listed keep
-    /// the detected count.
+    /// count detected from adjacent valves and pumps. A positive count in an imported
+    /// section must agree. Imported chords use their section's count even when zero.
+    #[serde(deserialize_with = "piping_ir::model::deserialize_id_map")]
     pub flanged_bend_ends: BTreeMap<EdgeId, u8>,
     /// Rigidize `EdgeKind::Valve` and `EdgeKind::Pump` sections by `100×` in the structural
     /// stiffness matrix while retaining nominal pipe dimensions for ASME B31.3 stress checks.
@@ -267,7 +268,7 @@ where
         #[serde(deserialize_with = "piping_ir::model::deserialize_id_map")] BTreeMap<EdgeId, f64>,
     );
 
-    Ok(BTreeMap::<String, EdgeValues>::deserialize(deserializer)?
+    Ok(piping_ir::model::deserialize_condition_map::<_, EdgeValues>(deserializer)?
         .into_iter()
         .map(|(id, values)| (id, values.0))
         .collect())
@@ -3274,6 +3275,33 @@ mod tests {
             stress_data: Default::default(),
             obstacles: vec![],
         }
+    }
+
+    #[test]
+    fn competing_bend_requests_do_not_pick_a_pipe_by_id_or_order() {
+        let mut net = straight_anchored(150);
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        net.nodes.push(make_node(3, [2.0, 3.0, 0.0], SupportKind::Anchor));
+        net.edges = vec![pipe_edge(8, 3, 2, 150, None), pipe_edge(4, 1, 2, 150, Some(0.25))];
+        let opts = StressOptions::default();
+        let original = solve_stress(&net, &opts).unwrap();
+        assert!(original.passed && original.ignored_bend_nodes.is_empty());
+        for r in [5.0, 0.25] {
+            net.edges[0] = pipe_edge(8, 3, 2, 150, Some(r));
+            if r == 0.25 {
+                net.stress_data.miter_bends.insert(8, piping_ir::MiterBend { joints: 2 });
+            }
+            for _ in 0..2 {
+                let err = solve_stress(&net, &opts).unwrap_err();
+                assert!(err.contains("N2: E4 and E8 both declare a bend"), "{err}");
+                net.edges.reverse();
+            }
+        }
+        // With E4 cleared, E8's miter joints must reach the compiled bend.
+        net.edges[1] = pipe_edge(4, 1, 2, 150, None);
+        let single = solve_stress(&net, &opts).unwrap();
+        assert!(single.passed && single.ignored_bend_nodes.is_empty());
+        assert!(single.warnings.iter().any(|w| w.contains("Miter bend at node 2 (edge 8)")));
     }
 
     #[test]

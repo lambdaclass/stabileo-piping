@@ -405,16 +405,41 @@ fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
     (n.is_finite() && n > 0.0).then(|| v.map(|x| x / n))
 }
 
+/// Index only bend corners. Preserve file order and count a self-loop
+/// once, as in the full incidence scan that this replaces.
+pub(super) fn bend_index<T>(
+    elements: &[T],
+    ends: impl Fn(&T) -> (usize, usize, bool),
+) -> HashMap<usize, Vec<&T>> {
+    let mut by_corner = HashMap::<_, Vec<_>>::new();
+    for e in elements {
+        let (_, to, bend) = ends(e);
+        if bend {
+            by_corner.entry(to).or_default();
+        }
+    }
+    for e in elements {
+        let (from, to, _) = ends(e);
+        if let Some(list) = by_corner.get_mut(&from) {
+            list.push(e);
+        }
+        if from != to {
+            if let Some(list) = by_corner.get_mut(&to) {
+                list.push(e);
+            }
+        }
+    }
+    by_corner
+}
+
 impl PrintedBends {
     pub(super) fn new(elements: &[InputElement]) -> Self {
+        let incident = bend_index(elements, |e| (e.from, e.to, e.bend.is_some()));
         let mut corners = HashMap::new();
         for e in elements {
             let Some(bend) = &e.bend else { continue };
             let corner = e.to;
-            let touching: Vec<_> = elements
-                .iter()
-                .filter(|o| o.from == corner || o.to == corner)
-                .collect();
+            let touching = &incident[&corner];
             let found = (|| {
                 if touching
                     .iter()
@@ -532,6 +557,33 @@ mod tests {
     use super::*;
 
     const R: f64 = 0.5;
+
+    #[test]
+    fn bend_index_preserves_the_incidence_scan_on_each_corner() {
+        // Reverse one continuation, keep parallel arms, a self-loop and
+        // two consecutive corners. A plain endpoint is never a lookup key.
+        let mut rows = [
+            (1, 2, true),
+            (2, 3, true),
+            (4, 3, false),
+            (5, 2, false),
+            (5, 2, false),
+            (3, 3, false),
+            (6, 7, false),
+        ];
+        for _ in 0..rows.len() {
+            let indexed = bend_index(&rows, |&r| r);
+            assert_eq!(indexed.len(), 2);
+            for corner in [2, 3] {
+                let expected = rows
+                    .iter()
+                    .filter(|&&(a, b, _)| a == corner || b == corner)
+                    .collect::<Vec<_>>();
+                assert_eq!(indexed[&corner], expected);
+            }
+            rows.rotate_left(1);
+        }
+    }
 
     // Edge 1 enters corner 20 and carries the arc; edge 2 leaves it.
     // Solver nodes: 10 - 101 (near) - 102 - 103 (far) - 30.

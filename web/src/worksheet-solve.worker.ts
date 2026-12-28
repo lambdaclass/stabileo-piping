@@ -1,3 +1,4 @@
+import { computeSheets } from "./support-sheets.ts";
 import { engine } from "./engine.ts";
 import { importNotes, type ImportNotes } from "./history.ts";
 import { parseReportInfo, type ReportInfo } from "./report-info.ts";
@@ -42,6 +43,9 @@ self.onmessage = async ({data}:{data:SolveRequest}) => {
     }
     if (data.kind === "import") {
       self.postMessage({result:await readProject(data)});
+    } else if (data.kind === "sheets") {
+      self.postMessage({stage:"solving"});
+      self.postMessage({result:await computeSheets(data)});
     } else if (data.kind === "console") {
       self.postMessage({stage:"solving"});
       self.postMessage({result:await engine.evaluateWireNetwork(data.network)});

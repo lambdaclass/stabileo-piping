@@ -1,84 +1,17 @@
 import { onFileReselection } from "./file-selection.ts";
-import { normalizeBundle, readProjectBundle, type PipingNetwork } from "./types.ts";
-import type { ModelHistory } from "./history.ts";
-import { engine } from "./engine.ts";
+import { normalizeBundle, type PipingNetwork } from "./types.ts";
+import { snapshotNetwork, type ModelHistory } from "./history.ts";
+import { compare, readBaseline } from "./revision-input.ts";
 import type { RevisionTarget } from "./revision-results.ts";
 import { bomView } from "./revision-bom-view.ts";
-import { compareBom } from "./revision-bom.ts";
+import { runRevision } from "./revision-run.ts";
 import { quantityView } from "./revision-quantity-view.ts";
 import { resultView } from "./revision-results-view.ts";
 import { buildChangeReport, changeReportCsv, changeReportHtml, type InputChange } from "./revision-report.ts";
 
 type Change = InputChange;
 
-export function compare(before: PipingNetwork, after: PipingNetwork): Change[] {
-  const changes: Change[] = [];
-  const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
-  function visit(item: string, field: string, a: unknown, b: unknown) {
-    if (a === b) return;
-    if (object(a) && object(b)) {
-      for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
-        visit(
-          item,
-          field ? field + "." + key : key,
-          Object.hasOwn(a, key) ? a[key] : undefined,
-          Object.hasOwn(b, key) ? b[key] : undefined,
-        );
-      }
-      return;
-    }
-    if (Array.isArray(a) && Array.isArray(b) && [...a, ...b].some(object)) {
-      for (let i = 0; i < Math.max(a.length, b.length); i++) visit(item, field + "[" + i + "]", a[i], b[i]);
-      return;
-    }
-    const left = JSON.stringify(a),
-      right = JSON.stringify(b);
-    if (left === right) return;
-    changes.push({
-      item,
-      field: field || "Entire item",
-      state: a === undefined ? "Added" : b === undefined ? "Removed" : "Changed",
-      before: left ?? "—",
-      after: right ?? "—",
-    });
-  }
-  function index(list: { id: string | number }[]) {
-    const map = new Map(list.map((item) => [String(item.id), item]));
-    if (map.size !== list.length) throw new Error("Duplicate ID in revision. Cannot match items reliably.");
-    return map;
-  }
-  const groups = { nodes: "N", edges: "E", conditions: "Condition ", obstacles: "Obstacle " };
-  for (const key of Object.keys(groups) as (keyof typeof groups)[]) {
-    const a = index(before[key]),
-      b = index(after[key]);
-    for (const id of new Set([...a.keys(), ...b.keys()])) visit(groups[key] + id, "", a.get(id), b.get(id));
-  }
-  for (const key of ["name", "version", "fluid", "materials", "installTemperatureC", "stressData"] as const) {
-    visit("Project", key, before[key], after[key]);
-  }
-  return changes;
-}
-
-function readBaseline(text: string) {
-  const data = JSON.parse(text);
-  const net = data?.network ?? data;
-  if (
-    !net ||
-    !net.fluid ||
-    !net.materials ||
-    !Array.isArray(net.conditions) ||
-    !Array.isArray(net.nodes) ||
-    !Array.isArray(net.edges) ||
-    !net.nodes.every(
-      (n: PipingNetwork["nodes"][number]) => Number.isInteger(n?.id) && Array.isArray(n.position),
-    ) ||
-    !net.edges.every((e: PipingNetwork["edges"][number]) => Number.isInteger(e?.id) && e.kind) ||
-    !net.conditions.every((c: PipingNetwork["conditions"][number]) => typeof c?.id === "string")
-  ) {
-    throw new Error("Choose a saved Piping network JSON file.");
-  }
-  return { network: readProjectBundle({ network: net }).network, wire: net };
-}
+export { compare } from "./revision-input.ts";
 
 interface ReviewActions {
   download: (filename: string, content: string, mime: string) => void;
@@ -89,7 +22,7 @@ interface ReviewActions {
 export function revisionPanel(network: PipingNetwork, history: ModelHistory, actions: ReviewActions) {
   const previous = history.previous(network);
   const panel = document.createElement("div");
-  panel.className = "review-panel";
+  panel.className = "review-panel revision-comparison";
   const controls = document.createElement("div");
   controls.className = "review-controls";
   const view = document.createElement("select");
@@ -129,11 +62,55 @@ export function revisionPanel(network: PipingNetwork, history: ModelHistory, act
   const caption = document.createElement("div");
   caption.className = "review-controls";
   caption.append(summary, note);
-  controls.append(view, revision, file, filter, resultControls);
+  const stop = document.createElement("button");
+  stop.type = "button";
+  stop.className = "btn btn-xs";
+  stop.textContent = "Stop comparison";
+  stop.hidden = true;
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.className = "btn btn-xs";
+  retry.textContent = "Retry comparison";
+  retry.hidden = true;
+  retry.onclick = () => void read();
+  controls.append(view, revision, file, filter, stop, retry, resultControls);
   panel.append(controls, caption, table, results);
   const current = normalizeBundle({ network }).network;
   let changes: Change[] = [];
+  const entry = history.current;
+  const snapshot = snapshotNetwork(network);
   let generation = 0;
+  let pending: AbortController | undefined;
+  function cancel() {
+    pending?.abort();
+    pending = undefined;
+    stop.hidden = true;
+  }
+  stop.onclick = () => {
+    generation++;
+    cancel();
+    summary.textContent = "Comparison stopped. The model is unchanged.";
+    retry.hidden = false;
+    retry.focus();
+  };
+  // A design field may be incomplete before it has changed the network
+  // or the solved history entry. Drop even a completed table immediately.
+  function invalidate() {
+    generation++;
+    cancel();
+    results.replaceChildren();
+    resultControls.replaceChildren();
+    body.replaceChildren();
+    table.hidden = true;
+    changes = [];
+    filter.disabled = true;
+    note.textContent = "";
+    retry.hidden = false;
+    summary.textContent = actions.solved()
+      ? "Model changed. Reopen Compare revisions."
+      : "Solve the current model with the live engine before comparing results.";
+  }
+  panel.addEventListener("revisioninvalidated", invalidate);
   function render() {
     const query = filter.value.toLowerCase().trim();
     const rows = changes.filter((c) => [c.item, c.state, c.field].some((v) => v.toLowerCase().includes(query)));
@@ -151,7 +128,10 @@ export function revisionPanel(network: PipingNetwork, history: ModelHistory, act
   }
   async function read() {
     const token = ++generation;
-    const showResults = view.value !== "inputs";
+    cancel();
+    retry.hidden = true;
+    const mode = view.value;
+    const showResults = mode !== "inputs";
     results.replaceChildren();
     resultControls.replaceChildren();
     results.hidden = !showResults;
@@ -169,58 +149,57 @@ export function revisionPanel(network: PipingNetwork, history: ModelHistory, act
       summary.textContent = "Choose a saved project or make an edit to compare with its previous state.";
       return;
     }
+    const fromHistory = file.hidden;
+    const choice = revision.value;
+    function active() {
+      if (token !== generation || !panel.isConnected || view.value !== mode || revision.value !== choice ||
+          (!fromHistory && file.files?.[0] !== selected)) return false;
+      if (entry === history.current && entry?.snapshot === snapshot &&
+          snapshotNetwork(network) === snapshot && actions.solved()) return true;
+      invalidate();
+      return false;
+    }
     summary.textContent = "Reading baseline…";
     try {
-      const fromHistory = file.hidden;
       const text = fromHistory ? previous[revision.selectedIndex].snapshot : await selected!.text();
       if (generation !== token || (!fromHistory && !panel.isConnected)) return;
-      const baseline = readBaseline(text);
-      changes = compare(baseline.network, current);
       if (!showResults) {
+        changes = compare(readBaseline(text).network, current);
         filter.disabled = false;
         render();
         return;
       }
-      function active() {
-        if (generation !== token || !panel.isConnected) return false;
-        if (actions.solved()) return true;
-        results.replaceChildren();
-        resultControls.replaceChildren();
-        summary.textContent = "Solve the current model with the live engine before comparing results.";
-        return false;
-      }
-      if (!active()) return;
+      if (!active() || (mode !== "results" && mode !== "quantities" && mode !== "bom")) return;
       summary.textContent = "Solving baseline and current networks…";
-      // Saved JSON is in wire format. Submit it to Rust directly so the viewer's
-      // normalization defaults cannot silently repair an invalid input for analysis.
-      const before = fromHistory ? await engine.evaluate(baseline.network)
-        : await engine.evaluateWireNetwork(baseline.wire, {
-          hydraulicOptions: { useFluidProperties: !!baseline.network.fluid.propertyModel, includeLossDetails: true },
-        });
-      if (!active()) return;
-      const after = await engine.evaluate(current);
-      if (!active()) return;
-      if (view.value === "quantities") {
-        const totals = quantityView(before.bundle, after.bundle, actions.download);
+      const controller = pending = new AbortController();
+      const observer = new MutationObserver(() => { if (!panel.isConnected) controller.abort(); });
+      observer.observe(panel.parentElement!, {childList: true});
+      stop.hidden = false;
+      const reply = await runRevision({view: mode, fromHistory, text, current}, controller.signal).finally(() => {
+        observer.disconnect();
+        if (pending === controller) {
+          pending = undefined;
+          stop.hidden = true;
+        }
+      });
+      if (!reply || !active()) return;
+      const download: ReviewActions["download"] = (...args) => { if (active()) actions.download(...args); };
+      if (reply.view === "quantities") {
+        const totals = quantityView(reply.rows, download);
         resultControls.append(totals.controls);
         results.append(totals.panel);
         summary.textContent = totals.summary;
         note.textContent = "Nodal lengths · bare pipe · excludes rigid links · no fitting take-out · mass from section or exact catalog match · — unavailable";
         return;
       }
-      if (view.value === "bom") {
-        summary.textContent = "Generating both material lists…";
-        const left = before.bundle.network, right = after.bundle.network;
-        const oldBom = await engine.runNetworkCommand(left, {command: "generateBom"});
-        if (!active()) return;
-        const newBom = await engine.runNetworkCommand(right, {command: "generateBom"});
-        if (!active()) return;
-        const comparison = bomView(compareBom(oldBom, newBom, left, right), actions.download, summary, note);
+      if (reply.view === "bom") {
+        const comparison = bomView(reply.rows, download, summary, note);
         resultControls.append(comparison.controls);
         results.append(comparison.panel);
         return;
       }
-      const comparison = resultView(before.bundle, after.bundle, target => {
+      const {before, after} = reply;
+      const comparison = resultView(before, after, target => {
         if (active()) actions.locate(target);
       });
       const labels = {
@@ -243,7 +222,7 @@ export function revisionPanel(network: PipingNetwork, history: ModelHistory, act
         };
         return button;
       };
-      const report = () => buildChangeReport(before.bundle, after.bundle, changes, labels);
+      const report = () => buildChangeReport(before, after, reply.changes, labels);
       comparison.controls.append(
         reportButton("Change report", "Every shared case: sign reversals, unpaired IDs, incomplete results and largest changes. Print to PDF from the browser.",
           () => actions.download("revision-change-report.html", changeReportHtml(report()), "text/html;charset=utf-8")),
@@ -252,10 +231,13 @@ export function revisionPanel(network: PipingNetwork, history: ModelHistory, act
       );
       resultControls.append(comparison.controls);
       results.append(comparison.panel);
-      summary.textContent = "Design verdict · " + before.bundle.evaluation.designVerdict
-        + " → " + after.bundle.evaluation.designVerdict;
+      summary.textContent = "Design verdict · " + before.evaluation.designVerdict
+        + " → " + after.evaluation.designVerdict;
     } catch (error) {
-      if (token === generation) summary.textContent = error instanceof Error ? error.message : String(error);
+      if (token === generation && (!showResults || active())) {
+        summary.textContent = error instanceof Error ? error.message : String(error);
+        retry.hidden = !showResults;
+      }
     }
   }
   filter.oninput = render;

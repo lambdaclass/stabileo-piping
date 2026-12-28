@@ -180,7 +180,22 @@ test("Wind on a straight pipe matches a hand calculation and declared loads stay
 test("Imported sections set the wind diameter and the mass", () => {
   const network = sample("tee-comparison.json");
   assert.ok(Object.keys(network.stressData.sections).length);
-  review(projectLateral(network, options), network);
+  const flanged = Object.entries(network.stressData.sections).filter(([, s]) => s.bendFlangedEnds);
+  assert.ok(flanged.length, "The example needs a flanged bend on a run the study divides");
+  const before = structuredClone(network);
+  const result = projectLateral(network, options);
+  review(result, network);
+  assert.deepEqual(result.unsolved, []);
+  assert.deepEqual(network, before);
+  // The declaration must reach the engine. It changes the bend flexibility and the reactions.
+  const plain = structuredClone(network);
+  for (const [id] of flanged) delete plain.stressData.sections[id].bendFlangedEnds;
+  const other = projectLateral(plain, options);
+  assert.ok(
+    result.cases.some((c, i) =>
+      c.supports.some((s, j) => s.changeKn.some((v, k) => Math.abs(v - other.cases[i].supports[j].changeKn[k]) > 1e-9)),
+    ),
+  );
 });
 
 test("The study reads the selected condition", () => {

@@ -517,10 +517,10 @@ fn rel_err(actual: f64, expected: f64) -> f64 {
 fn check(label: &str, actual: f64, expected: f64, tol: f64) {
     let e = rel_err(actual, expected);
     piping_vv::record(env!("CARGO_CRATE_NAME"), label, expected, actual, piping_vv::Tol::Rel(tol), e <= tol);
-    println!("  {label:<44} published {expected:>14.6}  ours {actual:>14.6}  rel {:.3}%  (tol {:.1}%)", e * 100.0, tol * 100.0);
+    println!("  {label:<44} reference {expected:>14.6}  ours {actual:>14.6}  rel {:.3}%  (tol {:.1}%)", e * 100.0, tol * 100.0);
     assert!(
         e <= tol,
-        "{label}: ours {actual:.9} vs published {expected:.9}, rel error {:.3}% > {:.1}%", e * 100.0, tol * 100.0
+        "{label}: ours {actual:.9} vs reference {expected:.9}, rel error {:.3}% > {:.1}%", e * 100.0, tol * 100.0
     );
 }
 
@@ -784,7 +784,7 @@ fn nrg1_hovgaard_bend_thermal_end_reactions() {
 //   40593, node 5 12337, node 8 12337, node 12 40593, node 19 41217; the V&V
 //   manual's shear column is a different component pair, so it is not used.
 //   CAESAR's node-5 torsion differs 10.6% from EPIPE's own, so torsion there is
-//   compared against EPIPE only.
+//   checked against both EPIPE sources. See docs/NRG4_REFERENCES.md.
 //   Anchor element 1 end-I (BNL Table 4-6, lb and in-lb), EPIPE vs Spence:
 //     EPIPE  FX 10066 FY 39963 FZ 7121  TX 1443657 MY -1490620 MZ 5813935
 //     Spence FX 10065 FY 39963 FZ 7123.7 TX 1442200 MY -1490900 MZ 5814300
@@ -919,11 +919,22 @@ fn nrg4_nodal_displacements() {
                 // 8-chord bends shift directions slightly, so small components
                 // (e.g. DZ at nodes 8/12/15) carry larger relative error.
                 let e = (ours[i] - pub_t[i]).abs() / res_pub.max(1e-9);
+                // The manual also shows relative error against each component.
+                // Acceptance here uses the reference translation vector's norm.
+                let axis = ["X", "Y", "Z"][i];
+                piping_vv::record_with(
+                    env!("CARGO_CRATE_NAME"),
+                    &format!("node {name} D{axis} vs {label} [in]"),
+                    pub_t[i],
+                    ours[i],
+                    &format!("{}% of reference vector norm", TOL_DISP_RES * 100.0),
+                    e <= TOL_DISP_RES,
+                );
                 println!("  node {name} comp {i} vs {label}: pub {:.5} ours {:.5} err {:.3}% of resultant", pub_t[i], ours[i], e * 100.0);
                 assert!(e <= TOL_DISP_RES, "node {name} comp {i} vs {label}: |{:.5} - {:.5}| = {:.5} in = {:.3}% of resultant {:.5} > {:.1}%", ours[i], pub_t[i], (ours[i] - pub_t[i]).abs(), e * 100.0, res_pub, TOL_DISP_RES * 100.0);
             }
         };
-        check_vs("EPIPE", ep);
+        check_vs(if name == "19" { "prescribed movement" } else { "EPIPE" }, ep);
         if name != "6" && name != "10" && name != "19" {
             check_vs("CAESAR II", ca);
         }
@@ -933,6 +944,8 @@ fn nrg4_nodal_displacements() {
     }
 }
 
+/// Compare the signed anchor components and the norms derived from each Table 4-6 row.
+/// Retain the two earlier scalar targets separately pending confirmation of their source.
 #[test]
 fn nrg4_anchor_reactions() {
     let model = nrg4_model();
@@ -956,8 +969,24 @@ fn nrg4_anchor_reactions() {
     }
     let f_res = ours_local[0..3].iter().map(|v| v * v).sum::<f64>().sqrt();
     let m_res = ours_local[3..6].iter().map(|v| v * v).sum::<f64>().sqrt();
-    check("anchor force resultant vs EPIPE [lb]", f_res, 41340.0, TOL_PROGRAM);
-    check("anchor moment resultant vs EPIPE [in-lb]", m_res, 6190000.0, TOL_PROGRAM);
+    // Avoid attributing an unexplained scalar to the component row. Reordering
+    // the axes cannot change its Euclidean norm. Keep the original two checks.
+    check("anchor force vs legacy target (source unconfirmed) [lb]", f_res, 41340.0, TOL_PROGRAM);
+    check("anchor moment vs legacy target (source unconfirmed) [in-lb]", m_res, 6190000.0, TOL_PROGRAM);
+    for (source, row) in [("EPIPE", ep), ("Spence", sp)] {
+        check(
+            &format!("anchor force norm from {source} Table 4-6 components [lb]"),
+            f_res,
+            norm3([row[0], row[1], row[2]]),
+            TOL_PROGRAM,
+        );
+        check(
+            &format!("anchor moment norm from {source} Table 4-6 components [in-lb]"),
+            m_res,
+            norm3([row[3], row[4], row[5]]),
+            TOL_PROGRAM,
+        );
+    }
 }
 
 #[test]
@@ -984,8 +1013,12 @@ fn nrg4_element_forces() {
         check(&format!("node {name} bending vs CAESAR II [ft-lb]"), bd, ca[2], TOL_FORCE);
         check(&format!("node {name} shear vs EPIPE [lb]"), sh, ep[3], TOL_FORCE);
         // torsion: most chord-sensitive quantity (small at bend ends)
-        check(&format!("node {name} torsion vs EPIPE [ft-lb]"), tq, ep[1], 0.05);
-        if name != "5" {
+        check(&format!("node {name} torsion vs EPIPE row in CAESAR II V&V [ft-lb]"), tq, ep[1], 0.05);
+        if name == "5" {
+            // BNL Table 4-3 (p. 100), 4-J and 5-I, both print -47565.59 in-lb.
+            // Keep this distinct from the EPIPE row in the CAESAR II manual.
+            check("node 5 torsion magnitude vs BNL Table 4-3 4-J [ft-lb]", tq, 47565.59 / 12.0, 0.05);
+        } else {
             check(&format!("node {name} torsion vs CAESAR II [ft-lb]"), tq, ca[1], 0.05);
         }
     }
@@ -1017,6 +1050,49 @@ fn nrg4_stresses() {
         check(&format!("node {name} longitudinal stress + vs EPIPE [psi]"), axial + bending, epipe[0], 0.05);
         check(&format!("node {name} longitudinal stress - vs EPIPE [psi]"), axial - bending, epipe[1], 0.05);
     }
+}
+
+/// Close signed NRG4 torques at parallel cuts with BNL Tables 4-1 and 4-3.
+/// Only the last printed digits are uncertain under nearest rounding. No solver is used.
+#[test]
+fn nrg4_bnl_torsion_transfers() {
+    // Table 4-3, pp. 100-101. Keep signed forces in 0.001 lb and moments
+    // in 0.01 in-lb. Table 4-1 positions in inches are fixed model inputs.
+    let (n1_i, vy1_i, mz1_i) = (-10_066_348_i64, -7_121_233_i64, -149_062_072_i64);
+    let (n4_j, n18_j) = (-39_962_731_i64, -7_121_233_i64);
+    let (t1_j, t4_j, t7_j, t11_j) = (-144_365_708_i64, -4_756_559_i64, -101_393_498_i64, -150_096_551_i64);
+    // Each coefficient maps one printed last digit to 0.001 in-lb. Compare
+    // twice the residual with the full combined last-digit width exactly.
+    let verify = |label: &str, terms: &[(i64, i64)]| {
+        let residual = terms.iter().map(|(v, k)| v * k).sum::<i64>();
+        let width = terms.iter().map(|(_, k)| k.abs()).sum::<i64>();
+        let pass = 2 * residual.abs() <= width;
+        piping_vv::record_with(
+            env!("CARGO_CRATE_NAME"),
+            label,
+            0.0,
+            residual as f64 / 1000.0,
+            &format!("half last digits combined, ±{} in-lb", width as f64 / 2000.0),
+            pass,
+        );
+        assert!(pass, "{label} outside the printed intervals");
+    };
+    // Local 1-I Vy is -global Fy. Its Mz is global anchor Mx. At N5,
+    // the cut normal is +X and p=(48,0,216) in.
+    verify(
+        "BNL 1-I to 4-J torsion residual [in-lb]",
+        &[(mz1_i, 10), (vy1_i, -216), (t4_j, 10)],
+    );
+    // Parallel +X cuts. Transverse offset in YZ is (-96, 0) inches.
+    verify(
+        "BNL 4-J to 7-J torsion residual [in-lb]",
+        &[(t7_j, -10), (t4_j, 10), (n1_i, 96)],
+    );
+    // Parallel +Z cuts. Transverse offset in XY is (396, 72) inches.
+    verify(
+        "BNL 1-J to 11-J torsion residual [in-lb]",
+        &[(t11_j, -10), (t1_j, 10), (n4_j, 72), (n18_j, -396)],
+    );
 }
 
 /// The published EPIPE and Spence anchor loads, carried by statics along the straight legs to

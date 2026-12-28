@@ -191,3 +191,19 @@ test("Unpaired gravity cannot suppress a sustained case without a reaction sum",
     }
   }
 });
+
+test("a missing anchor with both rough rests printed still explains the friction basis", () => {
+  const filtered = reports("zero").replace(/<RESTRAINT_REPORT [^>]*CASE 2 [^]*?<\/RESTRAINT_REPORT>/,
+    table => table.replace('NUM_RESTRAINTS="4"', 'NUM_RESTRAINTS="3"')
+      .replace(/<RESTRAINT NODE="80"[^]*?<\/RESTRAINT>/, ""));
+  for (const [name, path] of Object.entries(paths)) {
+    const r = compare(filtered, path);
+    assert.deepEqual(r.replayBasis.gravity, []);
+    assert.deepEqual(inferred(r), []);
+    assert.equal(warnings(r).length, 2);
+    for (const note of warnings(r)) {
+      assert.match(note, /vertical axis unconfirmed/);
+      assert.match(note, name === "base" ? /Keeping input friction/ : /explicit sensitivity/);
+    }
+  }
+});

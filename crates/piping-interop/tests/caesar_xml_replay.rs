@@ -5,6 +5,26 @@ const INPUT: &str = include_str!("../../../docs/examples/commercial-review/DEMO_
 const OUTPUT: &str = include_str!("../../../docs/examples/commercial-review/DEMO_OUTPUT.XML");
 
 #[test]
+fn geometry_keeps_one_warning_for_each_unconfirmed_station_number() {
+    let input = INPUT
+        .replace(r#"DELTA_X="0" DELTA_Y="2000""#, r#"DELTA_X="0.349066" DELTA_Y="2000""#)
+        .replacen(
+            "</PIPINGELEMENT>\n<PIPINGELEMENT FROM_NODE=\"30\"",
+            r#"<BEND RADIUS="381" NODE1="30" ANGLE1="90" NODE2="30" ANGLE2="90"/>
+</PIPINGELEMENT><PIPINGELEMENT FROM_NODE="30""#,
+            1,
+        );
+    let (_, warnings, _) = geometry_reference_with_loads(&input, OUTPUT).unwrap();
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|w| w.code == "ciiBendStationReview")
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn geometry_coverage_keeps_zero_but_marks_blank_and_lost_vectors_separately() {
     let input = INPUT.replacen(
         "</PIPINGELEMENT>",

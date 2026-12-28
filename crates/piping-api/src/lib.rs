@@ -4,6 +4,7 @@ pub mod clauses;
 pub mod commands;
 pub mod examples;
 pub mod html;
+mod isometric_review;
 pub mod mcp;
 pub mod report;
 
@@ -29,6 +30,66 @@ mod tests {
             "expected status == \"ok\", got: {parsed}"
         );
         parsed.get("data").cloned().expect("ok response must include data")
+    }
+
+    #[test]
+    fn free_axial_rotation_is_visible_in_modal_and_spectrum_results() {
+        // A straight span with free torsion can translate the imposed
+        // spectrum into positive-frequency modes while excluding a null one.
+        let mut network = pump_to_vessel_example();
+        network.nodes.truncate(2);
+        network.edges.retain(|edge| edge.from == 1 && edge.to == 2);
+        network.nodes[0].position = [0., 0., 0.];
+        network.nodes[1].position = [6., 0., 0.];
+        network.nodes[0].support = piping_ir::SupportKind::Flexible {
+            k_trans_kn_m: [1e7; 3],
+            k_rot_knm_rad: [0., 1e5, 1e5],
+        };
+        network.nodes[1].support = piping_ir::SupportKind::Free;
+        for mut command in [
+            json!({"command":"solveModal", "options":{"numModes":2}}),
+            json!({"command":"solveResponseSpectrum", "spectrum":{}, "modalOptions":{"numModes":2}}),
+            json!({"command":"solveCirsocResponseSpectrum", "site":{"asG":0.35,"soil":"SC"},
+                "modalOptions":{"numModes":2}}),
+        ] {
+            command["network"] = json!(network);
+            let data = parse_ok_response(&execute_json(&command.to_string()));
+            let modal = data.get("modal").unwrap_or(&data);
+            assert_eq!(modal["modalDiagnostics"]["nullModeCount"], 1);
+            assert_eq!(modal["modes"].as_array().unwrap().len(), 2);
+            assert!(modal["warnings"].as_array().unwrap().iter().any(|warning|
+                warning.as_str().unwrap().contains("1 zero-frequency mode")));
+        }
+    }
+
+    #[test]
+    fn spectrum_commands_retain_diagnostics_of_their_own_modal_solution() {
+        let network = pump_to_vessel_example();
+        let options = json!({"numModes": 2});
+        let run = |mut request: Value| {
+            request["network"] = json!(network);
+            request["modalOptions"] = options.clone();
+            parse_ok_response(&execute_json(&request.to_string()))
+        };
+        let modal = parse_ok_response(&execute_json(&json!({
+            "command": "solveModal", "network": network, "options": options
+        }).to_string()));
+        let expected = &modal["modalDiagnostics"];
+        assert_eq!(expected["nullModeCount"], 0);
+        assert!(expected["finiteSpectrumReported"].is_boolean());
+        assert!(expected["solver"].is_array());
+        for (request, path) in [
+            (json!({"command":"solveResponseSpectrum","spectrum":{}}), "/modal"),
+            (json!({"command":"solveResponseSpectrumOccasional","spectrum":{}}), "/spectrum/modal"),
+            (json!({"command":"solveCirsocResponseSpectrum","site":{"asG":0.35,"soil":"SC"}}), "/modal"),
+            (json!({"command":"solveCirsocResponseSpectrum","site":{"asG":0.35,"soil":"SC"},
+                    "occasionalCheck":true}), "/response/spectrum/modal"),
+        ] {
+            let response = run(request);
+            let summary = response.pointer(path).unwrap();
+            assert_eq!(summary["modalDiagnostics"], *expected, "{path}");
+            assert_eq!(summary["modes"], modal["modes"], "{path}");
+        }
     }
 
     #[test]
@@ -1262,6 +1323,16 @@ mod tests {
         let reference = parse_ok_response(&execute_json(&json!({
             "command": "solveModal", "network": net, "options": { "numModes": 8 }
         }).to_string()));
+        assert!(reference["modalDiagnostics"].is_object());
+        assert_eq!(dl["modalDiagnostics"], reference["modalDiagnostics"]);
+        let dlf_only = parse_ok_response(&execute_json(&json!({
+            "command": "analyzeSurge", "network": net,
+            "event": {"kind": "valveClosure", "edgeId": 11, "closureTimeS": 0.05},
+            "options": {"durationS": 0.2, "minReaches": 4},
+            "stress": {"computeDlf": true, "modes": 8}
+        }).to_string()));
+        assert!(dlf_only.get("structuralHistory").is_none());
+        assert_eq!(dlf_only["dynamicLoadFactors"]["modalDiagnostics"], reference["modalDiagnostics"]);
         assert_eq!(dl["modalConditionId"], net["conditions"][0]["id"]);
         assert_eq!(dl["stressConditionId"], net["conditions"][0]["id"]);
         assert_eq!(reference["minMassParticipation"], 0.9);
@@ -1293,6 +1364,7 @@ mod tests {
             })
             .to_string(),
         ));
+        assert!(fixed.get("dynamicLoadFactors").is_none());
         let total = |v: &serde_json::Value| -> f64 {
             v["surgeLoadCase"]["nodalForcesN"].as_array().unwrap().iter()
                 .map(|f| f[1].as_array().unwrap().iter().map(|c| c.as_f64().unwrap().abs()).sum::<f64>())

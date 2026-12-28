@@ -147,7 +147,7 @@ def check_rod():
     return result
 
 
-def deck(per_m, h, massless=True):
+def deck(per_m, h, massless=True, *, tip=None):
     # Same B32R PIPE expansion and fluid mass in the wall as the public static frame.
     nodes = [CORNERS[0]]
     legs = []
@@ -161,7 +161,10 @@ def deck(per_m, h, massless=True):
         legs.append(list(range(first, len(nodes) + 1)))
     end = len(nodes)
     loaded = nodes.index(POINTS[4]) + 1
-    tip = 1 / (8 * per_m)
+    if tip is None:
+        tip = 1 / (8 * per_m)
+    if not 0 < tip < 1 / per_m:
+        raise ValueError("Tip must lie inside the end element")
     # Split each terminal element. Use zero density only in the short end pieces.
     raw = ["%d,%.9g,%.9g,%.9g" % (i + 1, *p) for i, p in enumerate(nodes)]
     raw[1] = f"2,{(1 / per_m + tip) / 2},0.,0."

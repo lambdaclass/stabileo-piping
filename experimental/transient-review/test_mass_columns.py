@@ -6,10 +6,10 @@ import unittest
 
 from check_loads import inspect
 from compare_measurements import compare
-from test_check_loads import device, export, sample, timeline
+from test_check_loads import export
 from test_check_support_history import check
 from test_modal_mass import MASS, GRID, OBSERVED, TERMS, load_run
-from test_run_settings import recordings
+from test_run_settings import device, recordings, sample, timeline
 
 
 def columns(mass=MASS):
@@ -19,7 +19,15 @@ def columns(mass=MASS):
 def annotated(stream, mass=MASS, **last):
     rows = [dict(r, **columns(mass)) for r in csv.DictReader(stream)]
     rows[-1].update(last)
-    return export(*rows)
+    return export(*ordered(rows))
+
+
+def ordered(rows):
+    # The current export appends diagnostics after mass.
+    for row in rows:
+        for key in ("modal_null_mode_count", "modal_finite_spectrum_reported", "modal_solver_diagnostics"):
+            row[key] = row.pop(key)
+    return rows
 
 
 def receipt(mass=MASS, marker=True):
@@ -60,6 +68,7 @@ class MassColumnTest(unittest.TestCase):
         run["modal_mass_columns"] = True
         for row in rows:
             row.update(columns())
+        ordered(rows)
         current = dict(rows[-1], export_rows=1)
         result = check(run, rows, sample=export(current))
         self.assertTrue(result["sample_matched"])

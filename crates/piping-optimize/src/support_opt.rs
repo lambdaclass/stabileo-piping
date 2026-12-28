@@ -176,6 +176,10 @@ pub(crate) struct SupportLocks(BTreeMap<NodeId, (usize, SupportKind)>);
 impl SupportLocks {
     pub(crate) fn new(net: &PipingNetwork, protected: &[NodeId]) -> Self {
         let mut ids: BTreeSet<_> = protected.iter().copied().collect();
+        // Keep explicit directions and axial gaps on their original supports.
+        ids.extend(net.stress_data.guide_stops.keys());
+        ids.extend(net.stress_data.fixed_dofs.keys());
+        ids.extend(net.stress_data.one_way_dofs.keys());
         for edge in &net.edges {
             if matches!(edge.kind, EdgeKind::Pipe { bend_radius_m: Some(r), .. } if r > 0.) {
                 ids.insert(edge.to);

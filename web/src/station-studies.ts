@@ -1,3 +1,4 @@
+import { seismicBases } from "./seismic-bases.ts";
 import { onFileReselection } from "./file-selection.ts";
 import type { StationDynamic } from "./station-dynamic.ts";
 import type { StiffnessReview } from "./station-stiffness.ts";
@@ -227,6 +228,11 @@ export function seismic(root: HTMLElement, r: Pick<StationDynamic,"modal"|"cases
     "p",
     "The dynamic model holds every seat in both directions. Open or lifting seats cast doubt on these amplitudes. Peaks are unsigned and cannot be added to OPE.",
   );
+  const basis = seismicBases(r);
+  el(root, "h3", "Modal solver diagnostics");
+  el(root, "p", basis.scope);
+  if (basis.review) el(root, "p", basis.review);
+  table(root, ["Basis", "Modes", "Solver record"], basis.rows);
   el(root, "h3", "Vertical force amplitude · kN · uncertain contacts first");
   if (!r.cases.every((c) => c.checks.converged && m.adequate[c.axis]))
     el(root, "p", "Unresolved modal refinement or mass participation. Review the exported checks.");

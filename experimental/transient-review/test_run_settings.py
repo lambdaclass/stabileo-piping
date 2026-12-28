@@ -1,4 +1,5 @@
 """Synthetic request/response consistency checks, with and without recorded reactions."""
+import csv
 import hashlib
 import io
 import json
@@ -6,16 +7,43 @@ import struct
 import unittest
 
 from check_loads import check_request, inspect
-from test_check_loads import device, sample, timeline
+import test_check_loads as legacy
 from test_check_support_history import check, history, record
 from test_expected_run import record as load_record, sample_digest
+
+
+CLEAR = dict(nullModeCount=0, finiteSpectrumReported=False, solver=[])
+
+
+def diagnostic_fields(value=CLEAR):
+    return dict(modal_null_mode_count="" if value is None else value["nullModeCount"],
+                modal_finite_spectrum_reported="" if value is None else str(value["finiteSpectrumReported"]).lower(),
+                modal_solver_diagnostics="" if value is None else "|".join(
+                    e["code"] + ":" + e["severity"] for e in value["solver"]))
+
+
+def annotated_grid(stream, value=CLEAR):
+    return legacy.export(*(dict(row, **diagnostic_fields(value)) for row in csv.DictReader(stream)))
+
+
+def sample(**changes):
+    return legacy.sample(**dict(diagnostic_fields(), **changes))
+
+
+def device(**changes):
+    return legacy.device(**dict(diagnostic_fields(), **changes))
+
+
+def timeline(**changes):
+    return annotated_grid(legacy.timeline(**changes))
 
 
 def request(supports):
     stress = dict(timeHistory=True, recordProbeMotion=True, modes=8, damping=.03, dampers=[])
     if supports:
         stress["recordSupportHistory"] = True
-    return dict(settings=dict(event=dict(kind="pumpTrip", edgeId=7), options=dict(historyNodes=[5, 7], durationS=.75),
+    return dict(modal_diagnostics_columns=True,
+                settings=dict(event=dict(kind="pumpTrip", edgeId=7), options=dict(historyNodes=[5, 7], durationS=.75),
                               stress=stress), requested_supports=supports,
                 resolved=dict(retainedModes=4, reducedModes=2, reducedPeakRatio=0,
                               supportModeCheck="withinThreshold", reactingSupports=1, timeStepS=.4, steps=2, durationS=.75, lastSampleS=.8,
@@ -24,7 +52,7 @@ def request(supports):
 
 
 def recordings():
-    rows = history()
+    rows = history(**diagnostic_fields())
     rows[0]["time_s"], rows[1]["time_s"] = .2, (.4+.8)/2
     values = [[.2, 1, -2.5, 0, -4, 5, 6], [(.4+.8)/2, 0, -8, 9, 10, -11, 0]]
     run = record(**request([5]))

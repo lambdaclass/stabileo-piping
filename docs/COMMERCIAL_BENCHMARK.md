@@ -70,6 +70,67 @@ exercise Y and Z vertical and partial restraint tables. Their invented
 values and restraint labels do not establish a licensed exporter’s
 behaviour.
 
+### Check the sustained reaction table
+
+Open **Replay settings** and check the gravity evidence for each sustained
+case. The panel opens automatically if a table was excluded. The output
+can have zero unmatched entries and still omit a support that exists in
+the input. The printed rows remain available for comparison. A withheld
+table cannot select the vertical axis or override a complete table.
+
+* Every imported support with translational stiffness needs a row in the
+  sustained report. An explicit zero counts. A support with no translational
+  stiffness needs no force row, but a nonzero force there requires review.
+  Check the imported directions as well as any rotational restraints.
+* At a node with multiple mapped restraints, check each printed force
+  component against the input. Each ANC, X/Y/Z, +X/+Y/+Z, GUI or LIM
+  declaration needs its own row, regardless of order, stiffness or gap.
+  Declared rotation rows are optional and must carry zero force. A missing,
+  extra or unrecognized component, a typed combined label or a connecting
+  node (CNODE) in the group withholds the sum for that case. This affects
+  the inference only. Compare the remaining loads against the source.
+* A single unlabelled row can be a node total. Check it independently.
+  A filtered sum cannot be detected from an unlabelled row alone.
+* If no vertical axis can be confirmed, review the original restraint codes.
+  A rough rest keeps the input friction unless the explicit sensitivity is
+  active. A guide trial requiring a confirmed Y axis remains unavailable.
+
+The [anchor and spring tests](../web/tests/commercial-gravity-supports.test.mjs)
+and [guide tests](../web/tests/commercial-gaps.test.mjs) use invented rows
+in the public DEMO. They cover missing N80 in every report, a rotational
+restraint, a designed spring and cancellation of opposing lateral reactions.
+The public reference labels only anchors. Guide and stop spellings in these
+tests are synthetic. Check restraint combinations, linked nodes, aggregates
+and labels against the original job.
+
+### Restraints lost during XML replay
+
+The input support list is shared by all cases. A skipped restraint can hide
+a second component at an otherwise valid support, or even a whole node.
+If the import reports `ciiRestraintSkipped`, check each affected declaration
+before interpreting any differences.
+
+* A populated NODE with a blank or absent TYPE, a TYPE without a valid NODE,
+  or an unmapped type makes the support coverage uncertain. A slot with both
+  fields blank adds nothing. Fractional and nonnumeric IDs still fail parsing.
+* The same coverage problem applies when a restraint cannot be placed on
+  the imported pipe. Even a row count that agrees with the output XML
+  cannot establish that the sum covers all original supports.
+* The comparison excludes all sustained sums as sources of gravity in that
+  situation. The input restraint codes supply the assumed vertical axis.
+  Inspect the assumed orientation, especially if the missing type might have
+  determined it. A conflict or an X direction among excluded sums remains
+  visible as a diagnostic. The sums cannot supply evidence for inferring
+  friction or for a trial requiring confirmed Y-up.
+* Available rows still show differences under those assumptions. The
+  reference loads remain visible even when a sum is excluded. An explicit
+  zero-friction sensitivity remains a separate trial.
+
+The [regression examples](../web/tests/commercial-gaps.test.mjs) use invented
+types 8 and 11 at N20 and cover Y and Z fallback orientations. They assign
+no physical meaning to either code. Verifying their actual use requires an
+independent source for the original export.
+
 ### Exclude cases without a matching sustained state
 
 A pressure vector can be present in the input and still lack an operating
@@ -79,12 +140,14 @@ neither a gravity direction nor a pressure stretch sample. A sustained
 case can still stand alone when there is no operating owner.
 
 Gravity affects how the importer orients the model and how it interprets
-friction. The replay checks the proposed axis against the retained cases
-before any stress solve. A provisional conflict first
-requires a neutral check of case ownership. At most one oriented import
-and one final fallback follow. Each discards provisional notes and loads.
-When the only
-axis evidence disappears, the replay uses the input restraint codes and
+friction. The replay checks the proposed axis against the imported
+supports and the retained cases before any stress solve. The initial
+orientation is provisional. If an unmatched restraint supplied it or
+caused a conflict, the importer restarts with the remaining evidence.
+Each import checks the surviving support IDs again. A conflict between
+provisional directions can require a neutral check of case ownership,
+an oriented import and a final fallback. Each discards provisional notes
+and loads. When the only axis evidence disappears, the replay uses the input restraint codes and
 keeps the input friction unless the user selected the explicit sensitivity.
 It withholds rejected sources of the provisional axis, then rechecks
 cases without a reaction sum on the final friction basis. An unresolved
@@ -104,11 +167,202 @@ existing inference rules, without validating the reference settings.
 Open **Replay settings** above the results. The printable report shows the same evidence. The JSON preserves the numbers in `replayBasis` for both a baseline run and a trial run. These settings can affect every reported displacement. The replay uses numbered weight cases with optional hanger preset and a fully mapped pressure term if present. It excludes repeated terms, forces, imposed displacements, thermal loads and combinations from these two inferences.
 
 - Gravity uses the largest absolute component of the summed restraint forces in each eligible sustained report with a resultant. Conflicting directions stop the replay. Without a resultant the importer uses its restraint-code fallback. The comparison uses that same axis and flags the assumption for review. Check the signed sum in the export axes (N) against the actual load case. A nearly tied pair of components, reversed sign or very small resultant can still pick an axis. The selector does not verify the model weight.
+- For a gravity sum, every printed reaction needs a static support with the same node number after import. If even one row refers to a free, merged or absent node, the replay excludes the entire table from the sum. Open **Replay settings** to see the case and the first unmatched node. Matching forces and movements remain available. The [support coverage check](#check-the-sustained-reaction-table) also looks for missing reactions, even if all reports omit the same location.
 - The elongation diagnostic uses eligible operating or sustained cases with pressure. Check the supplied pressure and the displacement coverage. A skipped case with incomplete pressure data cannot contribute samples. The case rows give the pressure slot, contributing span count and upper median of axial elongation divided by closed-cylinder pressure strain. The upper median over **all spans pooled** above 0.5 turns on Bourdon. When the single-case choices disagree, the panel opens with a warning. Without a sample, pressure elongation defaults to off. The reference translations also enter the comparison, so their agreement is not an independent check of this choice.
 - The 2022 bend options use the CODE attribute on compared stress reports or their elements. XML comments and skipped stress cases supply no edition. Only explicit B31.3-2018 and B31.3-2022 are supported. Spacing around the hyphen is optional. Other standards, unsupported years, ambiguous labels and conflicting explicit editions stop the replay. An undated B31.3 table or missing CODE is listed separately. A dated report with a supported stress state supplies the bend options for the entire replay. An active case with motion only can still expose a conflicting or unsupported CODE. Its edition cannot select the bend options. Without any qualifying year, the default bend options remain in effect and the edition stays unknown. Check the printed options against the source job.
 - A difference such as `CASE 3 (EXP) L3=L1-L2` must assign the result to its own case number. A conflicting assignment withholds the difference and any dependent comparisons.
 
 These are consistency checks on the files. They cannot establish which settings were actually used in a commercial run. The public DEMO has invented reference values. L2 gives ΣF = (0, −3400, 0) N and an upper median of 9.20508 over six spans. L2 and L3 give no year. Keep the comparison on hold even though the stretch heuristic selected on. Run `node --test tests/commercial-case-isolation.test.mjs` from `web/` after rebuilding WASM to reproduce the controlled changes.
+
+To reproduce the support check in `web/tests/commercial-gravity-supports.test.mjs`, change the public DEMO L2 forces from −1,700 N in Y to −1,700 N in Z and replace N10 by the nonexistent N991. The comparison keeps N80 but reports an assumed axis. The JSON retains the unmatched restraint and has an empty `replayBasis.gravity`. With another supported sum, an unmatched table cannot veto its direction. These checks also cover a free node, merged node, connector and supported spring.
+
+### Pressure evidence after tangent joins
+
+A bend can absorb the whole next span when the tangent reaches the next
+node. Its printed displacement can still appear in the file after that
+node has ceased to exist as a separate point in the import. The baseline
+and trial now require both original endpoints to survive before using a
+pressure sample. **Import warnings and replay settings** counts excluded
+spans by case. The printable report and JSON include this note. Review
+`replayBasis.pressureStretch` for the surviving sample count.
+
+In the synthetic DEMO variant, set N20–N30 to 2500 mm, add a 2000 mm
+radius at N30 and keep only N30 and N40 in the L2 displacement report.
+The tangent absorbs N40. Changing only its printed DY from +0.12 to
+−0.09 mm previously changed the calculated operating X at N20 from
+2.03354 to 2.00801 mm. Both now give 2.00801 mm, identical to omitting
+the N40 reading. The pressure ratio is unavailable. The replay defaults
+to elongation off and requires confirmation of the source setting.
+Adding the intact N10–N20 sample still provides evidence. The 381 mm
+radius control retains N40 as a distinct node.
+
+The separate geometry diagnostic also excludes spans touching a virtual
+corner, with either endpoint order. It withholds the diagnostic when
+no other sample remains. Both paths retain the existing strain formula
+and decision rule. These invented displacements test data selection only.
+An operator must confirm the actual pressure option in the licensed job.
+
+From `web/` with current WASM and a production build, run
+`node --test tests/{commercial-pressure-nodes,commercial-benchmark-ui}.test.mjs`.
+
+### Check node identifiers before comparison
+
+Use positive node numbers for both pipe ends. The geometry reader now
+keeps the input warnings until it checks the endpoints. Input identifiers
+and vector numbers, and the node and element identifiers in paired
+output reports, must be integers in the written decimal notation.
+`20.000000` and `2e1` both give N20. `20.000000000000001` is rejected,
+even on a platform where that token rounds to 20. These checks do not
+change the precision of physical quantities or the XML blank marker.
+
+For a hanger, enter its NODE in the input export. A design report
+cannot supply that destination. A missing or nonpositive destination
+with entered hanger data stops both paired reviews and the trial, even
+when the combination omits H. Ordinary import warns with the input line.
+Check the skipped hanger before using that model. A record with only
+blank markers, whitespace in TAG or CNODE zero alone is treated as empty.
+An explicit zero NODE, load or quantity counts as entered data. These
+distinctions are conservative checks on the fields read here. Confirm
+how the actual exporter represents an unused slot before relying on it.
+
+Reproduce from `web/` with rebuilt WASM and the public DEMO.
+
+```sh
+node --test tests/commercial-{exact-ids,geometry-endpoints,hanger-node}.test.mjs
+node --test --test-name-pattern='hanger without a destination' tests/commercial-benchmark-ui.test.mjs
+```
+
+### Check bend stations
+
+In a paired XML review each node number must name one physical point.
+Check the BEND station angles and the two straight legs of the bend when
+an input line reports an ambiguous number. Reusing a pipe endpoint for
+a different point on the arc stops the stress comparison, trial and
+geometry diagnostic. Repeating a station at the same location is allowed.
+
+An absorbed tangent can join two source numbers. The comparison checks
+the final connection after processing both bends. Review any warning
+about a shared tangent. A force can reach the joined point while a
+separate displacement for the old number remains unmatched. If a nominal
+far angle lies beyond the modeled arc, a unique original corner number
+can still identify the pipe endpoint. Its station angle remains unconfirmed.
+
+For a virtual bend the corner number identifies the far tangent.
+Near and midpoint readings use the same angular resolution as the
+importer's chord builder, 0.00001 rad, and the same automatic midpoint
+marker. Other stations need their own displacement record. Check the
+unmatched counts even if the job names agree. On a synthetic 0.9° bend,
+the former half-degree midpoint search could return the 0.45° motion
+for locations from 0.1° to 0.9°. The regression checks both the endpoint
+and the missing readings. These are variations of the public DEMO.
+Confirm actual reporting conventions with a corresponding operator export.
+
+```sh
+node --test tests/commercial-station-ids.test.mjs
+node --test --test-name-pattern='bend review count' tests/commercial-benchmark-ui.test.mjs
+```
+
+### Directed bend ends
+
+For a virtual corner, the XML input must establish one incoming bend
+and one other incident run. The continuation can be recorded in either
+direction. Read its direction away from the corner when placing the
+midpoint and finding the bend plane. At a tee the program cannot choose
+an outlet by file order. If a model has active displacement reports but
+none of their named points exists in the solve, comparison stops. A
+stress-only alternative cannot supply those movements or trigger this
+check on its own.
+
+The static comparison can reconstruct a missing near-tangent stress
+from the printed stress and end forces at the inlet. Both reports must
+identify the same directed pair uniquely. At the far end, the existing
+member-end check must confirm the arc side and distance. Without that
+evidence the run comparison uses printed stations only. Read **Case
+notes and unmatched records** for the affected pairs. A valid motion at
+another station remains available.
+
+Public DEMO variants exercise the following cases.
+
+- Reverse the outlet and its delta. The 22.5°, 45° and 67.5° midpoints
+  agree with the automatic marker in their respective bends.
+- Insert N20–N92 beside the bend N20–N30. Reordering the stress and
+  force tables previously changed the N20–N30 reference from 16 to
+  105.80612 MPa. Both orders now give 16 MPa. The calculated value
+  remains 19.38678 MPa.
+- Use a 381 mm radius and lower the printed stress on N20–N30 to 1 MPa
+  to expose extrapolation. A 300 mm outlet yields a straight fallback.
+  For 380 and 382 mm outlets N91 still supplies motion but the tangent
+  distances disagree. These three comparisons retain 1 MPa. For 381,
+  390 and 2000 mm outlets the confirmed arc permits reconstruction.
+
+These synthetic values check station identity and reporting. Run
+`node --test tests/{commercial-bend-direction,commercial-bend-match,commercial-active-reports,commercial-benchmark-ui}.test.mjs`
+from `web/` with current WASM and a production build.
+
+### Match reported nodes to the input
+
+A printed number alone cannot identify an internally generated mesh point.
+Only pipe endpoints and stations on bends named by the input can supply
+physical matches. Virtual near and midpoint readings still use the original
+bend declaration. Read **Case notes and unmatched records** for missing
+motions. A comparison
+with no common displacement numbers stops before solving the trial.
+
+In a public DEMO variant a load on N30 expands a bend into chords.
+The mesh then uses N90 for the near tangent. Replacing N50 by N90 only
+in the output used to supply a displacement from that tangent. Naming
+N90 as a physical 45° station in the input instead gives it a legitimate
+motion and two adjacent sections. The tests exercise both arrangements,
+including a change confined to one sustained report. The unrecognized
+number cannot introduce a section boundary in the other operating and
+expansion cases. The same rule applies to an inferred reducer midpoint.
+
+Reproduce with the release WASM and production build in `web/`.
+
+```sh
+node --test tests/commercial-generated-ends.test.mjs
+node --test --test-name-pattern='generated tangent' tests/commercial-benchmark-ui.test.mjs
+```
+
+### Check restraint placement
+
+Check the source and resolved nodes in the import warnings before using
+an axis. A restraint or hanger may map to a node that disappears when
+the last degenerate segment is removed. A surviving merged alias is
+valid. A partial CNODE link with a missing end stops import. Deleting
+the link would incorrectly release its other end.
+
+For comparison and trial, a lost declaration (`ciiRestraintSkipped`),
+an omitted oblique direction (`ciiSkewed`) or an unresolved connection
+treated as grounded or ignored (`ciiConnected`) excludes all sustained
+reaction sums from axis selection. These input changes can affect every
+load case. Check the assumed axis against the job. The bilateral guide
+trial requires complete placement. Individual printed reactions can
+still be compared with a recorded assumption. The review stays on hold.
+
+In the synthetic DEMO test, move the two L2 forces to −1,700 N each
+along Z. Add an isolated zero-length N90–N100 run and an anchor at N100.
+L2 then has no usable gravity sum even if the output has no N100 row.
+Screen, JSON and print retain the reason. Run the following in `web/`
+with rebuilt WASM.
+
+```sh
+node --test tests/commercial-restraint-cleanup.test.mjs tests/commercial-skew.test.mjs
+```
+
+### Read the signed gravity evidence
+
+`replayBasis.gravityConvention` fixes the meaning of each `gravity` row. `resultantN` is the signed sum of the forces **applied by the pipe to its restraints** (`onRestraint`), in newtons (`N`) along the original CAESAR II global X, Y and Z axes (`caesarGlobalXYZ`). These are the export axes before any rotation to plant Z-up. `caseNumber` identifies the sustained case and `restraints` counts printed reaction rows, including separate components at the same node.
+
+When an axis is selected, `diagnostics` describes the same unrounded sum used by the selector.
+
+- `positiveVertical` is true for an upward resultant along the selected positive axis. If weight dominates with the usual positive-up convention, the pipe loads its restraints downward and this component is expected to be negative. A positive value warrants checking the force convention, the load case and the report coverage. The sign alone does not establish a calculation error.
+- `transverseAxes` lists the other axes with absolute components above the selector's existing 10⁻⁸ N cutoff. Check their signed values in `resultantN`. Small residuals can reflect printed precision.
+- `tiedAxes` lists every axis sharing the exact largest absolute component, including the selected axis. It is empty for a unique maximum. Rounded displays can make unequal components look tied. An exact tie keeps the existing last-maximum choice in X, Y, Z order.
+
+For example, a synthetic sum of (0, −3400, +3400) N selects Z, marks the sign positive, lists Y as transverse and lists Y and Z as tied. These diagnostics do not change axis selection or acceptance. A row with `axis: null` has no diagnostics and supplies no direction. Older reports may omit both the convention and diagnostics.
+
+In **Replay settings**, the panel opens automatically for a positive vertical component, a transverse component above the selector cutoff or an exact tie. Read each signed sum at full numerical precision in the panel or print report. For example, the public DEMO test changes L2 to (0, −3400, 3400) N. Y and Z tie and the selector keeps Z. Reducing Z to 3399.999999 N selects Y. In both cases check the original load case before interpreting differences. The diagnostic keeps a null verdict. Neither example establishes the orientation of a real job.
 
 ## Compare report coverage
 

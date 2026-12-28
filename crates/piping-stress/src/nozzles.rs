@@ -1688,6 +1688,9 @@ pub fn check_vessel_nozzles(
                 continue;
             }
             if let Some(node) = solved_net.nodes.iter_mut().find(|n| n.id == spec.node_id) {
+                if net.stress_data.has_directional_override(spec.node_id) {
+                    return Err(format!("Nozzle flexibility at N{} would replace an explicit directional restraint. Review the support first.", spec.node_id));
+                }
                 node.support = k.to_support_kind();
                 flexible.insert(spec.node_id);
             }

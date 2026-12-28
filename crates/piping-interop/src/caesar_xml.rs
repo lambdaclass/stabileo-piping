@@ -349,6 +349,29 @@ fn line_of(text: &str, offset: usize) -> usize {
     text[..offset.min(text.len())].matches('\n').count() + 1
 }
 
+/// A finite decimal can round to an integer in binary64 or underflow to zero.
+/// Check the source digits as well as the existing range. The exponent must
+/// shift every nonzero digit out of the fractional part.
+fn exact_id(text: &str, value: f64) -> bool {
+    if value.fract() != 0.0 || value.abs() > u32::MAX as f64 {
+        return false;
+    }
+    let text = text.trim();
+    let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    let places = mantissa.split_once('.').map_or(0, |(_, s)| s.len());
+    let Some(zeros) = mantissa
+        .bytes()
+        .rev()
+        .filter(u8::is_ascii_digit)
+        .position(|d| d != b'0')
+    else {
+        return true; // A zero mantissa remains zero for any exponent.
+    };
+    exponent
+        .parse::<i64>()
+        .is_ok_and(|shift| shift >= places as i64 - zeros as i64)
+}
+
 /// Check only the numeric attributes used on this record. Missing attributes and the
 /// finite XML blank marker retain their normal meaning in `given`. In particular, a
 /// corrupt pressure must never inherit the previous pressure or become zero.
@@ -373,9 +396,7 @@ fn check_input_numbers(text: &str, row: &XmlElement, keys: &[&str]) -> Result<()
                 | "NUMBER"
                 | "TYPE"
         );
-        if finite_number(value).is_some_and(|v| {
-            !discrete || is_blank(v) || (v.fract() == 0. && v.abs() <= u32::MAX as f64)
-        }) {
+        if finite_number(value).is_some_and(|v| !discrete || is_blank(v) || exact_id(value, v)) {
             continue;
         }
         return Err(format!(
@@ -618,10 +639,15 @@ pub fn parse_caesar_input_xml_with(
     text: &str,
     options: CaesarXmlOptions,
 ) -> Result<CiiRaw, String> {
-    input_model(text, &parse_xml(text)?, options)
+    input_model(text, &parse_xml(text)?, options, false)
 }
 
-fn input_model(text: &str, root: &XmlElement, options: CaesarXmlOptions) -> Result<CiiRaw, String> {
+fn input_model(
+    text: &str,
+    root: &XmlElement,
+    options: CaesarXmlOptions,
+    paired_review: bool,
+) -> Result<CiiRaw, String> {
     if root.name != "CAESARII" || root.attr("XML_TYPE") != Some("Input") {
         return Err("Not a CAESAR II XML input export".into());
     }
@@ -725,12 +751,19 @@ fn input_model(text: &str, root: &XmlElement, options: CaesarXmlOptions) -> Resu
             let mut block = Vec::new();
             for r in restraints {
                 let node = node_number(r, "NODE");
-                let Some(xml_type) = given(r, "TYPE").map(|t| t.round() as i32) else {
-                    continue;
-                };
+                // Empty slots have neither a node nor a type. A partial
+                // declaration cannot establish coverage of a reaction sum.
+                let kind = given(r, "TYPE");
                 if node == 0 {
+                    if let Some(kind) = kind {
+                        restraint_codes_skipped.push(format!("missing NODE for TYPE {kind}"));
+                    }
                     continue;
                 }
+                let Some(xml_type) = kind.map(|t| t.round() as i32) else {
+                    restraint_codes_skipped.push(format!("{node} TYPE missing"));
+                    continue;
+                };
                 let Some(code) = restraint_code(xml_type) else {
                     restraint_codes_skipped.push(format!("{node} TYPE {xml_type}"));
                     continue;
@@ -917,6 +950,24 @@ fn input_model(text: &str, root: &XmlElement, options: CaesarXmlOptions) -> Resu
                             connecting_node: node_number(child, "CNODE"),
                             tag: child.attr("TAG").unwrap_or("").to_string(),
                         });
+                    } else if ["NODE", "COLD_LOAD", "HOT_LOAD", "NUM_HGR"]
+                        .iter()
+                        .any(|key| given(child, key).is_some())
+                        || given(child, "CNODE").is_some_and(|v| v != 0.0)
+                        || child.attr("TAG").is_some_and(|tag| !tag.trim().is_empty())
+                    {
+                        // A zero load is data. CNODE = 0 alone means no link, as in node_number.
+                        // A dropped spring changes stiffness even in cases without an H term.
+                        let line = line_of(text, child.offset);
+                        let reason = "HANGER data requires a positive NODE.";
+                        if paired_review {
+                            return Err(format!("CAESAR II XML input line {line}: {reason}"));
+                        }
+                        raw.format_warnings.push(ImportWarning::new(
+                            "ciiRestraintSkipped",
+                            format!("{reason} Hanger skipped."),
+                            Some(line),
+                        ));
                     }
                 }
                 "ALLOWABLESTRESS" => {
@@ -1405,7 +1456,7 @@ pub fn geometry_reference_with_loads(
     output: &str,
 ) -> Result<(CaesarOutput, Vec<ImportWarning>, ReviewLoads), String> {
     let mut loads = ReviewLoads::default();
-    let (mut raw, mut result, _) =
+    let (raw, mut result, _) =
         read_pair(input, output, CaesarXmlOptions::default(), true, Some(&mut loads))?;
     result
         .cases
@@ -1417,8 +1468,16 @@ pub fn geometry_reference_with_loads(
     {
         return Err("Unreadable load case in geometry comparison.".into());
     }
-    let warnings = std::mem::take(&mut raw.format_warnings);
-    loads.import(raw)?;
+    // Import checks source layout warnings, including missing pipe endpoints.
+    // Preserve the original diagnostics for both validation and the geometry reader.
+    let mut warnings = raw.format_warnings.clone();
+    let imported = loads.import(raw)?;
+    warnings.extend(
+        imported
+            .warnings
+            .into_iter()
+            .filter(|w| w.code == "ciiBendStationReview"),
+    );
     Ok((result, warnings, loads))
 }
 
@@ -1444,7 +1503,7 @@ fn read_pair(
     }
     let source = parse_xml(input)?;
     review::check_model(&source)?;
-    let mut raw = input_model(input, &source, options)?;
+    let mut raw = input_model(input, &source, options, true)?;
     if let Some(loads) = loads {
         *loads = ReviewLoads::read(source.child("PIPINGMODEL").ok_or("Missing PIPINGMODEL")?)?;
     }

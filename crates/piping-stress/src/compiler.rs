@@ -332,6 +332,8 @@ fn plan_offset(net: &PipingNetwork) -> Option<[f64; 2]> {
 /// Catch stale pressure and temperature inputs before merging case values with defaults.
 fn validate_overrides(net: &PipingNetwork, opts: &StressOptions) -> Result<(), String> {
     piping_ir::validate::validate_operating_cases(net)?;
+    piping_ir::validate::validate_support_targets(net)?;
+    piping_ir::validate::validate_bend_owners(net)?;
     if opts.use_nonlinear_contact {
         net.validate_line_stop_stiffness()?;
     } else {
@@ -347,6 +349,21 @@ fn validate_overrides(net: &PipingNetwork, opts: &StressOptions) -> Result<(), S
         }
         Ok(())
     };
+    for (&id, &n) in &opts.flanged_bend_ends {
+        if n > 2 {
+            return Err(format!("E{id}: flangedBendEnds must be 0, 1 or 2 (got {n})"));
+        }
+        if let Some(section) = net.stress_data.sections.get(&id) {
+            // Zero is also the default for an omitted count on a generated bend.
+            // Imported chords always take their count from the section.
+            let declared = section.bend_flanged_ends;
+            if (declared > 0 || section.bend_arc.is_some()) && declared != n {
+                return Err(format!(
+                    "E{id}: flangedBendEnds {n} conflicts with section bendFlangedEnds {declared}"
+                ));
+            }
+        }
+    }
     check("edgePressuresPa", &opts.edge_pressures_pa)?;
     check("edgeTemperaturesC", &opts.edge_temperatures_c)?;
     for (field, cases) in [
@@ -922,8 +939,8 @@ pub(crate) fn compile_frame(
         let declared = opts
             .flanged_bend_ends
             .get(&re_in.edge.id)
-            .map(|&n| (n.min(2), "declared in flanged_bend_ends"))
-            .or(re_in.bend_flanged_ends.map(|n| (n.min(2), "declared by the imported bend record")));
+            .map(|&n| (n, "declared in flanged_bend_ends"))
+            .or(re_in.bend_flanged_ends.map(|n| (n, "declared by the imported bend record")));
         let flanged_ends = declared.map_or(rigid_ends.len() as u8, |(n, _)| n);
         let miter = match net.stress_data.miter_bends.get(&re_in.edge.id) {
             None => None,
@@ -1269,7 +1286,7 @@ pub(crate) fn compile_frame(
                 let k_flex = entered_bend_k(re, k_flex, re.edge.from, &mut warnings);
                 edge_bend_factors[idx] = (k_flex, i_in, i_out);
                 edge_sif_source[idx] = SifSource::Bend {
-                    flanged_ends: re.bend_flanged_ends.unwrap_or(0).min(2),
+                    flanged_ends: re.bend_flanged_ends.unwrap_or(0),
                 };
                 accepted_bend_radii[idx] = Some(arc.radius_m);
                 AcceptedBend {
@@ -1326,6 +1343,25 @@ pub(crate) fn compile_frame(
     let mut edge_idx_by_id: HashMap<EdgeId, usize> = HashMap::with_capacity(resolved_edges.len());
     for (idx, re) in resolved_edges.iter().enumerate() {
         edge_idx_by_id.insert(re.edge.id, idx);
+    }
+    // A declared radius can fall back to a straight corner. Check the geometry
+    // actually compiled, including physical chords of imported bends.
+    let require_bend = |id: EdgeId, field: &str| -> Result<(), String> {
+        let Some(&idx) = edge_idx_by_id.get(&id) else {
+            return Err(format!("{field} references unknown edge E{id}"));
+        };
+        if accepted_bend_radii[idx].is_none() {
+            return Err(format!("E{id}: {field} requires a modeled bend on this edge"));
+        }
+        Ok(())
+    };
+    for &id in opts.flanged_bend_ends.keys() {
+        require_bend(id, "flangedBendEnds")?;
+    }
+    for (&id, section) in &net.stress_data.sections {
+        if section.bend_flanged_ends > 0 {
+            require_bend(id, "section bendFlangedEnds")?;
+        }
     }
     if opts.enable_tee_fittings {
         let node_coords_btree: BTreeMap<usize, [f64; 3]> =

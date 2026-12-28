@@ -10,7 +10,7 @@ use piping_api::{
 use piping_hydraulics::{solve_hydraulics, HydraulicOptions};
 use piping_interop::{
     detect_and_import, export_pcf, generate_bom, render_bom_csv, render_bom_markdown,
-    render_isometric_svg, ImportFormat, ImportSummary, ImportWarning, IsometricSheetOptions,
+    ImportFormat, ImportSummary, ImportWarning, IsometricSheetOptions,
 };
 use piping_ir::{
     validate_network, Fluid, MaterialSpec, NodeId, ObstacleBox, OperatingCondition, PipingNetwork,
@@ -23,7 +23,7 @@ use piping_optimize::{
 use piping_stress::dynamics::{solve_modal_piping, ModalOptions};
 use piping_stress::nozzles::VesselNozzleSpec;
 use piping_stress::springs::MAX_VARIABILITY;
-use piping_stress::{design_spring_hangers, solve_stress, StressOptions};
+use piping_stress::{design_spring_hangers, StressOptions};
 use piping_thermal::{solve_thermal, ThermalOptions};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -128,6 +128,42 @@ pub fn load_example_bundle_json(name: &str) -> String {
     }))
 }
 
+// Keep the workbench's network JSON stable for comparisons and fingerprints.
+// Object keys inside evaluation follow the result structs' declaration order.
+// Serialize the tables and Markdown directly, without building a second copy
+// of all results in serde_json::Value.
+fn evaluation_response(
+    network: &PipingNetwork,
+    evaluation: &piping_optimize::CoupledEvaluation,
+    report: &str,
+) -> String {
+    #[derive(serde::Serialize)]
+    struct Bundle<'a> {
+        evaluation: &'a piping_optimize::CoupledEvaluation,
+        network: Value,
+        report: &'a str,
+    }
+
+    #[derive(serde::Serialize)]
+    struct Success<'a> {
+        status: &'static str,
+        data: Bundle<'a>,
+    }
+
+    serde_json::to_value(network)
+        .and_then(|network| {
+            serde_json::to_string(&Success {
+                status: "ok",
+                data: Bundle {
+                    evaluation,
+                    network,
+                    report,
+                },
+            })
+        })
+        .unwrap_or_else(|err| err_response(format!("Failed to serialize response: {err}"), None))
+}
+
 /// Validate a `PipingNetwork` JSON document, run coupled evaluation with optional
 /// `CoupledConstraints` JSON (defaulting when empty or `"{}"`), and render the Markdown report.
 #[wasm_bindgen]
@@ -161,11 +197,7 @@ pub fn evaluate_network_json(network_json: &str, constraints_json: &str) -> Stri
     };
     let report = render_markdown_report(&network, &evaluation);
 
-    ok_response(json!({
-        "network": network,
-        "evaluation": evaluation,
-        "report": report,
-    }))
+    evaluation_response(&network, &evaluation, &report)
 }
 
 /// Auto-detect and import a piping file dropped in the browser (JSON `PipingNetwork`,
@@ -193,6 +225,55 @@ struct ImportTextOptions {
     workbench_hydraulics: bool,
 }
 
+// Flatten keeps pairs until StressCase can reject duplicate node keys. A
+// serde_json::Value would silently keep only the last vector for that node.
+// Keep each parse error with its candidate: only an absent "network" allows
+// falling back to "data.network", and a valid direct network wins over both.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JsonImport {
+    #[serde(default)]
+    command: Value,
+    #[serde(default)]
+    import_format: Value,
+    #[serde(flatten, deserialize_with = "read_network")]
+    direct: Result<PipingNetwork, String>,
+    #[serde(flatten)]
+    bundle: NetworkBundle,
+    #[serde(flatten)]
+    response: Option<NetworkResponse>,
+}
+
+#[derive(Deserialize)]
+struct NetworkBundle {
+    #[serde(default, deserialize_with = "read_present_network")]
+    network: Option<Result<PipingNetwork, String>>,
+}
+
+#[derive(Deserialize)]
+struct NetworkResponse {
+    data: NetworkData,
+}
+
+// Require an object here: the old /data/network lookup never followed arrays.
+#[derive(Deserialize)]
+struct NetworkData {
+    #[serde(flatten)]
+    bundle: NetworkBundle,
+}
+
+fn read_network<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Result<PipingNetwork, String>, D::Error> {
+    Ok(PipingNetwork::deserialize(de).map_err(|err| err.to_string()))
+}
+
+fn read_present_network<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<Result<PipingNetwork, String>>, D::Error> {
+    read_network(de).map(Some)
+}
+
 /// [`import_text_and_solve_json`] with options as JSON (`{"inferB169Reducers": bool}`).
 #[wasm_bindgen]
 pub fn import_text_and_solve_with_options_json(content: &str, options_json: &str) -> String {
@@ -212,20 +293,18 @@ pub fn import_text_and_solve_with_options_json(content: &str, options_json: &str
         Vec<ImportWarning>,
         Option<ImportSummary>,
     ) = if trimmed.starts_with('{') {
-        let parsed: Value = match serde_json::from_str(trimmed) {
+        let parsed: JsonImport = match serde_json::from_str(trimmed) {
             Ok(v) => v,
             Err(err) => return err_response(format!("Invalid JSON input: {err}"), None),
         };
-        stress_review = parsed.get("command").and_then(Value::as_str) == Some("compareWeldingTees")
-            || parsed.get("importFormat").and_then(Value::as_str) == Some("stress");
-        let net_res = serde_json::from_value::<PipingNetwork>(parsed.clone()).or_else(|direct_err| {
-            if let Some(inner) = parsed.get("network") {
-                serde_json::from_value::<PipingNetwork>(inner.clone())
-            } else if let Some(inner) = parsed.pointer("/data/network") {
-                serde_json::from_value::<PipingNetwork>(inner.clone())
-            } else {
-                Err(direct_err)
-            }
+        stress_review = parsed.command.as_str() == Some("compareWeldingTees")
+            || parsed.import_format.as_str() == Some("stress");
+        let net_res = parsed.direct.or_else(|direct_err| {
+            parsed
+                .bundle
+                .network
+                .or_else(|| parsed.response.and_then(|response| response.data.bundle.network))
+                .unwrap_or(Err(direct_err))
         });
         match net_res {
             Ok(net) => ("json".to_string(), net, Vec::new(), None),
@@ -566,7 +645,7 @@ pub fn render_isometric_svg_json(network_json: &str, options_json: &str) -> Stri
         Err(err) => return err_response(format!("Invalid network JSON: {err}"), None),
     };
     let trimmed = options_json.trim();
-    let mut options: IsometricSheetOptions = if trimmed.is_empty() || trimmed == "{}" {
+    let options: IsometricSheetOptions = if trimmed.is_empty() || trimmed == "{}" {
         IsometricSheetOptions::default()
     } else {
         match serde_json::from_str(trimmed) {
@@ -574,19 +653,10 @@ pub fn render_isometric_svg_json(network_json: &str, options_json: &str) -> Stri
             Err(err) => return err_response(format!("Invalid isometric options JSON: {err}"), None),
         }
     };
-    if options.edge_ratios.is_empty() {
-        if let Ok(stress) = solve_stress(&network, &StressOptions::default()) {
-            for e in &stress.edges {
-                options.edge_ratios.insert(e.edge_id, e.governing_ratio);
-            }
-        }
-    }
-    let svg = render_isometric_svg(&network, &options);
-    ok_response(json!({
-        "svg": svg,
-        "sheetWidthMm": piping_interop::isometric::SHEET_WIDTH,
-        "sheetHeightMm": piping_interop::isometric::SHEET_HEIGHT,
-        "options": options,
+    serialize_response(execute(Command::RenderIsometricSvg {
+        network,
+        options,
+        include_stress_ratios: true,
     }))
 }
 
@@ -772,6 +842,78 @@ mod tests {
     }
 
     #[test]
+    fn evaluation_wire_matches_the_complete_value_envelope() {
+        let mut net = piping_api::pump_to_vessel_example();
+        let mut eval = evaluate_coupled(&net, &CoupledConstraints::default()).unwrap();
+        let report = render_markdown_report(&net, &eval);
+        let compare = |network: &PipingNetwork,
+                       evaluation: &piping_optimize::CoupledEvaluation,
+                       report: &str| {
+            let previous = ok_response(json!({
+                "network": network, "evaluation": evaluation, "report": report,
+            }));
+            let actual = evaluation_response(network, evaluation, report);
+            // Parsing compares all fields and preserves array order. Comparing
+            // lengths too catches an extra repeated key masked by JSON parsing.
+            assert_eq!(actual.len(), previous.len());
+            let suffix = r#","network":"#;
+            assert_eq!(
+                &actual[actual.rfind(suffix).unwrap()..],
+                &previous[previous.rfind(suffix).unwrap()..]
+            );
+            let parsed = parse_ok(&actual);
+            assert_eq!(parsed, parse_ok(&previous));
+            parsed
+        };
+        compare(&net, &eval, &report);
+
+        // Exercise the serializer in isolation, without solving a nonfinite model.
+        net.fluid.property_model = Some(
+            serde_json::from_value(json!({
+                "kind": "table", "points": [{"temperatureC": 20.0, "densityKgM3": 998.2,
+                    "dynamicViscosityPaS": 0.001, "vaporPressurePa": 2338.0,
+                    "specificHeatJKgK": 4180.0}]
+            }))
+            .unwrap(),
+        );
+        eval.thermal = None;
+        eval.temperature_maps.clear();
+        eval.max_velocity_m_s = f64::NAN;
+        eval.min_pressure_pa = f64::NEG_INFINITY;
+        eval.estimated_cost_usd = f64::INFINITY;
+        eval.stress.max_ratio = -0.0;
+        eval.stress.max_sl_ratio = f64::from_bits(1);
+        let data = compare(&net, &eval, "Escaped \"Δ\"\n\\");
+        let e = &data["evaluation"];
+        assert!(e.get("thermal").is_none() && e.get("temperatureMaps").is_none());
+        for field in ["maxVelocityMS", "minPressurePa", "estimatedCostUsd"] {
+            assert_eq!(e.get(field), Some(&Value::Null));
+        }
+        assert_eq!(
+            e["stress"]["maxRatio"].as_f64().unwrap().to_bits(),
+            (-0.0_f64).to_bits()
+        );
+        assert_eq!(e["stress"]["maxSlRatio"].as_f64().unwrap().to_bits(), 1);
+        let point = &data["network"]["fluid"]["propertyModel"]["points"][0];
+        assert_eq!(point["densityKgM3"], 998.2);
+        assert_eq!(point["specificHeatJKgK"], 4180.0);
+    }
+
+    #[test]
+    fn evaluation_wire_rejects_duplicate_input_fields_before_solving() {
+        let net = serde_json::to_string(&piping_api::pump_to_vessel_example()).unwrap();
+        let duplicate = net.replacen('{', r#"{"name":"second","#, 1);
+        let raw = evaluate_network_json(&duplicate, "{}");
+        let response: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(response["status"], "error");
+        assert!(response["message"]
+            .as_str()
+            .unwrap()
+            .contains("duplicate field"));
+        assert!(response.get("data").is_none());
+    }
+
+    #[test]
     fn evaluate_network_json_handles_default_and_custom_constraints() {
         let net = piping_api::pump_to_vessel_example();
         let net_json = serde_json::to_string(&net).unwrap();
@@ -863,6 +1005,79 @@ mod tests {
             assert_eq!(out["details"]["format"], "stress");
             assert!(out["details"].get("evaluation").is_none());
         }
+    }
+
+    #[test]
+    fn json_import_rejects_duplicate_case_vectors_before_solving() {
+        let mut net = serde_json::to_value(piping_api::pump_to_vessel_example()).unwrap();
+        let case = net["conditions"][0]["id"].as_str().unwrap().to_string();
+        for field in ["loads", "movements"] {
+            net["stressData"]["cases"][&case] = json!({(field): "VECTORS"});
+            for other in ["3", "03", r"\u0033"] {
+                let raw = net.to_string().replace(
+                    r#""VECTORS""#,
+                    &format!(r#"{{"3":[1,0,0,0,0,0],"{other}":[0,0,0,0,0,0]}}"#),
+                );
+                for file in [
+                    raw.clone(),
+                    format!(r#"{{"network":{raw}}}"#),
+                    format!(r#"{{"data":{{"network":{raw}}}}}"#),
+                ] {
+                    let out: Value =
+                        serde_json::from_str(&import_text_and_solve_with_options_json(&file, "{}"))
+                            .unwrap();
+                    assert_eq!(out["status"], "error", "{field} / {other}");
+                    let why = out["message"].as_str().unwrap();
+                    assert!(
+                        why.contains("Duplicate stress case vector for N3"),
+                        "{field} / {other} / {why}"
+                    );
+                    assert!(out.get("details").is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn json_import_preserves_network_precedence_and_errors() {
+        let mut direct = serde_json::to_value(piping_api::pump_to_vessel_example()).unwrap();
+        let case = direct["conditions"][0]["id"].as_str().unwrap().to_string();
+        direct["stressData"]["cases"][&case] = json!({
+            "loads": {"3": [1, 0, 0, 0, 0, 0]},
+            "movements": {"3": [null, null, null, null, null, null]}
+        });
+        let mut nested = direct.clone();
+        direct["name"] = json!("direct");
+        nested["name"] = json!("bundle");
+        let import = |file: &Value| parse_ok(&import_text_and_solve_json(&file.to_string()));
+        let mut file = json!({"data":{"network":direct}});
+        let selected = import(&file);
+        assert_eq!(selected["network"]["name"], "direct");
+        assert_eq!(
+            selected["network"]["stressData"]["cases"][&case]["loads"]["3"][0],
+            1.0
+        );
+        file["network"] = nested.clone();
+        assert_eq!(import(&file)["network"]["name"], "bundle");
+        direct["network"] = nested;
+        assert_eq!(import(&direct)["network"]["name"], "direct");
+        file["network"] = Value::Null;
+        for invalid in [file, json!({"data":[direct]})] {
+            let out: Value =
+                serde_json::from_str(&import_text_and_solve_json(&invalid.to_string())).unwrap();
+            assert!(out["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Failed to parse PipingNetwork JSON:"));
+        }
+        let repeated = format!(r#"{{"network":null,"network":null,"data":{{"network":{direct}}}}}"#);
+        let out: Value = serde_json::from_str(&import_text_and_solve_json(&repeated)).unwrap();
+        assert_eq!(out["status"], "error");
+        let out: Value = serde_json::from_str(&import_text_and_solve_json("{")).unwrap();
+        assert!(out["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Invalid JSON input:"));
     }
 
     #[test]
@@ -1128,6 +1343,7 @@ pub fn caesar_geometry_reference(input: &str, output: &str) -> String {
         "loadCoverage": {
             "T": loads.temperatures, "P": loads.pressures, "D": loads.movements, "F": loads.forces
         },
+        "bendStationReviewCount": warnings.iter().filter(|w| w.code == "ciiBendStationReview").count(),
         "jobUnknown": warnings.iter().any(|w| w.code == "ciiXmlJobUnknown")
     }))
 }

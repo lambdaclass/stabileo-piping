@@ -2,7 +2,7 @@ import { strainerDeclaration, type Strainer } from "./strainer.ts";
 import { pumpDeclaration, pumpDrawing, type PumpDeclaration } from "./pump-declaration.ts";
 import { lineSpec, drawingRegisters, type LineSpec } from "./line-spec.ts";
 import { checkStopRates } from "./line-stop-input.ts";
-import { pruneStressData } from "./stress-data.ts";
+import { normalizeStressTargets, projectStressData, pruneStressData } from "./stress-data.ts";
 
 export type Vec3 = [number, number, number];
 
@@ -1556,11 +1556,26 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       };
     }),
   };
-  const stressDataRaw = netRaw.stressData ?? netRaw.stress_data;
+  // A saved calculation from an older engine may have used only the
+  // lower edge ID. The discarded bend properties cannot be recovered.
+  const bendsByNode = new Map<number, number>();
+  for (const edge of network.edges) {
+    if (edge.kind.kind !== "pipe" || (edge.kind.bendRadiusM ?? 0) <= 0) continue;
+    const prior = bendsByNode.get(edge.to);
+    if (prior !== undefined) {
+      throw Error(`N${edge.to}: E${prior} and E${edge.id} both declare a bend. Keep the radius and bend properties on one incoming pipe only.`);
+    }
+    bendsByNode.set(edge.to, edge.id);
+  }
+  const stressDataRaw = projectStressData(netRaw);
   if (stressDataRaw && typeof stressDataRaw === "object" && !Array.isArray(stressDataRaw)) {
     // Files saved before runs were pruned on deletion can carry data of runs and points that
     // are gone, which the next run or point given the same id would take.
     network.stressData = structuredClone(stressDataRaw) as StressModelData;
+  }
+  const constraints = asRec(asRec(root.solvedBy).constraints);
+  normalizeStressTargets(network, asRec(constraints.stressOptions).flangedBendEnds);
+  if (network.stressData) {
     // Inline masses only exist in new files. Never silently discard a stale load.
     const spans = network.stressData.inlineComponents;
     if (spans !== undefined) {

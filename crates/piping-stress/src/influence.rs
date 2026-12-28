@@ -126,10 +126,15 @@ pub fn sustained_influence(
     candidates: &[NodeId],
 ) -> Result<SustainedInfluence, InfluenceError> {
     net.reject_line_stop_stiffness("The linear support influence study")?;
+    piping_ir::validate::validate_support_targets(net)?;
     let mut freed = net.clone();
     for &id in candidates {
         let node = freed.nodes.iter_mut().find(|n| n.id == id).ok_or(InfluenceError::UnknownCandidate(id))?;
         node.support = SupportKind::Free;
+        // Only the released copy loses the candidate's directional restraints.
+        freed.stress_data.guide_stops.remove(&id);
+        freed.stress_data.fixed_dofs.remove(&id);
+        freed.stress_data.one_way_dofs.remove(&id);
     }
     let mut linear = opts.clone();
     linear.use_nonlinear_contact = false;

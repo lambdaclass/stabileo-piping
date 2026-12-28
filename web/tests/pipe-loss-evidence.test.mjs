@@ -13,7 +13,12 @@ async function example(reverse = false) {
   const {network} = JSON.parse(read("../../docs/examples/cooling-water-straight.json"));
   const pipe = network.edges.find(e => e.id === 2);
   pipe.hydraulicData.temperatureC = 120;
-  if (reverse) [pipe.from,pipe.to] = [pipe.to,pipe.from];
+  if (reverse) {
+    [pipe.from,pipe.to] = [pipe.to,pipe.from];
+    // The bend belongs to the pipe arriving at its corner. E8 already owns the one at N2.
+    delete pipe.kind.bendRadiusM;
+    delete pipe.kind.bend_radius_m;
+  }
   return (await engine.importText(JSON.stringify({network}))).bundle;
 }
 const edge = bundle => bundle.evaluation.hydraulics.edges.find(e => e.edgeId === 2);

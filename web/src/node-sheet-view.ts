@@ -69,7 +69,7 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
     commit.disabled = !!issue || !review.changes.size;
   }
 
-  function renderPreview() {
+  function renderPreview(resetScroll = true) {
     const { changes, failures, moves } = review;
     const ids = [...failures.keys(), ...Array.from(changes.keys()).filter(id => !failures.has(id))];
     preview.hidden = !ids.length;
@@ -103,6 +103,14 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
         field.append(changed);
         fields.append(field);
       });
+      const from = sheet.byId.get(id)!.support, to = changes.get(id)?.support;
+      if (!errors && (from.kind === "guide" || from.kind === "lineStop") &&
+          (to?.kind === "lineStop" || to?.kind === "guide") && to.kind !== from.kind) {
+        const gap = document.createElement("span");
+        const direction = to.kind === "guide" ? "axial → lateral" : "lateral → axial";
+        gap.textContent = "Gap direction " + direction + " · " + after[supportColumn + 1] + " mm";
+        fields.append(gap);
+      }
       if (!errors) for (const move of moves) if (id === move.from) {
         const centre = document.createElement("span");
         const point = (v: number[]) => "(" + v.map(x => +x.toPrecision(10)).join(", ") + ")";
@@ -124,7 +132,7 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
       };
       list.append(row);
     }
-    list.scrollTop = 0;
+    if (resetScroll) list.scrollTop = 0;
   }
 
   function highlight() {
@@ -182,11 +190,14 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
     recovery.changed(draft);
     previewPage = 0;
     if (preview.hidden || target) preview.open = true;
-    renderPreview();
+    // Resetting scrollTop can force style and layout. Finish updating the
+    // destination page before scrolling either list, in this same event.
+    renderPreview(false);
     // A paste or fill can end on another page. Focus builds that page,
     // so avoid repainting the grid that is about to be discarded.
     if (!target || Math.floor(target.bottom / pageSize) === page) refresh();
     if (target) focus(target.bottom, target.right, true);
+    if (!preview.hidden) get(".node-changes").scrollTop = 0;
   }
 
   function block(target: PipeRange, text?: string) {
@@ -202,7 +213,6 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
   function navigate(p: number) {
     page = p;
     anchor = active = undefined;
-    scroll.scrollTop = 0;
     body.replaceChildren();
     const first = page * pageSize;
     get("section span").textContent = (rows.length ? first + 1 : 0) + "–" + Math.min(rows.length, first + pageSize) + " / " + rows.length;
@@ -258,6 +268,7 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
       });
     });
     refresh();
+    scroll.scrollTop = 0;
   }
 
   filter.oninput = () => {

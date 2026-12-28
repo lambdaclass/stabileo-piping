@@ -80,7 +80,8 @@ test('transient review separates pressure and stress, retains overloads and clea
 });
 
 const reviewColumns = ["stress_verified", "stress_issues", "load_mode_check",
-  "modal_mass_x", "modal_mass_y", "modal_mass_z", "modal_mass_target"];
+  "modal_mass_x", "modal_mass_y", "modal_mass_z", "modal_mass_target",
+  "modal_null_mode_count", "modal_finite_spectrum_reported", "modal_solver_diagnostics"];
 
 test('the mesh cap is visible at the top of the history and in the computed DLF review', async t => {
   const page = await open(t);

@@ -1,3 +1,4 @@
+import { withSusReactions, guideAt20 } from "./commercial-reaction-fixture.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { input, output, blank, typed } from "./commercial-junction-fixture.mjs";
@@ -48,9 +49,9 @@ test("the base has one untyped tee, a declared tee and an independently inferred
   ]);
 });
 
-function checkSolve(settings, source = input) {
-  const base = ok(trial(settings, source));
-  const run = ok(trial({ ...settings, ...single }, source));
+function checkSolve(settings, source = input, xml = output) {
+  const base = ok(trial(settings, source, xml));
+  const run = ok(trial({ ...settings, ...single }, source, xml));
   assert.equal(run.plainSingleJunction, 30);
   const before = base.cases[2], after = run.cases[2];
   assert.deepEqual(at(after, 30).map(factors), [
@@ -84,7 +85,8 @@ test("the same solve can retain a split transition and a bilateral guide", () =>
     `<RESTRAINT NODE="20" TYPE="${type}" STIFFNESS="-1.0101" GAP="${gap}" FRIC_COEF="${mu}" CNODE="-1.0101" XCOSINE="${x}" YCOSINE="${y}" ZCOSINE="${z}"/>`,
   ).join("");
   const source = input.replace("</PIPINGELEMENT>", guide + "</PIPINGELEMENT>").replace('DELTA_X="152"', 'DELTA_X="210"');
-  const data = checkSolve({ inferReducers: true, splitShortTransitions: true, bilateralGuides: true }, source);
+  const xml = withSusReactions(output, [...guideAt20, [40, "Rigid ANC", 0, -500, 0]]);
+  const data = checkSolve({ inferReducers: true, splitShortTransitions: true, bilateralGuides: true }, source, xml);
   assert.deepEqual(data.splitTransitions, [[10, 20]]);
   assert.deepEqual(data.bilateralGuides.map((g) => g.node), [20]);
   assert.equal(data.cases[2].endFactors.filter((f) => f.reducer).length, 2);

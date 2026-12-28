@@ -2,6 +2,7 @@
 // labelled separately and never substituted with a fixed-seat solution.
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { seismicBases } from "../../web/src/seismic-bases.ts";
 
 const esc = (s) => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const fmt = (v, n = 3) => {
@@ -188,9 +189,20 @@ function spectrumSection(r, t) {
   const m = r.modal;
   if (
     m.modeCounts.mass !== m.modes.length ||
-    r.cases.some((c) => typeof c.checks.converged !== "boolean" || typeof m.adequate[c.axis] !== "boolean")
+    m.target !== 0.9 ||
+    (m.targetAxes !== undefined && (!Array.isArray(m.targetAxes) || m.targetAxes.length !== 2 ||
+      m.targetAxes[0] !== "X" || m.targetAxes[1] !== "Y")) ||
+    ![m.modeCounts.coarse, m.modeCounts.fine].every(n => Number.isSafeInteger(n) && n > 0) ||
+    m.modeCounts.coarse > m.modeCounts.fine || m.modeCounts.fine > m.modeCounts.mass ||
+    ["X", "Y", "Z"].some(axis => {
+      const v = m.cumulativeMass[axis];
+      // Mirror the study's bounds. Check the raw fraction before formatting.
+      return !Number.isFinite(v) || v < 0 || v > 1 + 1e-6 || m.adequate[axis] !== (v >= m.target);
+    }) ||
+    r.cases.some((c) => typeof c.checks.converged !== "boolean")
   )
     throw Error("Missing spectral refinement or mass check.");
+  const basis = seismicBases(r);
   const rows = r.cases.map((c) => [
     c.axis,
     fmt(m.cumulativeMass[c.axis] * 100, 1) + "%" + (m.adequate[c.axis] ? "" : " · low"),
@@ -203,6 +215,9 @@ function spectrumSection(r, t) {
   return `<section id="seismic">${tag("05", "Linear pipe dynamics")}<h2>How does the horizontal spectrum compare with static inertia?</h2>
     <p>Illustrative spectrum · ${fmt(100 * r.demand.dampingRatio, 0)}% damping · ${fmt(r.demand.zpaG, 2)} g rigid acceleration · ${fmt(r.demand.plateauG, 2)} g plateau. Fundamental frequency ${fmt(m.fundamentalHz)} Hz. Mass participation uses ${esc(m.modeCounts.mass)} modes.</p>
     ${table(["Axis", "Modal mass", "Static shear kN", "Dynamic shear kN", "Peak mm", "Refinement"], rows)}
+    <p>${esc(basis.scope)}</p>
+    ${basis.review ? "<aside>" + esc(basis.review) + "</aside>" : ""}
+    ${table(["Basis", "Modes", "Solver record"], basis.rows)}
     <aside>The pipe model holds every seat in both directions. Contact is uncertain at <b>${esc(ids([...nodes]))}</b>. These unsigned amplitudes occur at different times. Do not add them to operating loads.</aside>
     ${table(
       ["Support", "Vertical · X kN", "Contact · X", "Vertical · Y kN", "Contact · Y"],

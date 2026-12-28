@@ -5,12 +5,13 @@ import { ignoredBendEvidence } from "./types.ts";
  * Load cases named the CAESAR II way, built only from what the engine computes.
  *
  * Basic loads: W (weight), P1..Pn and T1..Tn (pressure and temperature of each operating
- * condition), D1 (imposed support displacements, operating only), F1 (external nodal forces),
- * WIN/U (occasional wind / seismic commands), WW+HP (hydrotest).
+ * condition), D1 (default imposed displacements), F1/M1 (common nodal forces/moments),
+ * Dop / Fop / Mop (movement / force / moment assigned to one operating condition),
+ * WIN/U (occasional wind / seismic commands), WW+HP (hydrotest, plus common F1/M1).
  *
  * Combinations, per operating condition i (engine solves each one separately):
- *   OPE  W+D1+Ti+Pi+F1          displacements, reactions; B31.3 sets no OPE stress limit
- *   SUS  W+Pi+F1 (installed)    S_L ≤ S_h, displacements, reactions
+ *   OPE  W+D1+Dopi+Ti+Pi+F1+M1+Fopi+Mopi   displacements and reactions
+ *   SUS  W+Pi+F1+M1 (installed)    S_L ≤ S_h, displacements, reactions
  *   SUS  held operating supports, only where a support changes state
  *   EXP  OPE − SUS              S_E ≤ S_A, displacements
  *   EXP  (OPE_i−SUS_i)−(OPE_j−SUS_j) for stress; OPE_j−OPE_i for signed displacements
@@ -118,6 +119,8 @@ export interface OccasionalRecord {
 
 export interface LoadCaseSet {
   basic: BasicLoad[];
+  /** Explain the combination symbols wherever a summary leaves the workbench. */
+  actionNote?: string;
   cases: LoadCase[];
 }
 
@@ -208,6 +211,62 @@ export function rangeCaseKey(from: string, to: string): string {
   return `range:${encodeURIComponent(from)}:${encodeURIComponent(to)}`;
 }
 
+/** Describe applied terms on the normalized network. Label contributions separately
+ * even when a case load and a common load cancel numerically at the same node. */
+function nodalActions(network: PipingNetwork, conditions: { id: string }[], basic: BasicLoad[]) {
+  const nodes = new Set(network.nodes.map(n => String(n.id)));
+  const defaults = network.nodes.filter(n => n.imposedDisplacementM?.some(v => v !== 0));
+  const applied = (row: number[] | undefined, offset: number) =>
+    Array.isArray(row) && row.length === 6 && row.every(Number.isFinite) &&
+    row.slice(offset, offset + 3).some(v => v !== 0);
+  const commonForce = network.nodes.some(n => applied(n.externalLoadKn, 0));
+  const commonMoment = network.nodes.some(n => applied(n.externalLoadKn, 3));
+  // StressCase::movement: prescribing even one zero overrides the default
+  // for the entire node. An all-null row leaves the default in place.
+  const prescribed = (row: (number | null)[] | undefined) =>
+    Array.isArray(row) && row.length === 6 && row.every(v => v === null || Number.isFinite(v)) &&
+    row.some(v => v !== null);
+  const perCondition = conditions.map(({id}) => {
+    const data = network.stressData?.cases?.[id];
+    const loads = Object.entries(data?.loads ?? {}).filter(([key]) => nodes.has(key)).map(([, row]) => row);
+    const moves = data?.movements;
+    return {
+      id,
+      fallback: defaults.some(n => !prescribed(moves?.[n.id])),
+      movement: Object.entries(moves ?? {}).some(([key, row]) => nodes.has(key) && prescribed(row)),
+      force: loads.some(row => applied(row, 0)),
+      moment: loads.some(row => applied(row, 3)),
+    };
+  });
+
+  if (perCondition.some(c => c.fallback))
+    basic.push({name: "D1", description: "Default support displacements in operation where no movement is prescribed for that node"});
+  if (commonForce) basic.push({name: "F1", description: "Common nodal forces in sustained, operating and hydrotest cases"});
+  if (commonMoment) basic.push({name: "M1", description: "Common nodal moments in sustained, operating and hydrotest cases"});
+  const common = (commonForce ? "+F1" : "") + (commonMoment ? "+M1" : "");
+  const operating = perCondition.map((c, i) => {
+    const k = i + 1;
+    const only = `in operating condition ${k} (${c.id}) only`;
+    if (c.movement) basic.push({name: `Dop${k}`, description: `Prescribed translations or rotations, including fixed axes, ${only}`});
+    if (c.force) basic.push({name: `Fop${k}`, description: `Additional nodal forces ${only}`});
+    if (c.moment) basic.push({name: `Mop${k}`, description: `Additional nodal moments ${only}`});
+    return "W" + (c.fallback ? "+D1" : "") + (c.movement ? `+Dop${k}` : "") +
+      `+T${k}+P${k}` + common + (c.force ? `+Fop${k}` : "") + (c.moment ? `+Mop${k}` : "");
+  });
+  const terms: string[] = [];
+  if (commonForce) terms.push("F1 common force");
+  if (commonMoment) terms.push("M1 common moment");
+  if (perCondition.some(c => c.fallback)) terms.push("D1 default movement");
+  if (perCondition.some(c => c.movement)) terms.push("DopN prescribed movement");
+  if (perCondition.some(c => c.force)) terms.push("FopN additional force");
+  if (perCondition.some(c => c.moment)) terms.push("MopN additional moment");
+  const scoped = perCondition.some(c => c.movement || c.force || c.moment);
+  const note = terms.length ? terms.join(", ") + ". " +
+    (scoped ? "The op suffix applies only to condition N, numbered like TN and PN. " : "") +
+    "Network labels may differ from the original CAESAR II vector numbers." : undefined;
+  return {common, operating, note};
+}
+
 /** Builds the load cases the engine evaluated for `bundle`, plus occasional / hydrotest runs. */
 export function buildLoadCases(
   bundle: PipingBundle,
@@ -222,15 +281,12 @@ export function buildLoadCases(
   const multi = conds.length > 1;
   const n = conds.length;
 
-  const hasD = network.nodes.some((node) => node.imposedDisplacementM?.some((v) => v !== 0));
-  const hasF = network.nodes.some((node) => node.externalLoadKn?.some((v) => v !== 0));
   const basic: BasicLoad[] = [
     { name: "W", description: "Weight: pipe, contents, insulation and valves" },
     ...conds.map((c, i) => ({ name: `T${i + 1}`, description: `Temperature of ${c.name || c.id}` })),
     ...conds.map((c, i) => ({ name: `P${i + 1}`, description: `Pressure of ${c.name || c.id}` })),
   ];
-  if (hasD) basic.push({ name: "D1", description: "Imposed support displacements (operating cases only)" });
-  if (hasF) basic.push({ name: "F1", description: "External nodal forces (sustained and operating cases)" });
+  const actions = nodalActions(network, conds, basic);
   const occNames = new Map<OccasionalRecord, string>();
   const counters: Record<OccasionalKind, number> = { WIN: 0, U: 0 };
   for (const rec of occasional) {
@@ -272,8 +328,6 @@ export function buildLoadCases(
   const cases: LoadCase[] = [];
   let next = 1;
   const name = () => `L${next++}`;
-  const extra = `${hasD ? "+D1" : ""}`;
-  const force = hasF ? "+F1" : "";
 
   const opeNames: string[] = [];
   const susNames: string[] = [];
@@ -285,7 +339,7 @@ export function buildLoadCases(
     cases.push({
       key: `ope:${c.id}`,
       name: nm,
-      combo: `W${extra}+T${i + 1}+P${i + 1}${force}`,
+      combo: actions.operating[i],
       type: "OPE",
       conditionId: c.id,
       description: `Operating, ${c.name || c.id}`,
@@ -307,7 +361,7 @@ export function buildLoadCases(
     cases.push({
       key: `sus:${c.id}`,
       name: nm,
-      combo: `W+P${i + 1}${force}`,
+      combo: `W+P${i + 1}${actions.common}`,
       type: "SUS",
       conditionId: c.id,
       description: `Sustained, installed support state, ${c.name || c.id}`,
@@ -329,7 +383,7 @@ export function buildLoadCases(
     cases.push({
       key: `susHeld:${c.id}`,
       name: name(),
-      combo: `W+P${i + 1}${force} (held)`,
+      combo: `W+P${i + 1}${actions.common} (held)`,
       type: "SUS",
       conditionId: c.id,
       description: `Sustained with the operating support state held, ${c.name || c.id}`,
@@ -485,7 +539,7 @@ export function buildLoadCases(
     cases.push({
       key: "hyd",
       name: name(),
-      combo: "WW+HP",
+      combo: "WW+HP" + actions.common,
       type: "HYD",
       description: `Hydrostatic test at ${(hydro.testPressurePa / 1e5).toFixed(2)} bar g`,
       verified: review.verified,
@@ -507,7 +561,7 @@ export function buildLoadCases(
       displacementsNA: "Hydrotest displacements are not included in this table.",
     });
   }
-  return { basic, cases };
+  return { basic, cases, actionNote: actions.note };
 }
 
 /** Default case: the operating case of the governing condition. */

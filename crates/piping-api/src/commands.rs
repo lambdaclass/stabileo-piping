@@ -5,7 +5,7 @@ use dedaliano_engine::types::{Displacement3D, ElementForces3D};
 use piping_hydraulics::{analyze_surge, solve_hydraulics, HydraulicOptions, SurgeEvent, SurgeOptions};
 use piping_interop::{
     export_cii, export_pcf, generate_bom, import_cii, import_pcf, render_bom_csv, render_bom_markdown,
-    render_isometric_svg, IsometricSheetOptions,
+    isometric::render_isometric_svg_with_scope, IsometricSheetOptions,
 };
 use piping_interop::caesar_xml::{import_caesar_input_xml_with, CaesarXmlOptions};
 use piping_interop::CiiExportOptions;
@@ -907,7 +907,7 @@ pub struct SurgeStressCheck {
     /// Return midpoint dynamic reactions for explicitly selected support nodes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub record_support_history: bool,
-    /// Viscous dampers of the time history. The model's own snubbers act rigidly in it.
+    /// Viscous dampers of the time history. Model snubbers contribute their specified axial stiffness or the rigid default.
     #[serde(default)]
     pub dampers: Vec<piping_stress::dynamics::transient::Damper>,
     /// Damping ratio of that oscillator (default 0.03).
@@ -1045,6 +1045,7 @@ fn surge_with_stress(
         factors: Vec<f64>,
         frequencies: Vec<f64>,
         mass: piping_stress::dynamics::transient::ModalMass,
+        diagnostics: Option<piping_stress::dynamics::transient::ModalDiagnostics>,
         span_mesh_limited: bool,
         warnings: Vec<String>,
     }
@@ -1091,6 +1092,7 @@ fn surge_with_stress(
                 z: modal.cumulative_mass_ratio_z,
                 target: options.min_mass_participation,
             },
+            diagnostics: modal.modal_diagnostics,
             span_mesh_limited: modal.span_mesh_limited,
             warnings: modal.warnings,
         });
@@ -1174,6 +1176,7 @@ fn surge_with_stress(
                 serde_json::json!({
                     "legs": legs, "frequenciesHz": dlf.frequencies, "damping": check.damping,
                     "modalMass": dlf.mass,
+                    "modalDiagnostics": dlf.diagnostics,
                     "modalConditionId": network.conditions.first().map(|c| &c.id),
                     "stressConditionId": cond.id,
                     "spanMeshLimited": dlf.span_mesh_limited, "warnings": dlf.warnings
@@ -1195,7 +1198,7 @@ fn provenance_surge() -> CodeProvenance {
         exclusions: vec![
             "Unsteady friction, fluid-structure interaction, gas release (DGCM), four-quadrant pump characteristics (reverse flow and rotation; the check valve keeps the pump in the first quadrant, and the torque curve is a linear assumption, not the pump's Suter data), riser inertia and gas dissolution are not modelled (surge tanks are open standpipes with an optional symmetric orifice loss; air vessels follow p·V^n = constant; air valves admit and expel air freely, or through finite orifices with an isothermal pocket, without float dynamics). DVCM peaks after multiple cavity collapses are grid-sensitive and must be reviewed.".into(),
             "The §302.2.4 allowance also requires the owner's approval and the duration limits of (a)-(c); only the pressure magnitude is checked.".into(),
-            "Structural time history projects simultaneous incremental end thrusts onto a truncated linear modal basis. Viscous dampers have a velocity deadband; the model's snubbers act as rigid springs. Verify mode count and time step for stresses, reactions and device forces. The stress estimate excludes transient hoop stress, device lock-up and two-way interaction.".into(),
+            "Structural time history projects simultaneous incremental end thrusts onto a truncated linear modal basis. Viscous dampers have a velocity deadband. Model snubbers use their specified axial stiffness or the rigid default. Verify mode count and time step for stresses, reactions and device forces. The stress estimate excludes transient hoop stress, device lock-up and two-way interaction.".into(),
             "The separate static DLF check applies all leg peaks at once. Peak signs and timing can change the governing response. The factor is either fixed (2 by default) or, with computeDlf, each leg's peak response of a damped single-degree-of-freedom oscillator to its own force history (exact piecewise-linear recurrence, Chopra §5.2), enveloped over the piping's natural frequencies and floored at 1; that is a response-spectrum bound per leg, not a coupled time-history analysis, and modal participation, support gaps and friction are not modelled.".into(),
         ],
     }
@@ -1823,7 +1826,7 @@ pub fn describe_tools() -> Value {
                                 "timeHistory": { "type": "boolean", "description": "Return structuralHistory separately from the static occasional check. Inspect verified and verificationIssues for stress, supportModeCheck for reaction loads and damperModeCheck for viscous devices. Without a smaller modal basis stress stays unverified (modeNotCompared). When a requested trace is omitted, structuralHistory.recordingOmissions lists nodeId, quantity (probeMotion or supportHistory) and reason (sampleLimit, stationUnavailable, nonFiniteMotion, noReaction or incompleteHistory). An omitted trace does not imply zero motion or load." },
                                 "recordProbeMotion": { "type": "boolean", "description": "With timeHistory, return dynamic translationM [X,Y,Z] in metres for the hydraulic history nodes on structuralHistory.timesS. A trimmed corner uses its bend midpoint. Omitted with a warning above 250000 node-time samples." },
                                 "recordSupportHistory": { "type": "boolean", "default": false, "description": "Requires timeHistory and explicit options.historyNodes. structuralHistory.supportHistory reports the dynamic reaction of each selected support on the pipe in global XYZ, excluding SUS. Each row has nodeId, timesS at structural interval midpoints, simultaneous forceKn and momentKnm. A free probe with a snubber can still report a reaction. Missing reactions have reason noReaction. All histories of this quantity are omitted above 250000 node-time samples." },
-                                "dampers": { "type": "array", "description": "Viscous dampers to ground for timeHistory. The model's snubbers are rigid and always included.", "items": { "type": "object", "required": ["nodeId","axis","dampingNsM"], "properties": {
+                                "dampers": { "type": "array", "description": "Viscous dampers to ground for timeHistory. Model snubbers are always included with their specified axial stiffness or the rigid default.", "items": { "type": "object", "required": ["nodeId","axis","dampingNsM"], "properties": {
                                     "nodeId": {"type":"integer","minimum":0},
                                     "axis": {"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
                                     "dampingNsM": {"type":"number","exclusiveMinimum":0},
@@ -2666,7 +2669,7 @@ pub fn describe_tools() -> Value {
                         },
                         "includeStressRatios": {
                             "type": "boolean",
-                            "description": "When true and options.edgeRatios is empty, automatically solves B31.3 stress to color-code pipes by governing stress ratio."
+                            "description": "When true and neither edgeRatios nor nodeRatios are supplied, request default B31.3 ratios. Check warnings and the scope printed on the drawing for withheld colors."
                         }
                     },
                     "required": ["command", "network"],
@@ -3883,16 +3886,13 @@ pub fn execute(cmd: Command) -> CommandResponse {
             mut options,
             include_stress_ratios,
         } => {
-            if include_stress_ratios && options.edge_ratios.is_empty() {
-                if let Ok(stress) = solve_stress(&network, &StressOptions::default()) {
-                    for e in &stress.edges {
-                        options.edge_ratios.insert(e.edge_id, e.governing_ratio);
-                    }
-                }
-            }
-            let svg = render_isometric_svg(&network, &options);
+            let (scope, warnings) = crate::isometric_review::overlay(
+                &network, &mut options, include_stress_ratios,
+            );
+            let svg = render_isometric_svg_with_scope(&network, &options, scope);
             ok_json(&json!({
                 "svg": svg,
+                "warnings": warnings,
                 "sheetWidthMm": piping_interop::isometric::SHEET_WIDTH,
                 "sheetHeightMm": piping_interop::isometric::SHEET_HEIGHT,
                 "options": options,

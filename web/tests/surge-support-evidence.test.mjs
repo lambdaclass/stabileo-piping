@@ -114,3 +114,34 @@ test("a shifted reaction clock cannot supply a value at the same row index",()=>
   h.supportHistory[0].timesS[2]+=.01;
   assert.match(csv(),/,unknown,/);
 });
+
+test("a snubber on free N13 uses the entered stiffness at each signed reaction midpoint", () => {
+  const network = command({ command: "loadExample", name: "pump-to-vessel" });
+  assert.equal(network.nodes.find(n => n.id === 13).support.kind, "free");
+  const peaks = [];
+  for (const stiffnessKnM of [10, 250, 1000]) {
+    network.stressData = { ...network.stressData, snubbers: { 13: [{ direction: [-1, 0, 0], stiffnessKnM }] } };
+    const data = command({
+      command: "analyzeSurge", network,
+      event: { kind: "valveClosure", edgeId: 11, closureTimeS: .05 },
+      options: { durationS: .1, historyNodes: [13], maxHistoryPoints: 5 },
+      stress: { timeHistory: true, recordSupportHistory: true, recordProbeMotion: true, modes: 8, dynamicLoadFactor: 0 },
+    });
+    const h = data.structuralHistory;
+    const s = supportHistories(h, [13]).get(13);
+    const motion = h.probeMotion.find(p => p.nodeId === 13).translationM;
+    assert.equal(s.forceKn.length, motion.length - 1);
+    assert.equal(h.supportModeCheck, "review");
+    const peak = Math.max(...s.forceKn.map(v => Math.abs(v[0])));
+    assert.ok(peak > 0);
+    peaks.push(peak);
+    // One unpreloaded axial device at a statically free probe. Check the
+    // signed constitutive law independently of the reported peak sample.
+    s.forceKn.forEach(([x, y, z], i) => {
+      assert.equal(s.timesS[i], (h.timesS[i] + h.timesS[i + 1]) / 2);
+      const expected = -stiffnessKnM * (motion[i][0] + motion[i + 1][0]) / 2;
+      assert.ok(Math.hypot(x - expected, y, z) <= 1e-6 * peak, "N13 sample " + i);
+    });
+  }
+  assert.ok(peaks[0] < peaks[1] && peaks[1] < peaks[2]);
+});

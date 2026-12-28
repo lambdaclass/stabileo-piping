@@ -6,11 +6,11 @@ import unittest
 
 from check_loads import check_request, inspect
 from compare_measurements import compare
-from test_check_loads import device, export, sample
+from test_check_loads import export, device as legacy_device
 from test_check_support_history import check
 from test_expected_run import record
 from test_modal_mass import GRID, OBSERVED, TERMS
-from test_run_settings import recordings, request
+from test_run_settings import device, recordings, request, sample
 
 
 DEVICE = dict(nodeId=7, axis=[0, 0, 1], dampingNsM=1000, deadbandMS=0)
@@ -75,7 +75,7 @@ class DamperMotionTest(unittest.TestCase):
         self.assertFalse(report["review_required"])
         self.assertEqual(inspect([device()])["damper_motion_check"], "unknown")
         old = record(load_rows=dict(supports=0, dampers=2))
-        self.assertEqual(inspect([device()], expected_run=old)["damper_motion_check"], "unknown")
+        self.assertEqual(inspect([legacy_device()], expected_run=old)["damper_motion_check"], "unknown")
         run = receipt(MISSING)
         del run["resolved"]["damperModeCheck"]
         del run["resolved"]["reducedModes"], run["resolved"]["reducedPeakRatio"]
