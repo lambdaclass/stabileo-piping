@@ -4,7 +4,7 @@ pub mod history;
 
 use crate::support_contact::{solve_contact_step_where, ContactInput3D, ContactResult3D};
 use dedaliano_engine::types::{
-    AnalysisResults3D, Reaction3D, SolverLoad3D, SolverNodalLoad3D, SolverSupport3D,
+    AnalysisResults3D, Reaction3D, SolverInput3D, SolverLoad3D, SolverNodalLoad3D, SolverSupport3D,
 };
 use piping_ir::{NodeId, PipingNetwork, SupportKind};
 use std::collections::BTreeSet;
@@ -15,9 +15,9 @@ pub(crate) const YIELD_TOL: f64 = 1e-8;
 pub const LIMITATION: &str = "Bilinear static review only. Each load state uses a symmetric backbone with small displacements. Unloading history and large rotations are excluded. No sign-off.";
 
 #[derive(Clone)]
-struct Stop {
-    node: NodeId,
-    dof: usize,
+pub(crate) struct Stop {
+    pub(crate) node: NodeId,
+    pub(crate) dof: usize,
     fy: f64,
     k1: Option<f64>,
     k2: f64,
@@ -25,7 +25,7 @@ struct Stop {
     knee: f64,
 }
 
-fn axis(s: &mut SolverSupport3D, d: usize) -> (&mut bool, &mut Option<f64>, &mut Option<f64>) {
+pub(crate) fn axis(s: &mut SolverSupport3D, d: usize) -> (&mut bool, &mut Option<f64>, &mut Option<f64>) {
     match d {
         0 => (&mut s.rx, &mut s.kx, &mut s.dx),
         1 => (&mut s.ry, &mut s.ky, &mut s.dy),
@@ -44,6 +44,13 @@ fn reaction(r: &mut Reaction3D, dof: usize) -> &mut f64 {
 }
 
 fn stops(net: &PipingNetwork, input: &mut ContactInput3D) -> Result<Vec<Stop>, String> {
+    frame_stops(net, &mut input.solver)
+}
+
+pub(crate) fn frame_stops(
+    net: &PipingNetwork,
+    input: &mut SolverInput3D,
+) -> Result<Vec<Stop>, String> {
     let mut stops = Vec::new();
     for (&node, specs) in &net.stress_data.bilinear_stops {
         let mut seen = [false; 6];
@@ -75,7 +82,6 @@ fn stops(net: &PipingNetwork, input: &mut ContactInput3D) -> Result<Vec<Stop>, S
                 return Err(err("requires a grounded, double-acting flexible support without imposed motion on this axis"));
             }
             let mut supports = input
-                .solver
                 .supports
                 .values_mut()
                 .filter(|s| s.node_id == node);
@@ -128,12 +134,11 @@ impl Stop {
         -f64::from(branch) * limit
     }
 
-    fn assemble(&self, input: &mut ContactInput3D, branch: i8, prior: f64) {
+    pub(crate) fn assemble(&self, input: &mut SolverInput3D, branch: i8, prior: f64) {
         if branch == 0 && prior == 0.0 {
             return;
         }
         let support = input
-            .solver
             .supports
             .values_mut()
             .find(|s| s.node_id == self.node)
@@ -152,7 +157,6 @@ impl Stop {
         };
         let [fx, fy, fz, mx, my, mz] = load;
         input
-            .solver
             .loads
             .push(SolverLoad3D::Nodal(SolverNodalLoad3D {
                 node_id: self.node,
@@ -168,7 +172,7 @@ impl Stop {
 
     // A held axis is admissible by force. A released axis is admissible by
     // signed travel. In particular a solved reversal must be tested again.
-    fn check(&self, results: &mut AnalysisResults3D, branch: i8, prior: f64) -> Result<i8, String> {
+    pub(crate) fn check(&self, results: &mut AnalysisResults3D, branch: i8, prior: f64) -> Result<i8, String> {
         let node = self.node;
         let error = || {
             format!(
@@ -267,7 +271,7 @@ fn solve_step(
         visited.insert(branches.clone());
         let mut trial = input.clone();
         for ((stop, &branch), &p) in stops.iter().zip(&branches).zip(prior) {
-            stop.assemble(&mut trial, branch, p);
+            stop.assemble(&mut trial.solver, branch, p);
         }
         // A second contact solution must agree with the stops in this branch too.
         let holds = |mut other: AnalysisResults3D| {
@@ -278,7 +282,15 @@ fn solve_step(
         // It only matters once the branches settle.
         let ambiguity = out.ambiguity.take();
         if (!out.converged && ambiguity.is_none()) || out.gap_status.iter().any(|g| g.frozen) {
-            return Err(format!("Bilinear review: contact failed to settle at gaps {:?}, results withheld. Try finer load steps.", out.residual.violating_gaps));
+            let reason = out.diagnostics.iter()
+                .filter(|d| d.starts_with("Contact not converged:"))
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(" ");
+            return Err(format!(
+                "Bilinear review: contact failed to settle at gaps {:?}, results withheld. {reason}",
+                out.residual.violating_gaps
+            ));
         }
         let next = stops
             .iter()

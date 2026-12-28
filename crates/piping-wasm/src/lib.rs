@@ -1016,3 +1016,21 @@ SUPPORT
         assert_eq!(bad["status"], "error");
     }
 }
+
+/// Local diagnostic for a matched pair of CAESAR II XML exports.
+#[wasm_bindgen]
+pub fn compare_caesar_exports(input: &str, output: &str, bilinear: bool) -> String {
+    match piping_stress::compare_caesar_exports(input, output, bilinear) {
+        Ok(report) => format!(r#"{{"status":"ok","data":{report}}}"#),
+        Err(message) => json!({"status":"error","message":message}).to_string(),
+    }
+}
+
+/// Run an explicitly requested model sensitivity on a fresh pair of XML exports.
+#[wasm_bindgen]
+pub fn compare_caesar_trial(input: &str, output: &str, settings: &str) -> String {
+    match piping_stress::compare_caesar_trial(input, output, settings) {
+        Ok(report) => format!(r#"{{"status":"ok","data":{report}}}"#),
+        Err(message) => json!({"status":"error","message":message}).to_string(),
+    }
+}

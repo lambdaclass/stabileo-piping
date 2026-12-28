@@ -1,15 +1,19 @@
 //! Independent operating-load displacement review for mechanical frames.
+mod endpoint;
+#[cfg(test)]
+mod tests;
+pub use endpoint::{PrescribedTranslation, StopResponse};
+
 use crate::{
     bilinear::{
-        condition,
+        condition, frame_stops,
         history::{chord_extremes, stations, Chord},
     },
     compiler::{check_review_movements, compile_frame, FrameMode},
     BendPoint, StressOptions,
 };
-use dedaliano_engine::{
-    solver::{linear::solve_3d, solve_corotational_3d},
-    types::{DiagnosticCode, Severity, SolverInput3D, SolverLoad3D, SolverNodalLoad3D},
+use dedaliano_engine::types::{
+    DiagnosticCode, Severity, SolverInput3D, SolverLoad3D, SolverNodalLoad3D,
 };
 use piping_ir::{NodeId, PipingNetwork};
 use serde::Serialize;
@@ -23,6 +27,8 @@ pub struct RotationReview {
     pub iterations: usize,
     pub divisions: usize,
     pub nodes: Vec<Motion>,
+    pub translations: Vec<PrescribedTranslation>,
+    pub stops: Vec<StopResponse>,
     pub geometry: Option<Chord>,
     pub axial: Option<Chord>,
     pub bend_elements: usize,
@@ -80,8 +86,8 @@ pub(crate) fn lump_gravity(frame: &mut SolverInput3D) -> Result<(), String> {
     Ok(())
 }
 
-/// Ramp all OPE forces proportionally from zero. Never replace unsupported
-/// strains or support motion with fixed equivalent global forces.
+/// Compare mechanical OPE endpoints. The engine's force increments continue
+/// a trial to full load. Only that endpoint satisfies the checked support laws.
 pub fn review_large_rotation(
     net: &PipingNetwork,
     condition_id: &str,
@@ -92,15 +98,12 @@ pub fn review_large_rotation(
         return Err("Use 1–64 load increments and 2–64 divisions per straight member".into());
     }
     let cond = condition(net, condition_id)?;
-    if net
-        .stress_data
-        .bilinear_stops
-        .values()
-        .any(|s| !s.is_empty())
-    {
-        return Err("3D rotation review excludes bilinear stops. Use the linear-geometry load path to review stop history.".into());
-    }
-    let mut model = compile_frame(net, cond, &StressOptions::default(), FrameMode::LargeRotation(divisions))?;
+    let mut model = compile_frame(
+        net,
+        cond,
+        &StressOptions::default(),
+        FrameMode::LargeRotation(divisions),
+    )?;
     let frame = &model.ope_input;
     let mut excluded = vec![];
     if model
@@ -117,22 +120,9 @@ pub fn review_large_rotation(
     if frame
         .supports
         .values()
-        .any(|s| [s.krx, s.kry, s.krz].into_iter().flatten().any(|k| k != 0.))
+        .any(|s| [s.drx, s.dry, s.drz].into_iter().flatten().any(|v| v != 0.))
     {
-        excluded.push("rotational springs with fixed axes");
-    }
-    // A component of a finite rotation vector is not an independent
-    // fixed-axis hinge. Only fully fixed or fully free rotations are supported.
-    if frame.supports.values().any(|s| s.rrx != s.rry || s.rry != s.rrz) {
-        excluded.push("partial rotational restraints");
-    }
-    if frame.supports.values().any(|s| {
-        [s.dx, s.dy, s.dz, s.drx, s.dry, s.drz]
-            .into_iter()
-            .flatten()
-            .any(|v| v != 0.)
-    }) {
-        excluded.push("prescribed movements");
+        excluded.push("prescribed movements in rotation");
     }
     if !model.gap_elements.is_empty() {
         excluded.push("gap or friction contact");
@@ -147,12 +137,13 @@ pub fn review_large_rotation(
         .map_err(|why| format!("3D rotation review excludes unrepresented inputs. {why}"))?;
     lump_gravity(&mut model.ope_input)?;
     let points = stations(net, &model);
-    let frame = &model.ope_input;
-    let result = solve_corotational_3d(frame, 60, 1e-7, increments, false)?;
-    if !result.converged || result.load_factor != 1. {
-        return Err(format!("Rotation review stopped at {:.2}% load. Partial solution withheld. Check stability, member resolution and load increments.",result.load_factor*100.));
-    }
-    let linear = solve_3d(frame)?;
+    let stops = frame_stops(net, &mut model.ope_input)?;
+    let endpoint::Comparison {
+        result,
+        linear,
+        translations,
+        stops,
+    } = endpoint::compare(&model.ope_input, &stops, increments)?;
     let base: BTreeMap<_, _> = linear
         .displacements
         .iter()
@@ -161,13 +152,18 @@ pub fn review_large_rotation(
     let mut nodes = vec![];
     let mut warnings = model.warnings.clone();
     warnings.push("3D mechanical frame review only. Both meshes use nodal gravity. Refine the mesh and load increments independently before interpreting motion. No code stresses or design approval.".into());
+    if !translations.is_empty() || !stops.is_empty() {
+        warnings.push("Static endpoints only. Increments continue a trial to equilibrium. Support compatibility and the symmetric two-slope law are checked at full load only. No unloading, slip history or stability assessment.".into());
+    }
     let mut near_y = false;
     for r in [&result.results, &linear] {
         for d in &r.structured_diagnostics {
             match d.severity {
                 Severity::Error => return Err(d.message.clone()),
-                Severity::Warning if matches!(d.code, DiagnosticCode::SuspiciousLocalAxis)
-                    && d.message.contains("is nearly vertical") => {
+                Severity::Warning
+                    if matches!(d.code, DiagnosticCode::SuspiciousLocalAxis)
+                        && d.message.contains("is nearly vertical") =>
+                {
                     near_y = true;
                 }
                 Severity::Warning => warnings.push(d.message.clone()),
@@ -222,6 +218,8 @@ pub fn review_large_rotation(
         iterations: result.iterations,
         divisions,
         nodes,
+        translations,
+        stops,
         geometry,
         axial,
         bend_elements: model.elements.iter().filter(|m| m.is_bend).count(),

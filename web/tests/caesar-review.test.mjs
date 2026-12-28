@@ -200,7 +200,7 @@ test('stress-only review is cancellable, selectable and cannot enable coupled re
   assert.equal(await panel.getByLabel('Frictionless').isHidden(),true);
   await panel.getByRole('button',{name:'Compare rotations'}).click();
   await panel.getByText(/3D rotation review excludes/).waitFor();
-  assert.match(await panel.innerText(), /bilinear stops/);
+  assert.match(await panel.innerText(), /excludes node links/);
   assert.equal(await p.isEnabled('#btn-export-md'),false);
   assert.deepEqual((await save(p)).network,draft.network);
   await load(p,'Connected.xml',xml(runs.slice(0,1)));
@@ -343,4 +343,28 @@ test('CAESAR XML review identifies friction omitted from a directional restraint
   assert.match(loss,/20 Y \(0\.3\)/);
   assert.match(loss,/ciiFrictionLoss/);
   if (process.env.IMPORT_AUDIT_SHOTS) await page.locator('#import-audit').screenshot({path:process.env.IMPORT_AUDIT_SHOTS+'/xml-friction.png'});
+});
+
+test("Moving support and yielded hinge show full-load reactions and both geometries",async t=>{
+ const p=await open(t);
+ await p.setViewportSize({width:1490,height:1160});
+ await p.setInputFiles("#file-upload","../docs/examples/moving-hinge.json");
+ await title(p,"Moving hinge demo");
+ await p.click("#tab-button-issues");
+ await p.click("#toggle-structural-review");
+ const panel=p.locator("#structural-review");
+ await panel.getByLabel("Structural analysis mode").selectOption("rotation");
+ await panel.getByLabel("Member divisions").selectOption("8");
+ await panel.getByRole("button",{name:"Compare rotations"}).click();
+ await panel.getByText(/Full mechanical load/).waitFor();
+ assert.match(await panel.innerText(),/Y prescribed 500.000 mm/);
+ assert.match(await panel.innerText(),/RZ .*Corotational \+K2/);
+ assert.equal(await panel.locator("svg[role=img] polyline").count(),3);
+ if(process.env.BENCH_SHOTS){
+   await panel.getByRole("button",{name:"Expand / split"}).click();
+   const chart=panel.locator("svg[role=img]");
+   await chart.scrollIntoViewIfNeeded();
+   const box=await chart.boundingBox();
+   await p.screenshot({path:"../thoughts/benchmark/72-hinge.png", clip:{x:box.x,y:box.y,width:box.width,height:box.height}});
+ }
 });

@@ -5,7 +5,8 @@ import { normalizeBundle } from "../../web/src/types.ts";
 import { toWasmNetwork } from "../../web/src/engine.ts";
 import { stationNetwork } from "./assess.mjs";
 
-export const directions = { "+X": [1, 0], "-X": [-1, 0], "+Y": [0, 1], "-Y": [0, -1] };
+import { directions } from "./signed-directions.mjs";
+export { directions };
 export function lateralTrials(settings, supports) {
   const { windSpeedMS, steelWindKPa, accelerationG } = settings;
   if (

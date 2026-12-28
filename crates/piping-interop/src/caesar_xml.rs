@@ -37,6 +37,9 @@ use crate::cii::{
 };
 use crate::{ImportResult, ImportWarning};
 
+mod intersections;
+mod review;
+
 // ---------------------------------------------------------------------------
 // Minimal XML reader: elements and attributes only.
 // ---------------------------------------------------------------------------
@@ -444,7 +447,10 @@ pub fn parse_caesar_input_xml_with(
     text: &str,
     options: CaesarXmlOptions,
 ) -> Result<CiiRaw, String> {
-    let root = parse_xml(text)?;
+    input_model(text, &parse_xml(text)?, options)
+}
+
+fn input_model(text: &str, root: &XmlElement, options: CaesarXmlOptions) -> Result<CiiRaw, String> {
     if root.name != "CAESARII" || root.attr("XML_TYPE") != Some("Input") {
         return Err("Not a CAESAR II XML input export".into());
     }
@@ -589,12 +595,7 @@ pub fn parse_caesar_input_xml_with(
                     (node > 0).then(|| CiiSif {
                         node,
                         sif_type: given(s, "TYPE").map_or(0, |t| t.round() as i32),
-                        stated: s.attrs.iter().any(|(k, v)| {
-                            !matches!(k.as_str(), "SIF_NUM" | "NODE" | "TYPE")
-                                && v.trim()
-                                    .parse::<f64>()
-                                    .is_ok_and(|v| v != 0.0 && !is_blank(v))
-                        }),
+                        stated: intersections::stated(s),
                     })
                 })
                 .collect();
@@ -800,6 +801,11 @@ pub fn parse_caesar_input_xml_with(
             None,
         ));
     }
+    let sif_records: Vec<&XmlElement> = model
+        .children_named("PIPINGELEMENT")
+        .flat_map(|el| el.children_named("SIF"))
+        .collect();
+    intersections::report(&mut raw, &sif_records, model.num("NUMISECT") == Some(0.));
     apply_reducer_choices(&mut raw, &factors, options)?;
     raw.format_warnings.extend(warnings);
     raw.format_warnings.push(ImportWarning::new(
@@ -946,12 +952,17 @@ fn apply_reducer_choices(
         raw.elements[k].aux.reducer = raw.reducers.len();
     }
     if let Some([from, to]) = selected.first() {
-        return Err(format!("Element {from}-{to} is not a B16.9 reducer candidate in this input"));
+        return Err(format!(
+            "Element {from}-{to} is not a B16.9 reducer candidate in this input"
+        ));
     }
     if !kept.is_empty() {
         let mut warning = ImportWarning::new(
             "ciiXmlReducerCandidates",
-            format!("XML omits reducer records. B16.9 size changes kept as plain pipe: {}", kept.join(", ")),
+            format!(
+                "XML omits reducer records. B16.9 size changes kept as plain pipe: {}",
+                kept.join(", ")
+            ),
             None,
         );
         warning.reducer_candidates = candidates;
@@ -960,7 +971,10 @@ fn apply_reducer_choices(
     if !taken.is_empty() {
         raw.format_warnings.push(ImportWarning::new(
             "ciiXmlReducerInferred",
-            format!("XML omits reducer records. Inferred B16.9 reducers from dimensions: {}", taken.join(", ")),
+            format!(
+                "XML omits reducer records. Inferred B16.9 reducers from dimensions: {}",
+                taken.join(", ")
+            ),
             None,
         ));
     }
@@ -1121,13 +1135,61 @@ fn pair(el: &XmlElement, child: &str, factor: f64) -> [f64; 2] {
 /// Parse a CAESAR II XML output export (displacements, restraint loads, element stresses
 /// per load case and the hanger table), converted to SI.
 pub fn parse_caesar_output_xml(text: &str) -> Result<CaesarOutput, String> {
-    let root = parse_xml(text)?;
+    read_output(&parse_xml(text)?, false)
+}
+
+/// Check the job identifiers before matching individual result records. File names
+/// may carry different CAESAR internal file extensions for input and output.
+pub fn parse_review_pair(
+    input: &str,
+    output: &str,
+    options: CaesarXmlOptions,
+) -> Result<(CiiRaw, CaesarOutput, bool), String> {
+    fn job(root: &XmlElement) -> Option<String> {
+        let name = root
+            .child("PIPINGMODEL")?
+            .attr("JOBNAME")?
+            .trim()
+            .rsplit(['/', '\\'])
+            .next()?;
+        let base = name
+            .rsplit_once("._")
+            .filter(|(_, ext)| ext.len() == 1)
+            .map_or(name, |(base, _)| base);
+        (!base.is_empty()).then(|| base.to_ascii_lowercase())
+    }
+    let source = parse_xml(input)?;
+    let mut raw = input_model(input, &source, options)?;
+    let input_job = job(&source);
+    let zero_intersections =
+        source.child("PIPINGMODEL").and_then(|m| m.num("NUMISECT")) == Some(0.);
+    drop(source);
+    let target = parse_xml(output)?;
+    let out = read_output(&target, true)?;
+    match (input_job, job(&target)) {
+        (Some(a), Some(b)) if a != b => {
+            return Err("Input and output JOBNAME differ. Select exports from the same job.".into())
+        }
+        (Some(_), Some(_)) => (),
+        _ => raw.format_warnings.push(ImportWarning::new(
+            "ciiXmlJobUnknown",
+            "Missing JOBNAME. Confirm that both exports describe the same job and revision.",
+            None,
+        )),
+    }
+    Ok((raw, out, zero_intersections))
+}
+
+fn read_output(root: &XmlElement, strict: bool) -> Result<CaesarOutput, String> {
     if root.name != "CAESARII" || root.attr("XML_TYPE") != Some("Output") {
         return Err("Not a CAESAR II XML output export".into());
     }
     let model = root
         .child("PIPINGMODEL")
         .ok_or("CAESAR II XML output has no PIPINGMODEL")?;
+    if strict {
+        review::validate(model)?;
+    }
     let mut out = CaesarOutput::default();
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut case_index = |label: &str, out: &mut CaesarOutput| -> usize {
@@ -1462,16 +1524,28 @@ mod tests {
 
         assert_eq!(listed.reducer_candidates.len(), 3);
         assert!(listed.reducer_candidates[0].eccentric);
-        let choose = |pairs| parse_caesar_input_xml_with(&xml, CaesarXmlOptions {
-            reducer_elements: pairs,
-            ..Default::default()
-        });
+        let choose = |pairs| {
+            parse_caesar_input_xml_with(
+                &xml,
+                CaesarXmlOptions {
+                    reducer_elements: pairs,
+                    ..Default::default()
+                },
+            )
+        };
         let partial = choose(vec![[60, 70]]).unwrap();
         assert_eq!(partial.reducers.len(), 1);
         assert_eq!(partial.elements[5].aux.reducer, 1);
         assert_eq!(partial.elements[1].aux.reducer, 0);
         assert_eq!(partial.elements[7].aux.reducer, 0);
-        assert_eq!(partial.format_warnings.iter().map(|w| w.reducer_candidates.len()).sum::<usize>(), 2);
+        assert_eq!(
+            partial
+                .format_warnings
+                .iter()
+                .map(|w| w.reducer_candidates.len())
+                .sum::<usize>(),
+            2
+        );
         assert!(choose(vec![[70, 60]]).is_err());
         assert!(choose(vec![[60, 70], [60, 70]]).is_err());
         assert!(choose(vec![[40, 50]]).is_err());
@@ -1726,13 +1800,19 @@ mod tests {
         assert_eq!(net.stress_data.miter_bends.len(), 1);
         let (&edge, miter) = net.stress_data.miter_bends.iter().next().unwrap();
         assert_eq!(miter.joints, 3);
-        let radius = net.edges.iter().find(|e| e.id == edge).and_then(|e| match &e.kind {
-            piping_ir::EdgeKind::Pipe { bend_radius_m, .. } => *bend_radius_m,
-            _ => None,
-        });
-        assert!(radius.is_some_and(|r| (r - 0.381).abs() < 1e-9), "{radius:?}");
+        let radius = net
+            .edges
+            .iter()
+            .find(|e| e.id == edge)
+            .and_then(|e| match &e.kind {
+                piping_ir::EdgeKind::Pipe { bend_radius_m, .. } => *bend_radius_m,
+                _ => None,
+            });
+        assert!(
+            radius.is_some_and(|r| (r - 0.381).abs() < 1e-9),
+            "{radius:?}"
+        );
         assert!(!result.warnings.iter().any(|w| w.message.contains("miter")));
-
     }
 
     /// restraint, with a warning). A k-factor entered on a bend is carried to its section.
@@ -1853,8 +1933,18 @@ mod tests {
         let text = input_xml().replacen("<BEND ", &format!("{sif}<BEND "), 1);
         let result = import_caesar_input_xml(&text).unwrap();
         let data = &result.network.stress_data;
-        assert_eq!(data.joints.get(&20), Some(&piping_ir::PipeJoint::Threaded), "{:?}", data.joints);
-        assert_eq!(data.one_way_dofs.get(&30), Some(&[0, 0, 1]), "{:?}", data.one_way_dofs);
+        assert_eq!(
+            data.joints.get(&20),
+            Some(&piping_ir::PipeJoint::Threaded),
+            "{:?}",
+            data.joints
+        );
+        assert_eq!(
+            data.one_way_dofs.get(&30),
+            Some(&[0, 0, 1]),
+            "{:?}",
+            data.one_way_dofs
+        );
     }
 
     /// A straight element shorter than 1 % of its diameter has its ends joined, and a bend
@@ -1884,10 +1974,15 @@ mod tests {
         let at = |id| net.nodes.iter().find(|n| n.id == id).unwrap().position;
         for e in &net.edges {
             let (a, b) = (at(e.from), at(e.to));
-            let length = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+            let length =
+                ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
             assert!(length > 1e-3, "edge {}-{}: {length} m", e.from, e.to);
         }
-        assert!(net.stress_data.sections.values().any(|s| s.bend_arc.is_some()));
+        assert!(net
+            .stress_data
+            .sections
+            .values()
+            .any(|s| s.bend_arc.is_some()));
     }
 
     #[test]

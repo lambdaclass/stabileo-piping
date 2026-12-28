@@ -7,6 +7,8 @@
 declare module "*piping_wasm.js" {
   export default function init(module_or_path?: unknown): Promise<unknown>;
   export function structural_preview_json(model: string): string;
+  export function compare_caesar_trial(input: string, output: string, settings: string): string;
+  export function compare_caesar_exports(input: string, output: string, bilinear: boolean): string;
   export function version(): string;
   export function describe_tools_json(): string;
   export function execute_command_json(raw_json: string): string;

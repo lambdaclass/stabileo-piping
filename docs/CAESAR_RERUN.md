@@ -1,5 +1,7 @@
 # CAESAR II rerun package
 
+For existing XML pairs, open [Commercial benchmark](COMMERCIAL_BENCHMARK.md) in Analysis to inspect signed differences, skipped cases and the source fingerprints. The December 23 refusal in E was resolved by [contact refinement](CONTACT_REFINEMENT.md). Large rotation still prevents acceptance.
+
 Use this checklist for item 101. Keep the published **Tutorial A** and the unrelated XML **model A** in separate folders. The [comparison record](CAESAR_COMPARISON.md) contains the historical differences, input assumptions and sensitivity commands. A rerun of the local harness uses previously exported data. Only a new export from the source application can confirm the outstanding modeling choices.
 
 ## Prepare the export

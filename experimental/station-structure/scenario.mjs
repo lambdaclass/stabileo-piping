@@ -13,6 +13,7 @@ import { shoeScreen } from "./shoe-screen.mjs";
 import { rhsScreen } from "./rhs-screen.mjs";
 import { screen } from "./member-screen.mjs";
 import { stationSeatOption } from "../../web/src/station-seats.ts";
+import { splitMembers, solveSteel } from "../../web/src/seat-frame.ts";
 import { rackGravity } from "../../web/src/structure-exchange-frame.ts";
 import { assess, readFrame, stationFrame, stationSources } from "./assess.mjs"; // also starts the engine
 
@@ -36,7 +37,6 @@ const CASES = ["OPE", "SUS"];
 const G = 9.80665;
 // Absolute limit on every independent force (kN) and moment (kN·m) residual.
 export const EQUILIBRIUM_TOL = 1e-6;
-const MAX_RELATIVE_RESIDUAL = 1e-6;
 const AXES = ["x", "y", "z"];
 const xyz = (n) => AXES.map((k) => n[k]);
 const add = (a, b) => a.map((v, i) => v + b[i]);
@@ -105,50 +105,7 @@ function describeAssumptions(s, seatCount, strength) {
  * Split every frame member at its pipe seat and into equal lengths. Truss
  * members stay whole: a node inside one would be a mechanism.
  */
-export function splitMembers(frame, seats, segments, localY) {
-  const nodes = structuredClone(frame.nodes), elements = {}, feet = {}, origin = {};
-  let node = Math.max(...Object.keys(nodes).map(Number)), id = Math.max(...Object.keys(frame.elements).map(Number));
-  for (const e of Object.values(frame.elements)) {
-    const a = xyz(frame.nodes[e.nodeI]), b = xyz(frame.nodes[e.nodeJ]);
-    const mine = seats.filter((s) => s.member === e.id);
-    if (e.type !== "frame" && mine.length) throw Error("M" + e.id + " is a truss member and cannot carry a pipe seat.");
-    const cuts = mine.map((s) => ({ t: s.fraction, seat: s.node }));
-    if (e.type === "frame") for (let k = 1; k < segments; k++)
-      if (!cuts.some((c) => Math.abs(c.t - k / segments) < 1e-9)) cuts.push({ t: k / segments });
-    cuts.sort((p, q) => p.t - q.t);
-    const vertical = Math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-9;
-    const axis = vertical ? { localYx: localY[0], localYy: localY[1], localYz: localY[2] } : {};
-    let left = e.nodeI, span = e.id;
-    for (const { t, seat } of cuts) {
-      const [x, y, z] = a.map((v, i) => v + t * (b[i] - v));
-      nodes[++node] = { id: node, x, y, z };
-      if (seat !== undefined) feet[seat] = node;
-      elements[span] = { ...e, ...axis, id: span, nodeI: left, nodeJ: node };
-      origin[span] = e.id;
-      left = node;
-      span = ++id;
-    }
-    elements[span] = { ...e, ...axis, id: span, nodeI: left, nodeJ: e.nodeJ };
-    origin[span] = e.id;
-  }
-  return { nodes, elements, feet, origin };
-}
-
-/** Linear and P-Delta solve. Any unresolved result rejects the scenario. */
-export function solveSteel(input, { maxIterations, tolerance }, name) {
-  const fail = (why) => { throw Error(name + ": " + why + " Result rejected."); };
-  const sound = (r, order) => {
-    const q = r.equilibrium;
-    if (!q?.residualOk || !q.equilibriumOk || !(q.relativeResidual <= MAX_RELATIVE_RESIDUAL)) fail("unresolved " + order + " equilibrium.");
-    if ((r.structuredDiagnostics ?? []).some((d) => d.severity === "error")) fail(order + " solver error.");
-  };
-  const linear = wasm.solve_3d(input);
-  sound(linear, "linear");
-  const p = JSON.parse(wasm.solve_pdelta_3d(JSON.stringify(input), maxIterations, tolerance));
-  if (!p.converged || !p.isStable || !Number.isFinite(p.b2Factor)) fail("no stable P-Delta solution.");
-  sound(p.results, "second-order");
-  return { linear, second: p.results, iterations: p.iterations, b2Factor: p.b2Factor };
-}
+export { splitMembers, solveSteel } from "../../web/src/seat-frame.ts";
 
 /** Lowest elastic load factor on all applied loads together. */
 export function lowestFactor(input) {
@@ -172,7 +129,7 @@ function handWeight(frame, members, density, centre) {
   }));
 }
 
-export async function runSeatOption(option = seatOption()) {
+function seatScenario(option) {
   const s = steelScenario();
   if (option.format !== "hx201-seat-option/1" || option.headerBoundary !== 1 ||
       !same(Object.keys(option.strength ?? {}).sort(), ["columnK", "otherK", "yieldMPa"]) ||
@@ -185,14 +142,18 @@ export async function runSeatOption(option = seatOption()) {
   s.bases.nodes.push(...option.additionalBases);
   s.loadStudies = option.loadStudies;
   s.id = "hx201-proposed-seats";
-  return solveScenario(s, option);
+  return s;
+}
+
+export async function runSeatOption(option = seatOption()) {
+  return solveScenario(seatScenario(option), option);
 }
 
 export function runScenario(scenario = steelScenario()) {
   return solveScenario(scenario);
 }
 
-async function solveScenario(scenario, option, braced = false) {
+async function prepareStation(scenario, option, braced) {
   checkInput(scenario);
   const { material, bases, mesh, secondOrder, seat } = scenario;
   const frameText = braced ? bracedFrame(option) : option ? optionFrame(option) : stationFrame();
@@ -219,15 +180,15 @@ async function solveScenario(scenario, option, braced = false) {
   // The arm keeps each pipe force at its own height, so its tipping effect
   // enters the second-order and buckling results. The version without arms
   // moves force and moment to the beam axis and is only a check.
-  function build(id, segments, factors, { arms = true } = {}) {
+  function build(id, segments, factors, { arms = true, loadedSeats = seats } = {}) {
     const split = splitMembers(frame, seats, segments, scenario.verticalMembersLocalY);
     const model = { nodes: split.nodes, elements: split.elements, sections: { ...frame.sections }, supports,
       materials: { 1: { id: 1, e: material.eMPa, nu: material.nu } } };
     // Gravity first, so the seat arms below stay weightless.
     const gravity = rackGravity(model, material.densityKgM3 * factors.steel).loads;
     const extra = factors.deck ? deckLoads(split, factors.deck) : factors.side ? lateralLoads(split, factors.side) : [];
-    const armIds = new Set();
-    const pipes = seats.map((s) => {
+    const armIds = new Set(), tops = {};
+    const pipes = loadedSeats.map((s) => {
       const foot = split.feet[s.node];
       const action = s.loads[id].map((v) => v * factors.pipe);
       if (!arms) return force(foot, about(action, s.positionM, s.footM));
@@ -237,10 +198,11 @@ async function solveScenario(scenario, option, braced = false) {
       model.elements[arm] = { id: arm, type: "frame", nodeI: foot, nodeJ: top, materialId: 1, sectionId: 99, localYx, localYy, localYz };
       split.origin[arm] = s.member;
       armIds.add(arm);
+      tops[s.node] = top;
       return force(top, action);
     });
     if (arms) model.sections[99] = { id: 99, ...Object.fromEntries(["a", "iy", "iz", "j"].map((k) => [k, scenario.seat.armStiffnessFactor * frame.sections[1][k]])) };
-    return { ...split, armIds, input: { ...model, loads: [...pipes, ...gravity, ...extra] } };
+    return { ...split, armIds, tops, input: { ...model, loads: [...pipes, ...gravity, ...extra] } };
   }
   const component = new Map(baseline.components.flatMap((c) => c.members.map((m) => [m, c.component])));
   function only(built, c) {
@@ -254,13 +216,13 @@ async function solveScenario(scenario, option, braced = false) {
   let size;
   // Scale the loads before solving. Scaling displacements would miss the
   // change in geometric stiffness and a possible switch of governing frame.
-  function solveCase(id, factors) {
-    const built = build(id, mesh.segmentsPerFrameMember, factors);
+  function solveCase(id, factors, loadedSeats = seats) {
+    const built = build(id, mesh.segmentsPerFrameMember, factors, { loadedSeats });
     const { input, feet, origin, armIds } = built;
     size = { nodes: Object.keys(input.nodes).length - armIds.size, elements: Object.keys(input.elements).length - armIds.size, seatArms: armIds.size };
     const out = solveSteel(input, secondOrder, id);
-    const fine = build(id, mesh.checkSegments, factors), fineOut = solveSteel(fine.input, secondOrder, id + " refined");
-    const moved = build(id, mesh.segmentsPerFrameMember, factors, { arms: false }), movedOut = solveSteel(moved.input, secondOrder, id + " transfer");
+    const fine = build(id, mesh.checkSegments, factors, { loadedSeats }), fineOut = solveSteel(fine.input, secondOrder, id + " refined");
+    const moved = build(id, mesh.segmentsPerFrameMember, factors, { arms: false, loadedSeats }), movedOut = solveSteel(moved.input, secondOrder, id + " transfer");
 
     const motion = (r) => new Map(r.displacements.map((d) => [d.nodeId, [d.ux, d.uy, d.uz].map((v) => v * 1000)]));
     const linear = motion(out.linear), second = motion(out.second), refined = motion(fineOut.second);
@@ -279,7 +241,7 @@ async function solveScenario(scenario, option, braced = false) {
       ...(extra ? members.filter(m => extra[m]).map(m => about(extra[m].action, extra[m].centre, centre)) : []),
       ...on.map((s) => about(s.loads[id], s.positionM, centre).map((v) => factors.pipe * v)), ...at.map((n) => about(r.get(n), xyz(frame.nodes[n]), centre))]);
     const components = baseline.components.map((c) => {
-      const own = seats.filter((s) => s.component === c.component);
+      const own = loadedSeats.filter((s) => s.component === c.component);
       const nodes = shown.filter((n) => c.members.some((m) => [frame.elements[m].nodeI, frame.elements[m].nodeJ].includes(n)) || own.some((s) => feet[s.node] === n));
       const worst = (m) => nodes.reduce((w, n) => (Math.hypot(...m.get(n)) > Math.hypot(...m.get(w)) ? n : w), nodes[0]);
       const n = worst(second), abs = Math.hypot(...second.get(n));
@@ -290,8 +252,8 @@ async function solveScenario(scenario, option, braced = false) {
         reactions: c.candidateBases.map((node) => ({ node, linear: first.get(node), secondOrder: last.get(node) })) };
     });
     const all = Object.keys(frame.elements).map(Number);
-    const linearResidual = balance(all, seats, bases.nodes, [0, 0, 0], first);
-    const secondOrderForceResidual = balance(all, seats, bases.nodes, [0, 0, 0], last).slice(0, 3);
+    const linearResidual = balance(all, loadedSeats, bases.nodes, [0, 0, 0], first);
+    const secondOrderForceResidual = balance(all, loadedSeats, bases.nodes, [0, 0, 0], last).slice(0, 3);
     if (peak([...linearResidual, ...secondOrderForceResidual, ...components.map((c) => c.residual)]) > EQUILIBRIUM_TOL)
       throw Error(id + ": independent equilibrium check failed. Result rejected.");
 
@@ -320,7 +282,7 @@ async function solveScenario(scenario, option, braced = false) {
     if (capacity) {
       capacity.bases = baseScreen(components, { ...defaultBaseConfig(), positionsM,
         loadBasis: factors.steel === 1 && factors.pipe === 1 ? "unfactored" : "factored" });
-      capacity.shoes = shoeScreen(seats, id, factors.pipe);
+      capacity.shoes = shoeScreen(loadedSeats, id, factors.pipe);
       capacity.rhs = rhsScreen(frame, built, out.second.elementForces, material, option.strength);
       const refinedRhs = rhsScreen(frame, fine, fineOut.second.elementForces, material, option.strength);
       capacity.rhs.refined = { member: refinedRhs.highest.member, ratio: refinedRhs.highest.ratio };
@@ -329,7 +291,7 @@ async function solveScenario(scenario, option, braced = false) {
     }
     return { id,
       ...(capacity ? { capacity } : {}),
-      applied: { pipeKn: total(seats.map((s) => s.loads[id])).slice(0, 3).map((v) => factors.pipe * v), steelWeightKn: -factors.steel * handWeight(frame, all, material.densityKgM3, [0, 0, 0])[2] },
+      applied: { pipeKn: total(loadedSeats.map((s) => s.loads[id])).slice(0, 3).map((v) => factors.pipe * v), steelWeightKn: -factors.steel * handWeight(frame, all, material.densityKgM3, [0, 0, 0])[2] },
       equilibrium: { toleranceKnKnm: EQUILIBRIUM_TOL, linearResidual, secondOrderForceResidual, maxComponentResidual: Math.max(...components.map((c) => c.residual)),
         engineRelativeResidual: out.second.equilibrium.relativeResidual, engineDeformedImbalance: out.second.equilibrium.maxImbalance },
       peak: { component: top.component, node: top.peakNode, seat: top.peakSeat, mm: top.peakMm, linearMm: top.linearPeakMm },
@@ -341,6 +303,53 @@ async function solveScenario(scenario, option, braced = false) {
       components, members: [...members.values()],
       displacementsMm: shown.map((n) => ({ node: n, seat: seatOf.get(n) ?? null, linear: linear.get(n), secondOrder: second.get(n) })) };
   }
+  return { baseline, seats, held, frame, build, solveCase, get size() { return size; } };
+}
+
+// Reuse the same seat geometry, loads, offsets and independent final checks
+// as the frozen-action study. Each invocation owns a private set of seats.
+export async function feedbackStation({ braced = false, refined = false, lateral } = {}) {
+  const option = seatOption(), scenario = seatScenario(option);
+  if (refined) scenario.mesh = { segmentsPerFrameMember: scenario.mesh.checkSegments,
+    checkSegments: 2 * scenario.mesh.checkSegments };
+  const { baseline, seats, frame, build, solveCase } = await prepareStation(scenario, option, braced);
+  const factors = { pipe: 1, steel: 1 };
+  if (lateral !== undefined) {
+    if (!["Wind", "Inertia"].includes(lateral?.action) || !["+X", "-X", "+Y", "-Y"].includes(lateral.direction))
+      throw Error("Choose a lateral action and signed horizontal direction.");
+    factors.side = steelActions(frame, lateral, option.lateral, scenario.material.densityKgM3);
+  }
+  const { input, tops } = build("OPE", scenario.mesh.segmentsPerFrameMember, factors);
+  const steel = (actions) => {
+    const loads = input.loads.map((load, i) => {
+      if (i >= seats.length) return load;
+      const id = seats[i].node, v = actions[id];
+      if (load.data.nodeId !== tops[id] || !Array.isArray(v) || v.length !== 6 || !v.every(Number.isFinite))
+        throw Error("Invalid feedback action at N" + id);
+      const [fx, fy, fz, mx, my, mz] = v;
+      return { type: "nodal", data: { nodeId: tops[id], fx, fy, fz, mx, my, mz } };
+    });
+    const out = solveSteel({ ...input, loads }, scenario.secondOrder, "OPE moving support");
+    const displacements = new Map(out.second.displacements.map(d => [d.nodeId, [d.ux,d.uy,d.uz]]));
+    const motion = Object.fromEntries(seats.map(({node}) => {
+      const v = displacements.get(tops[node]);
+      if (!v?.every(Number.isFinite)) throw Error("Missing arm-top motion for N" + node);
+      return [node, v];
+    }));
+    return { motion, iterations: out.iterations, b2Factor: out.b2Factor, equilibrium: out.second.equilibrium,
+      warnings: out.second.warnings ?? [] };
+  };
+  const finalCheck = (actions) => solveCase("OPE", factors, seats.map(s => ({
+    ...s, loads: { ...s.loads, OPE: actions[s.node] }
+  })));
+  return { baseline, seats, scenario, steel, finalCheck, steelLateral: factors.side,
+    frameSha256: braced ? option.bracedSha256 : option.frameSha256 };
+}
+
+async function solveScenario(scenario, option, braced = false) {
+  const { material, bases, seat, mesh, secondOrder } = scenario;
+  const station = await prepareStation(scenario, option, braced);
+  const { baseline, seats, held, frame, solveCase } = station;
   const platform = option && option.platform.liveKPa.map(liveKPa => {
     const deck = platformLoads(frame, option.platform.deckKPa + liveKPa);
     const { capacity, applied, equilibrium, peak, secondOrder, buckling, checks, upliftBases } =
@@ -348,7 +357,7 @@ async function solveScenario(scenario, option, braced = false) {
     return { liveKPa, deckKPa: option.platform.deckKPa, addedKn: -total(Object.values(deck).map(v=>v.action))[2],
       capacity, applied, equilibrium, peak, secondOrder, buckling, checks, upliftBases };
   });
-  if (braced) return { frameSha256: option.bracedSha256, model: size, platform, status: "hold", verdict: null };
+  if (braced) return { frameSha256: option.bracedSha256, model: station.size, platform, status: "hold", verdict: null };
   const bracedAlternative = option && await solveScenario(scenario, option, true);
   const cases = CASES.map((id) => solveCase(id, { pipe: 1, steel: 1 }));
   const loadStudies = (scenario.loadStudies ?? []).map((factors) => ({
@@ -384,7 +393,7 @@ async function solveScenario(scenario, option, braced = false) {
     holds: baseline.holds, assumedForSolve: ["material", "restraints", "seat-hardware"],
     units: { force: "kN", moment: "kN·m", displacement: "mm", axes: "plant" },
     model: { sourceMembers: frame.records.member, frameMembers: Object.values(frame.elements).filter((e) => e.type === "frame").length,
-      trussMembers: Object.values(frame.elements).filter((e) => e.type === "truss").length, fixedBases: bases.nodes.length, seats: seats.length, components: baseline.components.length, ...size },
+      trussMembers: Object.values(frame.elements).filter((e) => e.type === "truss").length, fixedBases: bases.nodes.length, seats: seats.length, components: baseline.components.length, ...station.size },
     notApplied: { equipment: share("equipment"), ambiguous: share("ambiguous") }, cases, loadStudies };
 }
 

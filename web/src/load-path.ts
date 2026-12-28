@@ -18,6 +18,8 @@ export interface LoadPath {
   conditionId: string; stepsPerLeg: number; cycles: number; steps: Step[]; warnings: string[];
 }
 export interface RotationReview {
+  translations: {nodeId:number; dof:number; targetM:number; residualM:number; reactionKn:number}[];
+  stops: {nodeId:number; dof:number; travel:number; reaction:number; branch:number; linearBranch:number}[];
   conditionId: string; increments: number; iterations: number; divisions: number;
   nodes: {nodeId: number | null; edgeId: number | null; bendPoint: string | null; positionM: number[];
     linearM: number[]; translationM: number[]; rotationRad: number[]; differenceM: number}[];
@@ -60,6 +62,14 @@ export function showRotation(root: HTMLElement, r: RotationReview, row: Row) {
   const head = document.createElement("strong");
   head.textContent = `${r.conditionId} · Full mechanical load · ${r.increments} increments · ${r.iterations} iterations · ${r.divisions} divisions per straight member · ${r.bendElements} bend elements · ${r.nodes.length} stations`;
   root.append(head);
+  if(r.translations.length || r.stops.length) {
+    const branch = (b:number) => b===0 ? "K1" : b>0 ? "+K2" : "−K2";
+    for(const t of r.translations) root.append(row({source:"Travel",severity:"info",nodeId:t.nodeId,
+      message:axes[t.dof]+" prescribed "+mm(t.targetM)+" · Reaction on pipe "+number(t.reactionKn)+" kN · Residual "+number(t.residualM*1e6)+" µm"}));
+    for(const s of r.stops) root.append(row({source:"Stop",severity:s.branch!==s.linearBranch?"warn":"info",nodeId:s.nodeId,
+      message:axes[s.dof]+" "+(s.dof>=3?deg(s.travel):mm(s.travel))+" · Reaction on pipe "+number(s.reaction)+(s.dof>=3?" kN·m":" kN")+" · Linear "+branch(s.linearBranch)+" · Corotational "+branch(s.branch)}));
+    plotSingleMember(root, r);
+  }
   if (r.geometry) root.append(chord(r.geometry,row));
   if (r.axial) root.append(chord(r.axial,row,true));
   const details = document.createElement("details");
@@ -196,4 +206,104 @@ export function showPath(root: HTMLElement, path: LoadPath, row: Row) {
   render();
   notes(root,path.warnings,row);
   return slider;
+}
+
+// Only draw a connected curve when the mesh is one straight, unbranched member.
+function plotSingleMember(root: HTMLElement, r: RotationReview) {
+  const ends = r.nodes.filter((n) => n.nodeId != null);
+  const inner = r.nodes.filter((n) => n.nodeId == null);
+  if (
+    ends.length !== 2 ||
+    r.bendElements ||
+    inner.length !== r.divisions - 1 ||
+    inner.some((n) => n.edgeId == null || n.edgeId !== inner[0].edgeId)
+  )
+    return;
+  const delta = ends[1].positionM.map((v, i) => v - ends[0].positionM[i]);
+  const dominant = (v: number[]) => v.indexOf(Math.max(...v));
+  const x = dominant(delta.map(Math.abs));
+  const y = dominant(
+    [0, 1, 2].map((i) => (i === x ? -1 : Math.max(...r.nodes.map((n) => Math.abs(n.translationM[i]))))),
+  );
+  const points = [...r.nodes].sort((a, b) => a.positionM[x] - b.positionM[x]);
+  const curves = ([undefined, "linearM", "translationM"] as const).map((k) =>
+    points.map((n) => [x, y].map((i) => n.positionM[i] + (k ? n[k][i] : 0))),
+  );
+  const xs = curves.flat().map((p) => p[0]),
+    ys = curves.flat().map((p) => p[1]);
+  const left = Math.min(...xs),
+    bottom = Math.min(...ys);
+  const scale = Math.min(
+    538 / Math.max(1e-9, Math.max(...xs) - left),
+    110 / Math.max(1e-9, Math.max(...ys) - bottom),
+  );
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("role", "img");
+  svg.setAttribute(
+    "aria-label",
+    "Original, linear and corotational positions in the " + axes[x] + axes[y] + " plane",
+  );
+  svg.setAttribute("viewBox", "0 0 620 232");
+  svg.style.cssText =
+    "display:block;width:100%;max-width:740px;margin:10px auto;background:#142f42;border-radius:6px";
+  const add = (tag: string, attrs: Record<string, string | number>, label = "") => {
+    const el = document.createElementNS(svg.namespaceURI, tag);
+    for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, String(value));
+    el.textContent = label;
+    svg.append(el);
+  };
+  const colors = ["#91a9b9", "#ffc273", "#5be3cc"];
+  curves.forEach((ps, k) => {
+    const xy = ps.map(([a, b]) => [40 + (a - left) * scale, 160 - (b - bottom) * scale]);
+    add("polyline", {
+      points: xy.map((p) => p.join(",")).join(" "),
+      fill: "none",
+      stroke: colors[k],
+      "stroke-width": k === 2 ? 4 : 2,
+      "stroke-dasharray": k === 1 ? "8 4" : "none",
+    });
+    for (const [i, [cx, cy]] of xy.entries())
+      if (i === 0 || i === xy.length - 1 || (k === 2 && ps.length <= 17))
+        add("circle", {
+          cx,
+          cy,
+          r: i === 0 || i === xy.length - 1 ? 5 : 3,
+          fill: colors[k],
+          stroke: "#142f42",
+        });
+    add(
+      "text",
+      { x: 22 + k * 126, y: 25, fill: colors[k], "font-size": 14, "font-weight": 600 },
+      ["Original", "Linear", "Corotational"][k],
+    );
+  });
+  add(
+    "text",
+    { x: 599, y: 25, "text-anchor": "end", fill: "#c7dae6", "font-size": 13 },
+    axes[x] + axes[y] + " plane · true scale",
+  );
+  for (const [i, n] of [points[0], points[points.length - 1]].entries())
+    add(
+      "text",
+      {
+        x: 40 + (n.positionM[x] - left) * scale,
+        y: 185,
+        "text-anchor": i ? "end" : "start",
+        "font-size": 13,
+        fill: "#cadfe8",
+      },
+      "N" + n.nodeId,
+    );
+  const peak = ends.reduce((a, b) => (a.differenceM > b.differenceM ? a : b));
+  add(
+    "text",
+    { x: 22, y: 217, "font-size": 14, fill: "#e6f1fa" },
+    "N" + peak.nodeId + "   ·   3D position difference   " + mm(peak.differenceM),
+  );
+  add(
+    "text",
+    { x: 599, y: 217, "font-size": 14, "text-anchor": "end", fill: "#5be3cc" },
+    axes[x] + " motion   " + mm(peak.translationM[x]),
+  );
+  root.append(svg);
 }

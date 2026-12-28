@@ -44,22 +44,34 @@
 //! `CAESAR_XML_INFER_REDUCERS` takes elements that match an ASME B16.9 Table 11 reducer as
 //! reducers (the XML export has no reducer records; off by default, as in the importer).
 
+mod actions;
+mod trial;
+use trial::Trial;
+
+macro_rules! trace {
+    ($($arg:tt)*) => {{
+        #[cfg(test)]
+        println!($($arg)*);
+        #[cfg(not(test))]
+        let _ = format_args!($($arg)*);
+    }}
+}
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+#[cfg(test)]
 use std::fs;
+#[cfg(test)]
 use std::path::{Path, PathBuf};
 
-use piping_interop::caesar_xml::{
-    parse_caesar_input_xml_with, parse_caesar_output_xml, CaesarCase, CaesarOutput,
-    CaesarXmlOptions,
-};
+use piping_interop::caesar_xml::{parse_review_pair, CaesarCase, CaesarOutput, CaesarXmlOptions};
 use piping_interop::cii::{import_cii_raw, CiiRaw};
 use piping_ir::{OperatingCondition, PipingNetwork, StressCase};
 
-use crate::{
-    solve_stress, BendPoint, EdgeStressResult, NodalDisplacement, StressOptions, StressResult,
-};
+use crate::{BendPoint, EdgeStressResult, NodalDisplacement, StressOptions, StressResult};
 
+#[cfg(test)]
 mod tee_ends;
+#[cfg(test)]
+use piping_interop::caesar_xml::{parse_caesar_input_xml_with, parse_caesar_output_xml};
 
 const N_PER_LBF: f64 = 4.448_222;
 
@@ -69,6 +81,7 @@ const N_PER_LBF: f64 = 4.448_222;
 /// is f = 1.0.
 const CAESAR_DEFAULT_CYCLES: u64 = 8_070;
 
+#[cfg(test)]
 fn sniff(path: &Path) -> Option<&'static str> {
     let bytes = fs::read(path).ok()?;
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).into_owned();
@@ -83,12 +96,14 @@ fn sniff(path: &Path) -> Option<&'static str> {
     }
 }
 
+#[cfg(test)]
 struct ModelFiles {
     name: String,
     input: PathBuf,
     output: PathBuf,
 }
 
+#[cfg(test)]
 fn find_models(root: &Path, dir: &Path, models: &mut Vec<ModelFiles>) -> std::io::Result<()> {
     let mut inputs = Vec::new();
     let mut outputs = Vec::new();
@@ -144,6 +159,7 @@ fn find_models(root: &Path, dir: &Path, models: &mut Vec<ModelFiles>) -> std::io
 }
 
 /// The file name without its extension and a trailing `_input`/`_output` tag (any case).
+#[cfg(test)]
 fn job_stem(path: &Path, tag: &str) -> Option<String> {
     let stem = path.file_stem()?.to_str()?;
     let cut = stem.len().checked_sub(tag.len() + 1)?;
@@ -221,6 +237,15 @@ enum Source {
     Diff(Box<Source>, Box<Source>),
 }
 
+impl Source {
+    fn depth(&self) -> usize {
+        match self {
+            Self::Diff(a, b) => 1 + a.depth().max(b.depth()),
+            _ => 0,
+        }
+    }
+}
+
 struct CasePlan {
     /// CAESAR case number -> source.
     sources: BTreeMap<u32, Source>,
@@ -245,7 +270,14 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
         .nodes
         .iter()
         .any(|n| matches!(n.support, piping_ir::SupportKind::Spring { .. }));
-    type TermsKey = (Option<usize>, Option<usize>, Vec<usize>, Vec<usize>, bool, bool);
+    type TermsKey = (
+        Option<usize>,
+        Option<usize>,
+        Vec<usize>,
+        Vec<usize>,
+        bool,
+        bool,
+    );
     let mut by_terms: BTreeMap<TermsKey, String> = BTreeMap::new();
     let mut sustained: Vec<(u32, Option<usize>, bool)> = Vec::new();
     let vertical = vertical_axis_from_output(out);
@@ -290,93 +322,99 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
             without_preset,
             frictionless,
         );
-        let id = by_terms
-            .entry(key)
-            .or_insert_with(|| {
-                let id = format!("L{number}");
-                let slot_case = |slot: usize| imported.get(&format!("OPE{slot}"));
-                let mut stress_case = StressCase {
-                    without_hanger_preset: without_preset,
-                    friction_multiplier: frictionless.then_some(0.0),
-                    ..StressCase::default()
-                };
-                let edge_ids: BTreeSet<_> = imported
-                    .values()
-                    .flat_map(|c| c.edges.keys().copied())
-                    .collect();
-                for edge in edge_ids {
-                    let t = terms
-                        .temperature
-                        .and_then(slot_case)
-                        .and_then(|c| c.edges.get(&edge));
-                    let p = terms
-                        .pressure
-                        .and_then(slot_case)
-                        .and_then(|c| c.edges.get(&edge));
-                    stress_case.edges.insert(
-                        edge,
-                        piping_ir::StressEdgeCase {
-                            temperature_c: t.map_or(install, |e| e.temperature_c),
-                            pressure_pa: p.map_or(0.0, |e| e.pressure_pa),
-                            thermal_strain: t.and_then(|e| e.thermal_strain),
-                        },
-                    );
-                }
-                for &slot in &terms.forces {
-                    for (node, load) in slot_case(slot).into_iter().flat_map(|c| &c.loads) {
-                        let sum = stress_case.loads.entry(*node).or_insert([0.0; 6]);
-                        for (s, v) in sum.iter_mut().zip(load) {
-                            *s += v;
-                        }
+        let id =
+            by_terms
+                .entry(key)
+                .or_insert_with(|| {
+                    let id = format!("L{number}");
+                    let slot_case = |slot: usize| imported.get(&format!("OPE{slot}"));
+                    let mut stress_case = StressCase {
+                        without_hanger_preset: without_preset,
+                        friction_multiplier: frictionless.then_some(0.0),
+                        ..StressCase::default()
+                    };
+                    let edge_ids: BTreeSet<_> = imported
+                        .values()
+                        .flat_map(|c| c.edges.keys().copied())
+                        .collect();
+                    for edge in edge_ids {
+                        let t = terms
+                            .temperature
+                            .and_then(slot_case)
+                            .and_then(|c| c.edges.get(&edge));
+                        let p = terms
+                            .pressure
+                            .and_then(slot_case)
+                            .and_then(|c| c.edges.get(&edge));
+                        stress_case.edges.insert(
+                            edge,
+                            piping_ir::StressEdgeCase {
+                                temperature_c: t.map_or(install, |e| e.temperature_c),
+                                pressure_pa: p.map_or(0.0, |e| e.pressure_pa),
+                                thermal_strain: t.and_then(|e| e.thermal_strain),
+                            },
+                        );
                     }
-                }
-                // A displacement vector the case leaves out holds its node at zero, as a
-                // restraint (CAESAR II solves a case without `D` that way); the imported model
-                // would otherwise move the node by its first nonzero displacement.
-                for c in imported.values() {
-                    for (node, m) in &c.movements {
-                        let held = m.map(|v| v.map(|_| 0.0));
-                        let entry = stress_case.movements.entry(*node).or_insert([None; 6]);
-                        for (e, h) in entry.iter_mut().zip(held) {
-                            if e.is_none() {
-                                *e = h;
+                    for &slot in &terms.forces {
+                        for (node, load) in slot_case(slot).into_iter().flat_map(|c| &c.loads) {
+                            let sum = stress_case.loads.entry(*node).or_insert([0.0; 6]);
+                            for (s, v) in sum.iter_mut().zip(load) {
+                                *s += v;
                             }
                         }
                     }
-                }
-                for &slot in &terms.displacements {
-                    for (node, m) in slot_case(slot).into_iter().flat_map(|c| &c.movements) {
-                        stress_case.movements.insert(*node, *m);
+                    // A displacement vector the case leaves out holds its node at zero, as a
+                    // restraint (CAESAR II solves a case without `D` that way); the imported model
+                    // would otherwise move the node by its first nonzero displacement.
+                    for c in imported.values() {
+                        for (node, m) in &c.movements {
+                            let held = m.map(|v| v.map(|_| 0.0));
+                            let entry = stress_case.movements.entry(*node).or_insert([None; 6]);
+                            for (e, h) in entry.iter_mut().zip(held) {
+                                if e.is_none() {
+                                    *e = h;
+                                }
+                            }
+                        }
                     }
-                }
-                // The edge temperature farthest from installation: a cold case is cold.
-                let temperature_c = stress_case
-                    .edges
-                    .values()
-                    .map(|e| e.temperature_c)
-                    .fold(install, |a, t| if (t - install).abs() > (a - install).abs() { t } else { a });
-                let pressure_pa = stress_case
-                    .edges
-                    .values()
-                    .map(|e| e.pressure_pa)
-                    .fold(0.0, f64::max);
-                plan.conditions.push(OperatingCondition {
-                    id: id.clone(),
-                    name: case.label.clone(),
-                    temperature_c,
-                    pressure_pa,
-                    cycles: CAESAR_DEFAULT_CYCLES,
-                });
-                if without_preset {
-                    plan.notes.push(format!(
-                        "{}: without H, solved with the springs' stiffness only (no preset)",
-                        case.label
-                    ));
-                }
-                plan.cases.insert(id.clone(), stress_case);
-                id
-            })
-            .clone();
+                    for &slot in &terms.displacements {
+                        for (node, m) in slot_case(slot).into_iter().flat_map(|c| &c.movements) {
+                            stress_case.movements.insert(*node, *m);
+                        }
+                    }
+                    // The edge temperature farthest from installation: a cold case is cold.
+                    let temperature_c = stress_case.edges.values().map(|e| e.temperature_c).fold(
+                        install,
+                        |a, t| {
+                            if (t - install).abs() > (a - install).abs() {
+                                t
+                            } else {
+                                a
+                            }
+                        },
+                    );
+                    let pressure_pa = stress_case
+                        .edges
+                        .values()
+                        .map(|e| e.pressure_pa)
+                        .fold(0.0, f64::max);
+                    plan.conditions.push(OperatingCondition {
+                        id: id.clone(),
+                        name: case.label.clone(),
+                        temperature_c,
+                        pressure_pa,
+                        cycles: CAESAR_DEFAULT_CYCLES,
+                    });
+                    if without_preset {
+                        plan.notes.push(format!(
+                            "{}: without H, solved with the springs' stiffness only (no preset)",
+                            case.label
+                        ));
+                    }
+                    plan.cases.insert(id.clone(), stress_case);
+                    id
+                })
+                .clone();
         plan.sources.insert(number, Source::Ope(id));
     }
     // Sustained cases: the installed state of the first condition with the same pressure.
@@ -424,6 +462,11 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
         };
         match (plan.sources.get(&a), plan.sources.get(&b)) {
             (Some(sa), Some(sb)) => {
+                if sa.depth().max(sb.depth()) >= 8 {
+                    plan.skipped
+                        .insert(number, "nested difference exceeds eight levels".into());
+                    continue;
+                }
                 let diff = Source::Diff(Box::new(sa.clone()), Box::new(sb.clone()));
                 plan.sources.insert(number, diff);
             }
@@ -453,7 +496,8 @@ fn frictionless_case(case: &CaesarCase, net: &PipingNetwork, vertical: usize) ->
     for (node, rows) in rows {
         let [row] = rows.as_slice() else { continue };
         let with_friction = net.nodes.iter().any(|n| {
-            n.id == node && matches!(n.support, piping_ir::SupportKind::Rest { friction } if friction > 0.0)
+            n.id == node
+                && matches!(n.support, piping_ir::SupportKind::Rest { friction } if friction > 0.0)
         });
         if row.restraint_type != label || !with_friction {
             continue;
@@ -663,9 +707,13 @@ fn vector_error_does_not_change_the_reported_prediction() {
     assert_eq!(stat.max_rel_significant(), 2.0);
 }
 
+fn verbose() -> bool {
+    cfg!(test) && std::env::var_os("CAESAR_XML_VERBOSE").is_some()
+}
+
 fn print_stat(case: &str, what: &str, unit: &str, scale: f64, stat: &Stat) {
     let Some((label, c, o, err)) = stat.worst() else {
-        println!("  {case:<26} {what:<10} (nothing to compare)");
+        trace!("  {case:<26} {what:<10} (nothing to compare)");
         return;
     };
     let reference = stat.reference() * scale;
@@ -677,7 +725,7 @@ fn print_stat(case: &str, what: &str, unit: &str, scale: f64, stat: &Stat) {
             "      -".into()
         }
     };
-    println!(
+    trace!(
         "  {case:<26} {what:<10} n={:<4} max|C|={reference:>10.3} {unit:<5} maxerr={max_err:>9.3} ({}) rms={:>9.3} ({}) maxrel>10%={:>6.2}%  worst {label}: C={:.3} ours={:.3}",
         stat.items.len(),
         pct(max_err),
@@ -687,9 +735,9 @@ fn print_stat(case: &str, what: &str, unit: &str, scale: f64, stat: &Stat) {
         c * scale,
         o * scale,
     );
-    if std::env::var_os("CAESAR_XML_VERBOSE").is_some() {
+    if verbose() {
         for (label, c, o, err) in &stat.items {
-            println!(
+            trace!(
                 "      {label:<24} C={:>12.4} ours={:>12.4} err={:>10.4}",
                 c * scale,
                 o * scale,
@@ -845,7 +893,11 @@ fn bends_without_near_station(raw: &CiiRaw) -> HashMap<usize, NearTangent> {
             continue;
         };
         let angle = dot(along, out_dir).clamp(-1.0, 1.0).acos();
-        let radius = if bend.radius > 0.0 { bend.radius } else { 1.5 * e.od } * metre;
+        let radius = if bend.radius > 0.0 {
+            bend.radius
+        } else {
+            1.5 * e.od
+        } * metre;
         let chord = dot(e.delta, e.delta).sqrt() * metre;
         let tangent_m = chord - radius * (angle / 2.0).tan();
         if tangent_m < 0.0 {
@@ -872,13 +924,12 @@ fn bends_without_near_station(raw: &CiiRaw) -> HashMap<usize, NearTangent> {
 /// the bend plane, with the bend's printed SIFs. The section modulus and the way CAESAR II
 /// combines the components are the ones that reproduce its printed stress at the element's
 /// from node. `None` when the from end does not pin them down.
-fn caesar_near_tangent_code(
-    case: &CaesarCase,
-    from: usize,
-    geometry: &NearTangent,
-) -> Option<f64> {
+fn caesar_near_tangent_code(case: &CaesarCase, from: usize, geometry: &NearTangent) -> Option<f64> {
     let stress = case.stresses.iter().find(|s| s.from == from)?;
-    let force = case.forces.iter().find(|f| f.from == from && f.to == stress.to)?;
+    let force = case
+        .forces
+        .iter()
+        .find(|f| f.from == from && f.to == stress.to)?;
     let g = geometry;
     let out_plane = cross(g.along, g.normal);
     let (f0, m0) = (force.force_n[0], force.moment_nm[0]);
@@ -896,7 +947,11 @@ fn caesar_near_tangent_code(
     }
     let z = bending0 / stress.bending_pa[0];
     let combine = |axial: f64, bending: f64, torsion: f64, with_axial: bool| {
-        let normal = if with_axial { axial.abs() + bending } else { bending };
+        let normal = if with_axial {
+            axial.abs() + bending
+        } else {
+            bending
+        };
         normal.hypot(2.0 * torsion)
     };
     let printed = stress.code_pa[0];
@@ -908,7 +963,12 @@ fn caesar_near_tangent_code(
     // range case does not have; keep the printed one.
     let (mi, mo, mt) = parts(at_near);
     let bending = (stress.sif_in[1] * mi).hypot(stress.sif_out[1] * mo) / z;
-    Some(combine(stress.axial_pa[0], bending, mt.abs() / (2.0 * z), with_axial))
+    Some(combine(
+        stress.axial_pa[0],
+        bending,
+        mt.abs() / (2.0 * z),
+        with_axial,
+    ))
 }
 
 /// Where CAESAR II prints stresses, seen from our model.
@@ -949,8 +1009,10 @@ fn bourdon_stretch_ratio(raw: &CiiRaw, out: &CaesarOutput) -> Option<f64> {
             if aux.bend != 0 || aux.rigid != 0 || aux.reducer != 0 || aux.expansion_joint != 0 {
                 continue;
             }
-            let (Some(a), Some(b)) = (case.displacements.get(&e.from), case.displacements.get(&e.to))
-            else {
+            let (Some(a), Some(b)) = (
+                case.displacements.get(&e.from),
+                case.displacements.get(&e.to),
+            ) else {
                 continue;
             };
             let length = dot(e.delta, e.delta).sqrt() * metre;
@@ -973,7 +1035,8 @@ fn bourdon_stretch_ratio(raw: &CiiRaw, out: &CaesarOutput) -> Option<f64> {
             if strain <= 0.0 {
                 continue;
             }
-            let stretch: [f64; 3] = std::array::from_fn(|i| b.translation_m[i] - a.translation_m[i]);
+            let stretch: [f64; 3] =
+                std::array::from_fn(|i| b.translation_m[i] - a.translation_m[i]);
             ratios.push(dot(stretch, along) / length / strain);
         }
     }
@@ -992,7 +1055,9 @@ fn vertical_axis_from_output(out: &CaesarOutput) -> Option<usize> {
             *s += f;
         }
     }
-    (0..3).max_by(|&a, &b| sum[a].abs().total_cmp(&sum[b].abs()))
+    (0..3)
+        .filter(|&i| sum[i].abs() > 1e-8)
+        .max_by(|&a, &b| sum[a].abs().total_cmp(&sum[b].abs()))
 }
 
 fn install_caesar_hangers(raw: &mut CiiRaw, out: &CaesarOutput, notes: &mut Vec<String>) {
@@ -1018,10 +1083,104 @@ fn install_caesar_hangers(raw: &mut CiiRaw, out: &CaesarOutput, notes: &mut Vec<
     }
 }
 
+#[derive(serde::Serialize)]
 struct ModelReport {
+    #[cfg_attr(feature = "commercial-review", serde(skip))]
     compared: usize,
+    nodes: Vec<(usize, [f64; 3])>,
+    edges: Vec<(usize, usize)>,
+    cases: Vec<CaseReport>,
+    notes: Vec<String>,
+    bilinear: bool,
+    vertical: &'static str,
 }
 
+#[derive(serde::Serialize, Default)]
+struct CaseReport {
+    name: String,
+    notes: Vec<String>,
+    rows: Vec<Comparison>,
+    unmatched: Vec<String>,
+}
+
+// For vector quantities the error is the norm of the difference, not the
+// difference of the magnitudes. Keep both vectors for component inspection.
+#[derive(serde::Serialize)]
+struct Comparison {
+    quantity: &'static str,
+    node: usize,
+    to: Option<usize>,
+    reference: Vec<f64>,
+    calculated: Vec<f64>,
+}
+
+impl CaseReport {
+    fn vector(
+        &mut self,
+        quantity: &'static str,
+        node: usize,
+        a: [f64; 3],
+        b: [f64; 3],
+        scale: f64,
+    ) {
+        self.rows.push(Comparison {
+            quantity,
+            node,
+            to: None,
+            reference: a.map(|v| v * scale).to_vec(),
+            calculated: b.map(|v| v * scale).to_vec(),
+        });
+    }
+    fn stress(&mut self, quantity: &'static str, ends: (usize, usize), a: f64, b: f64) {
+        self.rows.push(Comparison {
+            quantity,
+            node: ends.0,
+            to: Some(ends.1),
+            reference: vec![a],
+            calculated: vec![b],
+        });
+    }
+}
+
+#[cfg(feature = "commercial-review")]
+pub fn compare_caesar_exports(input: &str, output: &str, bilinear: bool) -> Result<String, String> {
+    replay(
+        input,
+        output,
+        Trial {
+            bilinear,
+            ..Default::default()
+        },
+    )
+}
+
+#[cfg(feature = "commercial-review")]
+pub fn compare_caesar_trial(input: &str, output: &str, settings: &str) -> Result<String, String> {
+    if settings.len() > 1024 * 1024 {
+        return Err("Trial settings exceed 1 MiB.".into());
+    }
+    replay(
+        input,
+        output,
+        serde_json::from_str(settings).map_err(|e| format!("Trial settings: {e}"))?,
+    )
+}
+
+#[cfg(feature = "commercial-review")]
+fn replay(input: &str, output: &str, trial: Trial) -> Result<String, String> {
+    if input.len() > 32 * 1024 * 1024 || output.len() > 32 * 1024 * 1024 {
+        return Err("Each export must be at most 32 MiB.".into());
+    }
+    let report = compare_text(input, output, trial.options()?, &trial)?;
+    if report.compared == 0 {
+        return Err(
+            "No comparable values. Check the job, node IDs and load case definitions.".into(),
+        );
+    }
+    serde_json::to_string(&report).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
 fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
     let read = |p: &Path| {
         fs::read(p)
@@ -1029,7 +1188,7 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
             .map_err(|e| e.to_string())
     };
     let output_text = read(&model.output)?;
-    let out = parse_caesar_output_xml(&output_text)?;
+
     // `CAESAR_XML_INFER_REDUCERS` takes B16.9 Table 11 matches as reducers (off by default, as
     // in the importer): it closes Model D's reducers and opens a gap in Model A, whose modeller left a
     // reducer-length run as plain pipe.
@@ -1037,12 +1196,46 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
         infer_b169_reducers: std::env::var_os("CAESAR_XML_INFER_REDUCERS").is_some(),
         reducer_elements: std::env::var("CAESAR_XML_REDUCER_ELEMENTS")
             .ok()
-            .map(|s| serde_json::from_str(&s).map_err(|e| format!("Invalid reducer node pairs: {e}")))
+            .map(|s| {
+                serde_json::from_str(&s).map_err(|e| format!("Invalid reducer node pairs: {e}"))
+            })
             .transpose()?
             .unwrap_or_default(),
     };
-    let mut raw = parse_caesar_input_xml_with(&read(&model.input)?, options)?;
+    compare_text(
+        &read(&model.input)?,
+        &output_text,
+        options,
+        &Trial {
+            bilinear: std::env::var_os("CAESAR_XML_BILINEAR").is_some(),
+            ..Default::default()
+        },
+    )
+}
+
+fn compare_text(
+    input: &str,
+    output_text: &str,
+    options: CaesarXmlOptions,
+    trial: &Trial,
+) -> Result<ModelReport, String> {
+    let (mut raw, out, zero_intersections) = parse_review_pair(input, output_text, options)?;
+    let mut numbers = HashSet::new();
+    if out
+        .cases
+        .iter()
+        .filter_map(|c| c.number)
+        .any(|n| !numbers.insert(n))
+    {
+        return Err("The same case number has more than one definition.".into());
+    }
+    if out.cases.is_empty() || out.cases.len() > 512 {
+        return Err("Expected 1 to 512 output cases.".into());
+    }
     let mut notes = Vec::new();
+    let use_bilinear = trial.bilinear;
+    trial.dimensions(&mut raw, &mut notes)?;
+    let geometry = trial.joints(&raw, &out, zero_intersections, &mut notes)?;
     if !out.repeated_cases.is_empty() {
         notes.push(format!(
             "output repeats the reports of {} case(s); first kept",
@@ -1050,6 +1243,12 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
         ));
     }
     let vertical = vertical_axis_from_output(&out);
+    if vertical == Some(0) {
+        return Err("The load resultant suggests X-up. Confirm the export axes.".into());
+    }
+    if vertical.is_none() {
+        notes.push("No sustained gravity resultant. Check the assumed vertical axis.".into());
+    }
     raw.z_up = vertical.map(|axis| axis == 2);
     let y_up = vertical != Some(2);
     install_caesar_hangers(&mut raw, &out, &mut notes);
@@ -1060,6 +1259,18 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
     let unreported_near = bends_without_near_station(&raw);
     let imported = import_cii_raw(raw)?;
     let mut net = imported.network;
+    let ids: HashSet<_> = net.nodes.iter().map(|n| n.id).collect();
+    let mut reported = HashSet::new();
+    for case in &out.cases {
+        reported.extend(case.displacements.keys().copied());
+    }
+    if !reported.is_empty()
+        && reported
+            .iter()
+            .all(|id| !ids.contains(id) && !points.contains_key(id))
+    {
+        return Err("The exports share no displacement nodes. Check the model revision.".into());
+    }
     let mut warning_counts: BTreeMap<&str, usize> = BTreeMap::new();
     for w in &imported.warnings {
         *warning_counts.entry(w.code.as_str()).or_default() += 1;
@@ -1070,12 +1281,12 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
                 | "ciiSkewed"
                 | "ciiXmlMaterial"
                 | "ciiElementOptions"
-        ) || std::env::var_os("CAESAR_XML_VERBOSE").is_some()
+        ) || verbose()
         {
-            println!("  import {}: {}", w.code, w.message);
+            trace!("  import {}: {}", w.code, w.message);
         }
     }
-    println!(
+    trace!(
         "  import: {} edges, {} nodes, warnings {warning_counts:?}",
         net.edges.len(),
         net.nodes.len()
@@ -1085,18 +1296,24 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
     net.conditions = plan.conditions.clone();
     net.stress_data.cases = plan.cases.clone();
     notes.extend(plan.notes.iter().cloned());
-    let mut opts = StressOptions { corrosion_allowance_m: corrosion_mm, ..Default::default() };
+    let mut opts = StressOptions {
+        corrosion_allowance_m: corrosion_mm,
+        ..Default::default()
+    };
+    opts.review_geometry = geometry;
+    trial.apply(&mut net, &mut opts, &mut notes)?;
     // CAESAR II's choices where the Code leaves one, read back from its output:
     // * S_A by eq. (1a): BM1 and BM3, the only models with EXP cases, print f(1.25 Sc + 0.25 Sh).
     // * Under B31.3-2022 its bends take k = 1.3/h (B31J Table 1-1 Note (3); the k backed out
     //   of BM2's printed moments and rotations is 4.2 against 1.3/h = 4.16 and 1.65/h = 5.28)
     //   and print the SIF itself as the sustained index (B31J General Note (d)). Under
     //   B31.3-2018 (BM1, BM3) they take 1.65/h and print max(0.75 i, 1).
-    opts.allowable_range_equation = if std::env::var_os("CAESAR_XML_SA_EQ1B").is_some() {
-        crate::AllowableRangeEquation::Eq1b
-    } else {
-        crate::AllowableRangeEquation::Eq1a
-    };
+    opts.allowable_range_equation =
+        if cfg!(test) && std::env::var_os("CAESAR_XML_SA_EQ1B").is_some() {
+            crate::AllowableRangeEquation::Eq1b
+        } else {
+            crate::AllowableRangeEquation::Eq1a
+        };
     // CAESAR II's Bourdon setting is not in the XML export; its sustained cases show it.
     if let Some(ratio) = bourdon_from_output {
         opts.enable_bourdon = ratio > 0.5;
@@ -1119,9 +1336,9 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
         opts.allowable_range_equation, opts.bend_k_90deg_note3, opts.bend_sustained_index_is_sif
     ));
     for note in &notes {
-        println!("  note: {note}");
+        trace!("  note: {note}");
     }
-    println!(
+    trace!(
         "  conditions: {}",
         net.conditions
             .iter()
@@ -1134,6 +1351,7 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
             .collect::<Vec<_>>()
             .join("; ")
     );
+    #[cfg(test)]
     if let Ok(raw) = std::env::var("CAESAR_XML_BRANCHES") {
         if std::env::var_os("CAESAR_XML_NO_TEE_FITTINGS").is_some() {
             return Err("Cannot override branches with fittings disabled".into());
@@ -1141,41 +1359,68 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
         let overrides: std::collections::BTreeMap<piping_ir::NodeId, piping_ir::BranchType> =
             serde_json::from_str(&raw).map_err(|e| format!("CAESAR_XML_BRANCHES: {e}"))?;
         for (id, kind) in overrides {
-            if net.edges.iter().filter(|e| e.from == id || e.to == id).count() != 3 {
+            if net
+                .edges
+                .iter()
+                .filter(|e| e.from == id || e.to == id)
+                .count()
+                != 3
+            {
                 return Err(format!("Expected a three-leg junction at node {id}"));
             }
-            println!("  note: sensitivity override at node {id}: {kind:?}");
+            trace!("  note: sensitivity override at node {id}: {kind:?}");
             net.stress_data.branches.insert(id, kind);
         }
     }
+    #[cfg(test)]
     if std::env::var_os("CAESAR_XML_NO_TEE_FITTINGS").is_some() {
         opts.enable_tee_fittings = false;
-        println!("  note: B31J tee fittings off (CAESAR_XML_NO_TEE_FITTINGS)");
+        trace!("  note: B31J tee fittings off (CAESAR_XML_NO_TEE_FITTINGS)");
     }
+    #[cfg(test)]
     let start = std::time::Instant::now();
     // Never change the model after a conditioning failure. Plain junctions
     // remain available as an explicitly requested sensitivity study above.
-    let result = if std::env::var_os("CAESAR_XML_BILINEAR").is_some()
-        && !net.stress_data.bilinear_stops.is_empty()
-    {
-        println!("  note: static bilinear backbone, small displacements, no unloading history");
-        crate::solve_bilinear_stress(&net, &opts)?
-    } else {
-        solve_stress(&net, &opts)?
-    };
-    println!(
+    let bilinear = use_bilinear && !net.stress_data.bilinear_stops.is_empty();
+    if use_bilinear && !bilinear {
+        notes.push(
+            "Bilinear trial requested but there are no bilinear stops. Base model used.".into(),
+        );
+    }
+    if bilinear {
+        notes.push(
+            "Bilinear stop backbone uses small displacements and no unloading history.".into(),
+        );
+    }
+    let mut actions = actions::Actions::default();
+    let record = out.cases.iter().any(|case| !case.forces.is_empty());
+    let result = crate::solve_observed(&net, &opts, bilinear, &mut |sol| {
+        if record {
+            actions.collect(&net, sol);
+        }
+    })?;
+    #[cfg(test)]
+    trace!(
         "  solve: converged={} max_ratio={:.3} time={:.2}s",
         result.converged,
         result.max_ratio,
         start.elapsed().as_secs_f64()
     );
-    if std::env::var_os("CAESAR_XML_VERBOSE").is_some() {
+    if verbose() {
         for w in &result.warnings {
-            println!("  solver: {w}");
+            trace!("  solver: {w}");
         }
     }
     if !result.converged {
-        return Err("Unconverged model excluded from the XML comparison".into());
+        let why = result
+            .warnings
+            .iter()
+            .find(|w| w.contains("converge") || w.contains("settle"))
+            .map(String::as_str)
+            .unwrap_or("Review restraint contact and load steps.");
+        return Err(format!(
+            "Unconverged model excluded from the XML comparison. {why}"
+        ));
     }
     let ours = Ours {
         result: &result,
@@ -1199,6 +1444,7 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
             .collect::<Vec<_>>(),
         &common,
     );
+    #[cfg(test)]
     if std::env::var_os("CAESAR_XML_TEE_ENDS").is_some() {
         tee_ends::report(&net, &opts, &out, &common, &our_runs)?;
     }
@@ -1212,22 +1458,80 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
         unreported_near,
     };
 
+    // Reference-arm check only. A small linear residual cannot validate large rotations.
+    let peak_rotation = result
+        .displacements
+        .iter()
+        .chain(
+            result
+                .condition_displacements
+                .iter()
+                .flat_map(|c| &c.displacements),
+        )
+        .map(|d| {
+            let [x, y, z] = d.ope.rotation_rad;
+            x.hypot(y).hypot(z)
+        })
+        .fold(0.0_f64, f64::max);
+    let stretch = 100. * (peak_rotation.hypot(1.) - 1.);
+    if stretch > 1. {
+        notes.push(format!("Large rotation · Peak linear OPE rotation {:.2}°. A perpendicular rigid arm would appear {:.2}% longer in this approximation. Check finite rotation before using these loads. The 1% display threshold is a diagnostic choice.",peak_rotation.to_degrees(),stretch));
+    }
     let mut compared = 0;
+    notes.extend(
+        imported
+            .warnings
+            .iter()
+            .map(|w| format!("{} · {}", w.code, w.message)),
+    );
+    notes.extend(result.warnings.iter().cloned());
+    let mut cases = vec![];
     for case in &out.cases {
-        let Some(number) = case.number else { continue };
+        let mut report = CaseReport {
+            name: case.label.clone(),
+            ..Default::default()
+        };
+        let Some(number) = case.number else {
+            report.notes.push("Skipped · no numeric case label".into());
+            cases.push(report);
+            continue;
+        };
         let name = format!("L{number} {} {}", case.kind, case.definition);
         if let Some(reason) = plan.skipped.get(&number) {
-            println!("  {name:<26} skipped: {reason}");
+            report.notes.push(format!("Skipped · {reason}"));
+            cases.push(report);
+            trace!("  {name:<26} skipped: {reason}");
             continue;
         }
         let Some(source) = plan.sources.get(&number) else {
+            report.notes.push("Skipped · no corresponding solve".into());
+            cases.push(report);
             continue;
         };
         compared += compare_case(
-            case, &name, source, &ours, &points, &common, &our_runs, &stations, &opts,
+            case,
+            &name,
+            source,
+            &ours,
+            &points,
+            &common,
+            &our_runs,
+            &stations,
+            &opts,
+            &mut report,
         );
+        actions.compare(&net, &ours, &out, case, source, &mut report);
+        cases.push(report);
     }
-    Ok(ModelReport { compared })
+    Ok(ModelReport {
+        compared,
+        notes,
+        cases,
+        bilinear,
+        vertical: if y_up { "Y" } else { "Z" },
+        nodes: net.nodes.iter().map(|n| (n.id, n.position)).collect(),
+        edges: net.edges.iter().map(|e| (e.from, e.to)).collect(),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1241,6 +1545,7 @@ fn compare_case(
     our_runs: &BTreeMap<(usize, usize), Vec<usize>>,
     stations: &Stations,
     opts: &StressOptions,
+    report: &mut CaseReport,
 ) -> usize {
     let mut translation = Stat::default();
     let mut rotation = Stat::default();
@@ -1252,13 +1557,15 @@ fn compare_case(
             .displacement(source, our_node, point)
             .or_else(|| ours.displacement(source, node, None));
         let Some(o) = found else {
-            if std::env::var_os("CAESAR_XML_VERBOSE").is_some() {
-                println!("    {name} node {node} ({our_node} {point:?}): no displacement");
+            if verbose() {
+                trace!("    {name} node {node} ({our_node} {point:?}): no displacement");
             }
+            report.unmatched.push(format!("Motion N{node}"));
             unmatched += 1;
             continue;
         };
         let (t, r) = (ours.axes(o.translation_m), ours.axes(o.rotation_rad));
+        #[cfg(test)]
         if let Some(path) = std::env::var_os("CAESAR_XML_DUMP") {
             use std::io::Write as _;
             let line = format!(
@@ -1274,6 +1581,14 @@ fn compare_case(
                 let _ = f.write_all(line.as_bytes());
             }
         }
+        report.vector("Translation", node, d.translation_m, t, 1000.);
+        report.vector(
+            "Rotation",
+            node,
+            d.rotation_rad,
+            r,
+            180. / std::f64::consts::PI,
+        );
         translation.push_vector(format!("node {node}"), d.translation_m, t);
         rotation.push_vector(format!("node {node}"), d.rotation_rad, r);
     }
@@ -1300,6 +1615,8 @@ fn compare_case(
             restraints_unmatched.push(format!("{node} (missing reaction)"));
             continue;
         };
+        report.vector("Force", node, *f, of, 0.001);
+        report.vector("Moment", node, *m, om, 0.001);
         let label = format!("node {node} {}", types.join("+"));
         for i in 0..3 {
             force.push(format!("{label} F{}", ["X", "Y", "Z"][i]), f[i], of[i]);
@@ -1340,7 +1657,8 @@ fn compare_case(
                 })
                 .map(|r| {
                     if !r.verified {
-                        println!("  {name:<26} UNVERIFIED operating range, diagnostic values only");
+                        report.notes.push("Unverified operating range".into());
+                        trace!("  {name:<26} UNVERIFIED operating range, diagnostic values only");
                     }
                     r.edges
                         .iter()
@@ -1351,6 +1669,9 @@ fn compare_case(
         },
         _ => None,
     };
+    if !case.stresses.is_empty() && stress_view.is_none() && range_view.is_none() {
+        report.notes.push("No corresponding stress comparison for this load combination. Motion and restraint records are compared separately.".into());
+    }
     let mut stress_note = None;
     if stress_view.is_some() || range_view.is_some() {
         let caesar_runs = runs(
@@ -1372,7 +1693,10 @@ fn compare_case(
                     // sustained case, and i itself elsewhere.
                     let i = e.sif_in_plane.max(e.sif_out_plane);
                     let i = if case.kind == "SUS" {
-                        opts.sustained_index(i, matches!(e.sif_source, crate::SifSource::Bend { .. }))
+                        opts.sustained_index(
+                            i,
+                            matches!(e.sif_source, crate::SifSource::Bend { .. }),
+                        )
                     } else {
                         i
                     };
@@ -1398,6 +1722,7 @@ fn compare_case(
         let mut unbuilt_near = Vec::new();
         for (key, members) in &caesar_runs {
             let Some(our_edges) = our_runs.get(key) else {
+                report.unmatched.push(format!("Run {}–{}", key.0, key.1));
                 unmatched_runs += 1;
                 continue;
             };
@@ -1409,7 +1734,10 @@ fn compare_case(
                 .filter_map(|id| edge_results.get(id))
                 .collect();
             let values: Vec<_> = if at_stations.is_empty() {
-                our_edges.iter().filter_map(|id| edge_results.get(id)).collect()
+                our_edges
+                    .iter()
+                    .filter_map(|id| edge_results.get(id))
+                    .collect()
             } else {
                 at_stations
             };
@@ -1457,7 +1785,7 @@ fn compare_case(
             let o_allow = values.iter().map(|v| v.1).fold(f64::INFINITY, f64::min) * 1e6;
             let o_sif = values.iter().map(|v| v.2).fold(0.0, f64::max);
             let label = format!("run {}-{}", key.0, key.1);
-            if std::env::var_os("CAESAR_XML_VERBOSE").is_some() {
+            if verbose() {
                 let theirs: Vec<String> = members
                     .iter()
                     .map(|&k| {
@@ -1473,10 +1801,27 @@ fn compare_case(
                             .map(|v| format!("e{id} {:.2} MPa sif {:.3}", v.0, v.2))
                     })
                     .collect();
-                println!(
+                trace!(
                     "    {name} {label}: CAESAR [{}] ours [{}]",
                     theirs.join("; "),
                     mine.join("; ")
+                );
+            }
+            report.stress(
+                if case.kind == "SUS" { "S_L" } else { "S_E" },
+                *key,
+                c_code * 1e-6,
+                o_code * 1e-6,
+            );
+            if c_sif > 0.0 {
+                report.stress("SIF", *key, c_sif, o_sif);
+            }
+            if c_allow.is_finite() && o_allow.is_finite() {
+                report.stress(
+                    if case.kind == "SUS" { "S_h" } else { "S_A" },
+                    *key,
+                    c_allow * 1e-6,
+                    o_allow * 1e-6,
                 );
             }
             code.push(label.clone(), c_code, o_code);
@@ -1487,7 +1832,9 @@ fn compare_case(
         }
         let mut parts = Vec::new();
         if unmatched_runs > 0 {
-            parts.push(format!("{unmatched_runs} CAESAR runs without a counterpart"));
+            parts.push(format!(
+                "{unmatched_runs} CAESAR runs without a counterpart"
+            ));
         }
         if !rebuilt_near.is_empty() {
             parts.push(format!(
@@ -1523,19 +1870,26 @@ fn compare_case(
         print_stat(name, allow, "MPa", 1e-6, &allowable);
         print_stat(name, "SIF", "", 1.0, &sif);
     } else if matches!(case.kind.as_str(), "SUS" | "EXP") {
-        println!("  {name:<26} stresses not compared (no matching S_L/S_E view)");
+        report.notes.push("No matching stress view".into());
+        trace!("  {name:<26} stresses not compared (no matching S_L/S_E view)");
     }
     if unmatched > 0 {
-        println!("  {name:<26} {unmatched} CAESAR nodes without a displacement counterpart");
+        trace!("  {name:<26} {unmatched} CAESAR nodes without a displacement counterpart");
     }
+    report.unmatched.extend(
+        restraints_unmatched
+            .iter()
+            .map(|n| format!("Restraint N{n}")),
+    );
     if !restraints_unmatched.is_empty() {
-        println!(
+        trace!(
             "  {name:<26} restraints not compared (missing node or reaction): {}",
             restraints_unmatched.join(", ")
         );
     }
     if let Some(note) = stress_note {
-        println!("  {name:<26} {note}");
+        report.notes.push(note.clone());
+        trace!("  {name:<26} {note}");
     }
     translation.items.len() + force.items.len() + code.items.len()
 }
@@ -1558,7 +1912,7 @@ fn caesar_xml_benchmarks() {
     );
     let mut failures = Vec::new();
     for model in &models {
-        println!("\n=== {}", model.name);
+        trace!("\n=== {}", model.name);
         match std::panic::catch_unwind(|| run_model(model)) {
             Ok(Ok(report)) if report.compared > 0 => {}
             Ok(Ok(_)) => failures.push(format!("{}: nothing compared", model.name)),
@@ -1676,13 +2030,14 @@ fn caesar_xml_input_matches_neutral_file() {
         }
     }
     for d in &diffs {
-        println!("{d}");
+        trace!("{d}");
     }
     assert!(diffs.is_empty(), "{} differences", diffs.len());
 }
 
 // Compare fitting assumptions before solving. Keep the source stations fixed
 // across both imports, even when a reducer introduces a new internal node.
+#[cfg(test)]
 mod fitting_review {
     use super::*;
     use crate::compiler::compile_network;
@@ -1789,7 +2144,9 @@ mod fitting_review {
                         let ends = printed(case, a, b)?;
                         let at_tee = ends[usize::from(node == b)];
                         if at_tee != [1.0; 2] {
-                            return Err(format!("C L{n} tee N{node} on {a}-{b} changed: {at_tee:?}"));
+                            return Err(format!(
+                                "C L{n} tee N{node} on {a}-{b} changed: {at_tee:?}"
+                            ));
                         }
                     }
                 }
@@ -1826,9 +2183,10 @@ mod fitting_review {
         for c in candidates {
             let (a, b) = (c.from, c.to);
             let key = (a.min(b), a.max(b));
-            println!(
+            trace!(
                 "D {a}-{b} candidate eccentric={} H={:.3} mm, transition parameters unknown",
-                c.eccentric, c.length_mm
+                c.eccentric,
+                c.length_mm
             );
             let factors = |model: &crate::compiler::CompiledModel, id: usize| {
                 let e = model
@@ -1856,7 +2214,7 @@ mod fitting_review {
                     "no common governing midpoint reducer SIF on {a}-{b}"
                 ));
             }
-            println!("  default={baseline:.6?} {source:?} inferred={assumed:.6?} {origin:?}");
+            trace!("  default={baseline:.6?} {source:?} inferred={assumed:.6?} {origin:?}");
             for (n, expr) in [(21, "L21=L20-L19"), (40, "L40=L2-L17")] {
                 let ends = printed(expansion(&out, n, expr)?, a, b)?;
                 // Freeze observations on the original exports, including mismatches.
@@ -1869,13 +2227,15 @@ mod fitting_review {
                 };
                 if ends != [[reported; 2]; 2]
                     || baseline != [1.0; 2]
-                    || assumed.iter().any(|x| format!("{x:.6}") != format!("{inferred_sif:.6}"))
+                    || assumed
+                        .iter()
+                        .any(|x| format!("{x:.6}") != format!("{inferred_sif:.6}"))
                 {
                     return Err(format!(
                         "D L{n} reducer {a}-{b} changed: export {ends:?}, default {baseline:?}, inferred {assumed:?}"
                     ));
                 }
-                println!(
+                trace!(
                     "  L{n} EXP (in,out) from={:?} to={:?} max abs delta default={:.6} inferred={:.6}",
                     ends[0], ends[1], max_error(ends, baseline), max_error(ends, assumed)
                 );

@@ -966,6 +966,7 @@ fn lu_solve(a: &mut [f64], b: &mut [f64], n: usize) -> Option<()> {
 /// The gap forces are `f_g(u) = −K_g·Δu_g + (f_g(u) + K_g·Δu_g)`, so the contact problem is
 /// the small nonlinear system `R(u) = u − λ·u0 − C·Σ_g (f_g(u) + K_g·Δu_g) = 0`
 /// (`λ` scales every load and imposed displacement for load stepping).
+#[derive(Clone)]
 struct Condensed {
     n: usize,
     u0: Vec<f64>,
@@ -1031,6 +1032,37 @@ impl Condensed {
         }
         (r, j, status)
     }
+}
+
+/// Largest number of displacement corrections after a refused final check.
+const MAX_CORRECTIONS: usize = 3;
+/// A correction must keep the motion of the converged iterate within this fraction of its
+/// largest translation. A larger change is not rounding. This guards the correction only.
+/// Acceptance is always the unchanged contact check.
+const CORRECTION_DRIFT: f64 = 1e-5;
+
+/// Change to `u0` that makes the condensed equations of one replayed contact state agree with
+/// its full solve. `e` is the full displacement minus the condensed iterate. The sliding loads
+/// are fixed in the replay, so they cancel and only its springs remain:
+/// `δu0 = e − C·Σ_g (K_g − T_g)·e`, with `T_g` the springs of the replay.
+fn condensed_defect(sys: &Condensed, springs: &[Spring], e: &[f64]) -> Vec<f64> {
+    let mut h = vec![0.0; sys.n];
+    for (gi, kr) in sys.kref.iter().enumerate() {
+        let i = 3 * sys.node[gi];
+        for a in 0..3 {
+            h[i + a] += (0..3).map(|b| kr[a][b] * e[i + b]).sum::<f64>();
+        }
+    }
+    for s in springs {
+        let i = 3 * sys.node[s.gap_index];
+        let f = s.k * dot(s.v, [e[i], e[i + 1], e[i + 2]]);
+        for a in 0..3 {
+            h[i + a] -= f * s.v[a];
+        }
+    }
+    (0..sys.n)
+        .map(|row| e[row] - (0..sys.n).map(|col| sys.c[row * sys.n + col] * h[col]).sum::<f64>())
+        .collect()
 }
 
 fn norm_inf(v: &[f64]) -> f64 {
@@ -1627,6 +1659,11 @@ fn solve_with_holds(
         kref,
     };
 
+    #[cfg(test)]
+    for x in &mut sys.u0 {
+        *x += tests::U0_DEFECT.get();
+    }
+
     let initial: Vec<Hold> = (0..ng)
         .map(|gi| Hold::Frozen(Status { closed: st.closed[gi], slip: (st.slip[gi], st.slip_2[gi]) }))
         .collect();
@@ -1868,8 +1905,8 @@ fn solve_with_holds(
         }
         (residual, unsettled)
     };
-    let u_accepted = u;
-    let u_iter = pipe_motion(&u_accepted);
+    let mut u_accepted = u;
+    let mut u_iter = pipe_motion(&u_accepted);
     // Keep the exact branch used for the independent residual, reported forces
     // and certificate together, even if the full solve changes the tangent.
     struct Replay {
@@ -1886,9 +1923,9 @@ fn solve_with_holds(
         unsettled: Vec<bool>,
     }
     let relative_retry = std::cell::Cell::new(false);
-    let replay = |st: GapIter| -> Result<Replay, String> {
-        let no_capacity = without_capacity(&st, &u_iter);
-        let (springs, slides) = build(&st, &u_iter, &no_capacity);
+    let replay = |st: GapIter, u_iter: &HashMap<usize, [f64; 3]>| -> Result<Replay, String> {
+        let no_capacity = without_capacity(&st, u_iter);
+        let (springs, slides) = build(&st, u_iter, &no_capacity);
         let (model, spring_nodes) = state_model(&prep, gaps, &springs, &slides);
         let linear = || solve_3d(&model).or_else(|e| {
             let result = crate::relative_tee::retry(&model, e)?;
@@ -1904,10 +1941,10 @@ fn solve_with_holds(
             (linear()?, None)
         };
         let u = read_u(&raw);
-        let (residual, unsettled) = check(&st, &u, &u_iter, &no_capacity);
+        let (residual, unsettled) = check(&st, &u, u_iter, &no_capacity);
         Ok(Replay { st, no_capacity, springs, slides, model, spring_nodes, raw, linear_cert, u, residual, unsettled })
     };
-    let mut result = replay(classify(&u_accepted))?;
+    let mut result = replay(classify(&u_accepted), &u_iter)?;
     let mut stick_retry = false;
     if solved && previous.is_some() && frictional && !result.residual.violating_gaps.is_empty() {
         // At a reversal the condensed and full solutions can straddle the slip
@@ -1929,7 +1966,7 @@ fn solve_with_holds(
         }
         if changed {
             iterations += 1;
-            if let Ok(candidate) = replay(retry) {
+            if let Ok(candidate) = replay(retry, &u_iter) {
                 if candidate.residual.violating_gaps.is_empty() {
                     result = candidate;
                     stick_retry = true;
@@ -1937,6 +1974,54 @@ fn solve_with_holds(
             }
         }
     }
+    // The iterate solves the condensed equations, but the full solve can differ from it by
+    // rounding that a stiff support turns into a friction error. Move the condensed equations
+    // by that difference and solve them again. The loads, slip origins, held states and limits
+    // stay the same, and a corrected state counts only if the full check accepts it.
+    let mut corrected: Option<Condensed> = None;
+    let mut corrections = 0;
+    if solved && frictional && !result.residual.violating_gaps.is_empty() {
+        let mut trial_sys = sys.clone();
+        let mut trial_u = u_accepted.clone();
+        let mut defect = None;
+        let drift = tol.max(CORRECTION_DRIFT * norm_inf(&u_accepted));
+        for count in 1..=MAX_CORRECTIONS {
+            let last: &Replay = defect.as_ref().unwrap_or(&result);
+            let e: Vec<f64> = nodes
+                .iter()
+                .zip(trial_u.chunks_exact(3))
+                .flat_map(|(id, x)| [0, 1, 2].map(|k| last.u[id][k] - x[k]))
+                .collect();
+            let shift = condensed_defect(&trial_sys, &last.springs, &e);
+            // The equations themselves must agree within the solve tolerance. A soft direction
+            // can amplify that small defect in the motion, so the motion has its own bound.
+            if !(norm_inf(&shift) <= tol && norm_inf(&e) <= drift) {
+                break;
+            }
+            for (x, d) in trial_sys.u0.iter_mut().zip(&shift) {
+                *x += d;
+            }
+            let (ok, it) = newton(&trial_sys, gaps, &mut trial_u, 1., &offsets, &held, None, max_iter, newton_tol);
+            iterations += it.max(1);
+            // Stay at the equilibrium the iteration found.
+            if !ok || trial_u.iter().zip(&u_accepted).any(|(a, b)| (a - b).abs() > drift) {
+                break;
+            }
+            let motion = pipe_motion(&trial_u);
+            let Ok(candidate) = replay(classify(&trial_u), &motion) else { break };
+            if candidate.residual.violating_gaps.is_empty() {
+                // The iterate, its replay and the equations go together from here on.
+                result = candidate;
+                u_accepted = trial_u;
+                u_iter = motion;
+                corrected = Some(trial_sys);
+                corrections = count;
+                break;
+            }
+            defect = Some(candidate);
+        }
+    }
+    let sys = corrected.as_ref().unwrap_or(&sys);
     let Replay { st, no_capacity, springs, slides, model, spring_nodes, raw, linear_cert, u, residual, unsettled } = result;
     // Converged means the final solution satisfies the contact conditions. The linear solve
     // guarantees equilibrium, so a state that passes this check is a solution even when the
@@ -1977,6 +2062,7 @@ fn solve_with_holds(
     let mut ambiguity = None;
     let mut ruled_out: Vec<Vec<[f64; 3]>> = Vec::new();
     let mut searched = true;
+    let mut unverified = false;
     if settled && frictional {
         let forces = node_forces(&u_accepted);
         let error = force_error(&u_accepted);
@@ -1994,7 +2080,7 @@ fn solve_with_holds(
         let mut budget = (SEARCH_WORK / (sys.n as f64).powi(3)) as usize;
         let mut u = sys.u0.clone();
         let limit = SEARCH_ITER.min(budget);
-        let (ok, it) = newton(&sys, &frictionless(), &mut u, 1., &offsets, &held, Some(&initial), limit, newton_tol);
+        let (ok, it) = newton(sys, &frictionless(), &mut u, 1., &offsets, &held, Some(&initial), limit, newton_tol);
         budget -= it.min(budget);
         if ok {
             points.push(u);
@@ -2007,7 +2093,7 @@ fn solve_with_holds(
             let seed = start.seed(&states, &held);
             let mut u = points[start.from].clone();
             let limit = SEARCH_ITER.min(budget);
-            let (ok, it) = newton(&sys, gaps, &mut u, 1., &offsets, &held, seed.as_deref(), limit, newton_tol);
+            let (ok, it) = newton(sys, gaps, &mut u, 1., &offsets, &held, seed.as_deref(), limit, newton_tol);
             budget -= it.min(budget);
             if !ok {
                 continue;
@@ -2029,7 +2115,13 @@ fn solve_with_holds(
             let replayed = read_u(&raw);
             let motion: Vec<f64> = nodes.iter().flat_map(|id| replayed[id]).collect();
             let other = node_forces(&motion);
-            if !check(&st, &replayed, &iterate, &no_capacity).0.violating_gaps.is_empty() || !distinct(&forces, &other, error) {
+            if !distinct(&forces, &other, error) {
+                continue;
+            }
+            if !check(&st, &replayed, &iterate, &no_capacity).0.violating_gaps.is_empty() {
+                // Where the accepted state needed a correction, rounding may also be what
+                // refuses this one. Do not report the search as complete.
+                unverified |= corrections > 0;
                 continue;
             }
             if !admissible(map_results(&prep, gaps, raw, &springs, &spring_nodes, &slides)) {
@@ -2130,10 +2222,15 @@ fn solve_with_holds(
     if stick_retry {
         diagnostics.push("Contact rechecked with sticking at a friction boundary. The full solution satisfies the contact and friction checks.".into());
     }
+    if corrections > 0 {
+        diagnostics.push(format!(
+            "Contact rechecked after {corrections} displacement correction(s) between the condensed and full solutions. The full solution satisfies the contact and friction checks at their usual limits."
+        ));
+    }
     if ambiguity.is_none() && !ruled_out.is_empty() {
         diagnostics.push("A second contact state was found that does not agree with the bilinear stops in their present state. Other stop states were not searched for it. This does not establish a unique equilibrium.".into());
     }
-    if !searched {
+    if !searched || unverified {
         diagnostics.push("The check for other support equilibria was cut short. Compare results with other friction coefficients before using support loads.".into());
     }
     if steps_used > 1 {
@@ -2380,6 +2477,19 @@ mod tests {
     use serde_json::json;
 
     const K_GAP: f64 = 1.0e6;
+
+    thread_local! {
+        /// Error (m) added to the condensed equations of this thread's solves. It stands in for
+        /// the rounding between the condensed and full solves, which no small model reproduces.
+        pub(super) static U0_DEFECT: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+    }
+
+    fn solve_with_defect(input: &ContactInput3D, defect: f64) -> ContactResult3D {
+        U0_DEFECT.set(defect);
+        let out = solve_contact_3d(input);
+        U0_DEFECT.set(0.0);
+        out.expect("contact solve")
+    }
 
     /// A 2 m cantilever along X (DN150-like section), anchored at node 1, tip node 2, with a
     /// fully fixed ground node 100 at the tip for the gap. Optional extra loads at the tip.
@@ -3158,5 +3268,68 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "not converged (case, spans): {failed:?}");
+    }
+
+    /// By hand for one sliding rest with a diagonal flexibility: the replay keeps the normal
+    /// spring, so only the friction reference springs separate `e` from the shift.
+    #[test]
+    fn condensed_defect_removes_only_the_springs_the_replay_lacks() {
+        let (mu, c) = (0.3, 2e-7);
+        let sys = Condensed {
+            n: 3,
+            u0: vec![0.0; 3],
+            c: vec![c, 0.0, 0.0, 0.0, c, 0.0, 0.0, 0.0, c],
+            node: vec![0],
+            ground: vec![[0.0; 3]],
+            kref: vec![[[mu * K_GAP, 0.0, 0.0], [0.0, mu * K_GAP, 0.0], [0.0, 0.0, K_GAP]]],
+        };
+        let springs = [Spring { gap_index: 0, pipe: 2, v: [0.0, 0.0, 1.0], k: K_GAP, offset: 0.0 }];
+        let e = [3e-9, -2e-9, 5e-10];
+        let shift = condensed_defect(&sys, &springs, &e);
+        let slide = 1.0 - c * mu * K_GAP;
+        for (got, want) in shift.iter().zip([slide * e[0], slide * e[1], e[2]]) {
+            assert!((got - want).abs() <= 1e-22, "{got} vs {want}");
+        }
+    }
+
+    /// With an error in the condensed equations the first full check refuses the state. The
+    /// correction must recover the solution, forces and slip history of the clean solve.
+    #[test]
+    fn a_small_condensed_error_is_corrected_to_the_same_solution_and_history() {
+        for (dx, w, fx) in [(0.05, 5.0, 5.0), (0.1, 5.0, 0.0), (0.1, 1.0, 0.0)] {
+            let input = l_frame_input(dx, w, fx, 0.3);
+            let clean = solve_contact_3d(&input).expect("contact solve");
+            assert!(clean.converged && !clean.diagnostics.iter().any(|d| d.contains("displacement correction")));
+            assert!(clean.state.gaps.iter().any(|g| g.slip != 0.0), "the case must slide");
+            let fixed = solve_with_defect(&input, 3e-11);
+            let case = format!("dx {dx}, w {w}, fx {fx}: {:?}", fixed.diagnostics);
+            assert!(fixed.converged, "{case}");
+            assert!(fixed.diagnostics.iter().any(|d| d.contains("displacement correction")), "{case}");
+            assert!(fixed.residual.normal_kn <= 1e-6 && fixed.residual.friction_kn <= 1e-6, "{case}");
+            for (gi, (ground, pipe)) in [(103, 3), (104, 4)].into_iter().enumerate() {
+                rest_conditions(&fixed, ground, pipe, 0.3).unwrap_or_else(|e| panic!("{case}: {e}"));
+                let (a, b) = (reaction(&clean, ground), reaction(&fixed, ground));
+                assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1e-6), "{case}: {a:?} vs {b:?}");
+                // The reported friction is the reaction, not a leftover of the refused state.
+                let info = &fixed.gap_status[gi];
+                assert!((info.friction_force.hypot(info.friction_force_2) - b[0].hypot(b[1])).abs() <= 1e-9, "{case}");
+                let (a, b) = (&clean.state.gaps[gi], &fixed.state.gaps[gi]);
+                assert_eq!(a.closed, b.closed, "{case}");
+                for (a, b) in [(a.slip, b.slip), (a.slip_2, b.slip_2), (a.slip_offset, b.slip_offset), (a.slip_offset_2, b.slip_offset_2)] {
+                    assert!((a - b).abs() <= 1e-9, "{case}: {a} vs {b}");
+                }
+            }
+        }
+    }
+
+    /// The refusal must stand when the equations differ by more than the solve tolerance, and
+    /// when a soft direction amplifies a smaller error past the allowed change in motion.
+    #[test]
+    fn a_large_condensed_error_is_still_refused() {
+        for defect in [1e-5, 1e-9] {
+            let res = solve_with_defect(&l_frame_input(0.05, 5.0, 5.0, 0.3), defect);
+            assert!(!res.converged && !res.residual.violating_gaps.is_empty(), "{:?}", res.diagnostics);
+            assert!(!res.diagnostics.iter().any(|d| d.contains("displacement correction")), "{:?}", res.diagnostics);
+        }
     }
 }
