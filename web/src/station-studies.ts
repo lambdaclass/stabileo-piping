@@ -219,14 +219,14 @@ export function seismic(root: HTMLElement, r: Pick<StationDynamic,"modal"|"cases
       f(c.baseShearKn.static),
       f(c.baseShearKn.amplitude),
       f(c.peakDisplacement.m * 1000, 2) + " · N" + c.peakDisplacement.node,
-      c.checks.converged ? "Converged" : "Unresolved",
+      c.checks.reactionChangeKn === null ? "Not compared" : c.checks.converged ? "Converged" : "Unresolved",
       ids(c.linearContactQuestioned),
     ]),
   );
   el(
     root,
     "p",
-    "The dynamic model holds every seat in both directions. Open or lifting seats cast doubt on these amplitudes. Peaks are unsigned and cannot be added to OPE.",
+    "The dynamic model holds every seat in both directions. Open, unloaded, uncertain or lifting seats cast doubt on these amplitudes. Peaks are unsigned and cannot be added to OPE.",
   );
   const basis = seismicBases(r);
   el(root, "h3", "Modal solver diagnostics");

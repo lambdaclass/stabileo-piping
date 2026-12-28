@@ -813,6 +813,12 @@ pub fn support_load_sheet(
                 )
             }
             (None, Some(result)) => {
+                if !result.signed_reactions {
+                    return Err(format!(
+                        "Support transfer requires signed reactions for '{}'. Recalculate older cases. Spectrum amplitudes cannot be transferred as simultaneous loads.",
+                        result.case_name
+                    ));
+                }
                 match &result.network_fingerprint {
                     Some(fp) if *fp != crate::occasional::network_fingerprint(net) => {
                         return Err(format!(

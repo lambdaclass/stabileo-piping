@@ -423,19 +423,11 @@ function dynamicStudy<F extends string>(
     return v as Six;
   };
 
-  // Rests, and guides and stops on runs that are not vertical, only push up on the pipe.
-  // Same 0.95 limit as the engine. A node with any run off vertical counts as bearing.
-  const bears = (id: number) => {
-    const node = solved.nodes.find((n) => n.id === id);
-    if (node?.support.kind === "rest") return true;
-    if (node?.support.kind !== "guide" && node?.support.kind !== "lineStop") return false;
-    return solved.edges.some((e) => {
-      if (e.from !== id && e.to !== id) return false;
-      const other = solved.nodes.find((n) => n.id === (e.from === id ? e.to : e.from))!;
-      const d = other.position.map((v, i) => v - node.position[i]);
-      return Math.abs(d[2]) <= 0.95 * norm(d);
-    });
-  };
+  // The solver uses the compiled bearing inventory and its OPE contact state.
+  // A vertical guide can have a lateral reaction without a vertical seat.
+  const seats = new Map(sheet.supports.map(s => [s.nodeId, s.verticalSeat?.operating]));
+  const refined = counts.fine > counts.coarse;
+  if (!refined) warnings.add("No larger modal basis was available. Reaction convergence was not compared.");
 
   const study = (axis: Axis) => {
     const k = axis === "X" ? 0 : 1;
@@ -483,7 +475,7 @@ function dynamicStudy<F extends string>(
       return { r, error, diagnostics: readModalDiagnostics(r.spectrum.modal.modalDiagnostics) };
     };
     const coarse = spectrum(counts.coarse),
-      fine = spectrum(counts.fine);
+      fine = refined ? spectrum(counts.fine) : coarse;
     if (!flat.verified) throw Error("Unverified static inertia result.");
 
     // Static balance: all mass times acceleration must reach the supports.
@@ -532,7 +524,7 @@ function dynamicStudy<F extends string>(
         before = reactions(coarse.r.occasional, s.node);
       change = Math.max(change, ...modalPart.map((v, i) => Math.abs(v - before[i])));
       const amplitude = srss(modalPart, signed) as Six;
-      const oneWay = project ? bears(s.node) : s.type !== "anchor",
+      const seat = seats.get(s.node),
         bearing = Math.max(0, -s.opeKn[2]);
       return {
         node: s.node,
@@ -543,13 +535,12 @@ function dynamicStudy<F extends string>(
         static: signed.map((v) => (v ? -v : 0)) as Six,
         forceRatio:
           norm(signed.slice(0, 3)) > 0.05 ? norm(amplitude.slice(0, 3)) / norm(signed.slice(0, 3)) : null,
-        contact: !oneWay
-          ? null
-          : bearing < 1e-6
-            ? "open in OPE"
-            : amplitude[2] > bearing
-              ? "may lift"
-              : "stays loaded",
+        contact: seat === undefined ? null
+          : seat === "open" ? "open in OPE"
+          : seat !== "closed" ? "unknown in OPE"
+          : bearing < 1e-6 ? "closed, unloaded in OPE"
+          : amplitude[2] > bearing ? "may lift"
+          : "stays loaded",
       };
     });
     const still = new Map(
@@ -575,11 +566,11 @@ function dynamicStudy<F extends string>(
       },
       peakDisplacement: { node: peak.node, m: peak.m, staticMaxM: Math.max(...moved.map((d) => d.staticM)) },
       linearContactQuestioned: rows
-        .filter((r) => r.contact === "open in OPE" || r.contact === "may lift")
+        .filter((r) => r.contact !== null && r.contact !== "stays loaded")
         .map((r) => r.node),
       checks: {
-        reactionChangeKn: change,
-        converged: change <= 0.01,
+        reactionChangeKn: refined ? change : null,
+        converged: refined && change <= 0.01,
         baseShearRelativeError: Math.max(coarse.error, fine.error),
         staticBalanceKn: balance,
         modalStaticErrorM: worst,
@@ -639,7 +630,7 @@ function dynamicStudy<F extends string>(
           ? "Rests, guides and stops hold the pipe both ways without friction or clearance, and anchors are rigid."
           : "Rests hold the pipe up and down without friction, the guide has no clearance, and anchors are rigid.") +
         " Lift-off, impact and sliding are not represented.",
-      "Seats marked open or able to lift show where the linear model is in doubt. Their amplitudes are neither upper nor lower bounds.",
+      "Open, unloaded or uncertain seats and seats that may lift show where the linear model is in doubt. Their amplitudes are neither upper nor lower bounds.",
       "Amplitudes have no sign and do not occur together. They cannot be added to operating loads as an equilibrium state.",
       "Splitting the demand into oscillatory and rigid parts is a modelling choice. For flexible modes it can add or cancel response between modes.",
       "Vertical excitation is not solved. X and Y are separate and are not combined.",
