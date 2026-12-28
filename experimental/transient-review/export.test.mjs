@@ -73,6 +73,16 @@ test("external consumer keeps the revision, stress and modal checks separate", a
   const linked = await read(reactions, devices, timeline, original);
   assert.equal(linked.expected_run_matched, true);
   const edited = JSON.parse(original);
+  assert.equal(edited.support_histories, undefined);
+  assert.equal(edited.resolved.supportModeCheck, "review");
+  assert.equal(edited.resolved.reactingSupports * 2, edited.load_rows.supports);
+  assert.equal(linked.support_mode_check, linked.comparisons.supports);
+  assert.equal(linked.reacting_supports, edited.resolved.reactingSupports);
+  const altered = JSON.parse(original);
+  altered.resolved.supportModeCheck = "withinThreshold";
+  const wrong = await check(reactions, devices, timeline, JSON.stringify(altered));
+  assert.equal(wrong.status, 2);
+  assert.match(wrong.stderr, /support comparison mismatch/);
   assert.equal(edited.resolved.damperModeCheck, linked.comparisons.dampers);
   assert.equal(linked.damper_mode_check, linked.comparisons.dampers);
   edited.resolved.damperModeCheck = linked.comparisons.dampers === "review" ? "withinThreshold" : "review";
@@ -91,6 +101,16 @@ test("external consumer keeps the revision, stress and modal checks separate", a
   assert.ok(timeline.includes(linked.run_id + "," + linked.network_sha256));
   assert.ok((await out.locator(".surge-trace").innerText()).includes(linked.run_id.slice(0,12)));
   const lines = reactions.trim().split("\r\n");
+  assert.equal(linked.support_differences_check, "matched");
+  assert.match(edited.support_differences_sha256, /^[a-f0-9]{64}$/);
+  const reordered = [lines[0], ...lines.slice(1).reverse()].join("\r\n");
+  assert.equal((await read(reordered, devices, original)).support_differences_check, "matched");
+  const signed = lines.slice(1).find(line => line.split(",").slice(6,12).some(x => Number(x) !== 0));
+  const flipped = signed.split(",");
+  for (let k=6; k<12; k++) flipped[k] = String(-Number(flipped[k]));
+  const swapped = await check(reactions.replace(signed, flipped.join(",")), devices, original);
+  assert.equal(swapped.status, 2);
+  assert.match(swapped.stderr, /support differences digest mismatch/);
   const bad = lines[1].split(",");
   bad[12] = "999999";
   for (const csv of [lines.slice(0,-1).join("\r\n"), [lines[0],lines[2],...lines.slice(2)].join("\r\n"),
@@ -327,6 +347,10 @@ test("HX-201 stretched spans retain the mesh warning even if every CSV drops it"
   const result = await read(...tables, receipt);
   assert.equal(result.stress_verified, false);
   assert.match(result.stress_issues, /spanMeshLimit/);
+  const mesh = JSON.parse(receipt).resolved.meshRefinement;
+  const listed = JSON.parse((await limit.innerText()).match(/\[[0-9, ]+\]/)[0]);
+  assert.deepEqual(mesh.limitedEdgeIds, [...new Set(listed)].sort((a,b)=>a-b));
+  assert.deepEqual(result.mesh_refinement, mesh);
   assert.equal(result.review_required, true);
   assert.equal(result.expected_run_matched, true);
   const stripped = tables.map(csv => csv.replaceAll(`,false,${result.stress_issues}`, ",true,"));

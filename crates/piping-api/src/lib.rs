@@ -918,6 +918,21 @@ mod tests {
         assert!(out.get("occasionalStress").is_none());
         let h = &out["structuralHistory"];
         assert_eq!(h["timesS"], out["legForceTimesS"]);
+        let diagnostics = &h["modalDiagnostics"];
+        assert_eq!(diagnostics["nullModeCount"], 0);
+        assert!(diagnostics["finiteSpectrumReported"].is_boolean());
+        let codes: Vec<_> = diagnostics["solver"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                let code = entry["code"].as_str().unwrap();
+                let severity = entry["severity"].as_str().unwrap();
+                assert!(!code.is_empty() && matches!(severity, "warning" | "error"));
+                (code, severity)
+            })
+            .collect();
+        assert!(codes.windows(2).all(|pair| pair[0] < pair[1]));
         let mass = &h["modalMass"];
         assert_eq!(mass["target"], 0.9);
         for axis in ["x", "y", "z"] {

@@ -572,3 +572,316 @@ overlapping long tasks. The SVG paths, network digests, verdicts and WASM
 hash agreed. These results measure a software renderer. A visible delay
 remains, and these samples cannot establish an improvement in memory
 use, solver cost or hardware GPU performance.
+
+## Index members for operating ranges
+
+For each pair of conditions the older range check searched all members
+of the first frame for each run. The new check groups members by run
+once per first condition and reuses that index for the remaining pairs.
+A run sees its members in their original order even when the members of
+two runs are interleaved. Force tables borrow the solved end actions.
+Mesh compatibility checks, sustained stress floors and tie rules are
+unchanged.
+
+On 27 December 2026 on macOS arm64, release builds used control
+`8498520` and the same sources with the range index and borrowed actions.
+Run the [envelope benchmark](#form-the-envelope-of-several-conditions)
+with the current test harness in both copies. Only `check.rs` differs.
+Run the two executables in control, indexed, indexed, control order.
+Each cell below contains the two medians in ms for the isolated envelope,
+21 measurements per process after warm-up. The fingerprint is shared by
+both binaries and both row orders.
+
+| Runs × conditions | Control aligned | Indexed aligned | Control reversed | Indexed reversed | Result |
+|---|---:|---:|---:|---:|---|
+| 120 × 5 | 0.792 / 0.792 | 0.553 / 0.556 | 0.799 / 0.797 | 0.555 / 0.560 | d0676c7d2510b7ff |
+| 640 × 2 | 0.834 / 0.794 | 0.583 / 0.572 | 0.865 / 0.830 | 0.616 / 0.612 | bd74cde2b1c11230 |
+| 640 × 5 | 6.200 / 6.165 | 3.670 / 3.598 | 6.537 / 6.515 | 4.029 / 3.956 | 8f1fdaae86a10b60 |
+| 1,800 × 2 | 4.962 / 4.958 | 2.148 / 2.154 | 5.492 / 5.432 | 2.668 / 2.590 | d1b1bc3791a1503e |
+
+On the last line 3,240,000 membership comparisons become 1,800 insertions
+and 1,800 visits. These are operation counts for a line with one member
+per run. Peak process RSS including preparation of all four models was
+91.47 and 81.87 MB for control, 82.03 and 113.15 MB for indexed, from
+`/usr/bin/time -l`. These observations do not show a memory saving.
+
+Build the two WebAssembly directories as above. An external process
+tracks which module, model, iteration and phase is in progress. The
+default timeout is 30 s for startup and for each solve and comparison.
+Exit 124 means that a phase exceeded the chosen time budget. The phase
+includes any delay in receiving the progress message. A rejected solve
+or unequal result instead fails the test. Neither outcome establishes a
+timing for that model.
+
+```sh
+node --test web/tests/condition-envelope-scale.test.mjs
+node web/tests/condition-envelope-scale.mjs /absolute/path/to/control /absolute/path/to/candidate --timeout-ms 30000
+```
+
+Node 26.13.1, one warm-up and five alternating timed pairs per model.
+All 72 full responses matched the corresponding first response. All
+stress solves converged and all designs remained infeasible. Memory
+reports the linear memory length after each fixture in the same module.
+
+| Runs × conditions | Control ms | Indexed ms | Bytes in either module |
+|---|---:|---:|---:|
+| 24 × 3, sparse IDs | 43.79 | 44.39 | 3,604,480 |
+| 23 × 2, header | 97.48 | 97.43 | 3,604,480 |
+| 120 × 5 | 150.67 | 150.77 | 14,680,064 |
+| 640 × 2 | 280.08 | 279.99 | 31,326,208 |
+| 640 × 5 | 677.62 | 676.69 | 63,111,168 |
+| 1,800 × 2 | 878.75 | 877.17 | 92,667,904 |
+
+The isolated improvement is visible in the native envelope. Differences
+in whole-solve medians are small compared with the variation between
+runs. These synthetic networks leave full plant performance open.
+
+## Compare the two sustained contact solutions
+
+When a converged operating state can supply the bearing pattern, the
+nonlinear solver runs both the sustained case with that pattern held and
+the sustained case free to settle from installation. Both must run even
+when their final patterns agree. The fast path now moves the original
+linear reference displacement and compliance matrix between those two
+solves. The private pair owns one input. Only the starting contact state,
+hold and settling controls change. No matrix is retained between
+conditions, analyses or edits.
+
+Each state builds its own nonlinear system, checks contact residuals,
+replays the accepted state, looks for other equilibria and computes its
+own certificate when requested. Corrections to a trial system stay local.
+Bilinear stops, previous-step histories and fallback probe condensation
+retain independent preparations. A failed installed solve still counts
+as a failure to establish the installed state.
+
+A temporary profile of the original fast path compared all 600 doubles
+of the two reference arrays and the node order per pair. The arrays agreed
+bit for bit. In three serial release runs of five samples per size, median
+repeated preparation took 13.63 ms of 233.12 ms for 640 pipes and 42.50 ms
+of 703.49 ms for 1,800. This measures the isolated cost. The following
+whole-solve benchmark excludes that profiling instrumentation.
+
+### Reproduce the comparison
+
+Use two clean copies with identical dependencies and the benchmark in
+`crates/piping-stress/src/lib.rs`. In the control copy use `check.rs`
+and `support_contact.rs` from `fcb3bc7`. Build both with
+`cargo test --offline -j 2 -p piping-stress --release --lib --no-run`.
+Set `CONTROL` and `CANDIDATE` to the respective test executables and run
+in a shell on macOS.
+
+```sh
+out=$(mktemp -d)
+for n in 640 1800; do
+  for run in old1 new1 new2 old2 new3 old3 old4 new4; do
+    case "$run" in old*) bin=$CONTROL ;; new*) bin=$CANDIDATE ;; esac
+    folder="$out/$n-$run"
+    mkdir "$folder" || exit 1
+    STRESS_BENCH_DIR="$folder" /usr/bin/time -l "$bin" "tests::bench_sus_$n" \
+      --exact --ignored --nocapture --test-threads=1 || exit 1
+    cmp "$out/$n-old1/stress-$n.json" "$folder/stress-$n.json" || exit 1
+  done
+done
+```
+
+Each process warms up once and records five complete `solve_stress`
+calls in nanoseconds for the same two-pressure DN150 line with eight
+frictional rests. Results must equal the warm-up, including reactions,
+movements, stress ranges and verdicts. Timing excludes equality checks,
+model construction and serialization. Maximum RSS includes all of those
+steps and two live results. The pre-existing
+[WASM comparison](#index-members-for-operating-ranges) adds
+hydraulics and the JSON boundary, with an independent timeout.
+
+On this macOS host, all eight saved results per size matched byte for
+byte. Every solve converged and the design still failed its limits.
+Medians pool 20 timed solves per build and size. RSS is the range of
+process peaks in decimal MB.
+
+| Pipes | Original ms | Shared reference ms | Time saved | Original RSS | Shared RSS |
+|---:|---:|---:|---:|---:|---:|
+| 640 | 232.53 | 219.59 | 5.6% | 36.88–37.14 | 37.03–55.89 |
+| 1,800 | 706.43 | 662.67 | 6.2% | 91.70–131.19 | 86.47–131.30 |
+
+The measurements do not establish a memory saving. On 640 pipes one
+candidate process reached 55.89 MB. Keep monitoring peak memory separately
+from elapsed time.
+
+From the repository root, use the same release WASM directories for
+`node web/tests/sustained-reference.mjs CONTROL_DIR CANDIDATE_DIR`.
+It compares complete static responses on 22 public networks with
+certification requested and disabled. All 44 agreed, including 40 using
+contact, eight with distinct held reactions in a condition, four without
+convergence and 12 passing. These groups overlap. The regression checks
+preservation of results, not their physical accuracy.
+
+The [whole evaluation](#index-members-for-operating-ranges) used Node
+26.13.1. The table uses a repeat without concurrent tests, one warm-up
+and five alternating timed pairs. Each of 72 replies matched the first
+reply for the fixture, including the negative feasibility verdict.
+The memory columns measure linear memory after the model, in bytes.
+
+| Pipes × conditions | Original ms | Shared reference ms | Original bytes | Shared bytes |
+|---|---:|---:|---:|---:|
+| 24 × 3, sparse IDs | 43.87 | 43.95 | 3,604,480 | 3,604,480 |
+| 23 × 2, header | 98.13 | 97.09 | 3,604,480 | 3,604,480 |
+| 120 × 5 | 150.95 | 143.87 | 14,680,064 | 14,680,064 |
+| 640 × 2 | 280.31 | 265.16 | 31,326,208 | 31,326,208 |
+| 640 × 5 | 678.60 | 641.19 | 63,111,168 | 63,111,168 |
+| 1,800 × 2 | 878.99 | 832.25 | 92,667,904 | 92,667,904 |
+
+On the largest synthetic line this saves 46.74 ms (5.3%) for the full
+WASM call. Small models can show no measurable gain. Timing and memory
+for operator models and the browser rendering path remain separate.
+
+## Index hydraulic results on reopening and solve
+
+The browser prepares a bundle after a solve and when opening a saved
+preview. In both paths it looks up run names and pump curves by edge ID.
+The parabolic pump fallback previously searched all runs for each hydraulic
+row, even for an ordinary pipe. A line of 3,200 runs with ordered results
+needed 5,121,600 ID comparisons. The two pump paths now share one index
+built for that bundle when it has hydraulic rows. For older previews with
+repeated IDs the first match still supplies the name. This lookup does
+not validate duplicate IDs for calculation.
+
+Reproduce from the repository root with Node 26 and the release WASM
+built in `web/src/wasm`. Set `before` to the revision without the index.
+Only use trusted source revisions. The harness loads both versions of
+`types.ts` as local code and uses one WASM build throughout.
+
+```sh
+before=f8bba84
+dir=$(mktemp -d)
+git archive "$before" web/src web/package.json | tar -xf - -C "$dir"
+cd web
+node tests/normalize-scale.mjs --before "$dir/web/src/types.ts" > "$dir/forward.jsonl"
+node tests/normalize-scale.mjs --before "$dir/web/src/types.ts" --reverse > "$dir/reverse.jsonl"
+node --test tests/pump-lookup.test.mjs
+```
+
+The [probe](../web/tests/normalize-scale.mjs) generates public DN150
+lines with eight rests. It starts a fresh Node process for each size and
+version. The 30 s watchdog covers startup, solve and checks. A deliberate
+`--timeout-ms 1` stops the first child. Each child solves once and times
+only `normalizeBundle` on the parsed response, discarding ten warmups.
+Every iteration checks the SHA-256 of the complete serialized bundle
+outside the timer. The parent compares the model, WASM and result hashes.
+
+Node 26.13.1 on the development host, medians of 15 calls, in milliseconds.
+Each cell below reports the original followed by the indexed version, even
+in the second sweep when both execution orders were reversed.
+
+| Pipes | Forward (ms) | Reverse (ms) | Peak RSS forward (MiB) | Peak RSS reverse (MiB) | WASM bytes |
+|---:|---:|---:|---:|---:|---:|
+| 640 | 4.25 → 3.57 | 4.23 → 3.47 | 517.4 → 511.3 | 489.1 → 514.7 | 31,326,208 |
+| 1,800 | 14.82 → 8.29 | 14.95 → 7.99 | 712.9 → 716.2 | 688.4 → 700.9 | 94,699,520 |
+| 3,200 | 34.87 → 14.60 | 32.66 → 14.99 | 913.8 → 928.1 | 918.2 → 950.9 | 169,279,488 |
+
+The 300 timed and warmup calls all reproduced their expected outputs.
+Linear memory was unchanged. Peak RSS includes WASM, the solver, Node
+allocation and serialization for the checks. It rose in both large cases
+and does not isolate the cost of the index. Another native stress test
+was running during the sweeps. These local timings apply only to result
+preparation. End-to-end latency also includes calculation, data transfer,
+rendering and interaction.
+
+### Separate retained memory from repeated result hashing
+
+Repeat each command with `--memory` to remove all intermediate digests.
+The child runs with `--expose-gc`. It records the process peak after
+solving, then after 25 preparations and before the only result digest.
+The heap delta measures live JS heap after a forced collection at each
+end, keeping the parsed input and the final result alive. It can include
+runtime caches. It misses temporary allocations that have been collected.
+
+| Pipes | Peak RSS forward (MiB) | Peak RSS reverse (MiB) | Live heap delta forward (MiB) | Live heap delta reverse (MiB) |
+|---:|---:|---:|---:|---:|
+| 640 | 419.2 → 411.2 | 403.6 → 417.0 | 3.57 → 3.57 | 3.57 → 3.57 |
+| 1,800 | 614.9 → 620.6 | 625.9 → 601.9 | 8.71 → 8.72 | 8.71 → 8.72 |
+| 3,200 | 730.9 → 786.8 | 744.7 → 746.3 | 15.00 → 15.00 | 14.99 → 15.00 |
+
+These separate runs overlapped browser tests. All result hashes matched
+the timing sweeps. At 3,200 pipes both sweeps still showed higher peak
+RSS with the index, with very different increments. Budget for the peak
+and repeat on the target host. The run index is local to each call.
+
+## Check pipe pairs on large plants
+
+The coupled evaluation compares non-adjacent pipe capsules and checks
+the clearance to obstacles. Starting at 64 elements it looks up the first
+node of each ID in a map and builds a tree over consecutive ranges of pipe
+axes. Each box includes the raw ends and the endpoint obtained by evaluating
+the segment at 1. This covers cancellation in the interpolated coordinates.
+The box separation, less the two maximum outer radii, bounds every possible
+clearance in a pair of ranges. Skip a range only when that bound, rounded
+down, exceeds both the current minimum and the requested clearance.
+Overlapping boxes and ties still reach the exact test. Unusable bounds or
+extreme inputs take the full pair scan.
+
+The traversal preserves the original edge order, the shared-node exclusion
+and the two radius subtractions. Obstacle comparisons still run first.
+The index is rebuilt per evaluation. Overlapping boxes can still require
+quadratic work, as can a list of actual collisions.
+
+### Reproduce the isolated measurement
+
+Build `cargo test --offline --release -p piping-optimize --lib --no-run`
+and assign the resulting executable path to `BIN`. On macOS run the
+following commands with no concurrent tests. The release probe constructs
+the models independently of the web workbench. Each process reports five
+timed calls per layout in nanoseconds after warm-up. Compare the minimum
+bit patterns across modes and the process peak resident memory separately.
+
+```sh
+for mode in scan index index scan index scan scan index
+do
+  CLEARANCE_MODE=$mode /usr/bin/time -l "$BIN" --ignored --exact clearance::tests::measure_clearance --nocapture --test-threads=1
+done
+```
+
+Medians in ms on macOS arm64, 27 December 2026, with 20 calls per cell.
+The third layout retraces the same segment with a negative screening
+threshold solely for timing. This avoids allocating millions of messages.
+Positive thresholds and collision order are exercised in the ordinary tests.
+
+| Pipes | Ordered scan | Ordered index | Shuffled scan | Shuffled index | Overlap scan | Overlap index |
+|---:|---:|---:|---:|---:|---:|---:|
+| 64 | 0.023 | 0.009 | 0.023 | 0.012 | 0.023 | 0.026 |
+| 640 | 2.092 | 0.079 | 2.084 | 1.705 | 2.073 | 2.143 |
+| 1,800 | 16.442 | 0.262 | 16.548 | 12.702 | 16.506 | 16.893 |
+| 3,200 | 53.037 | 0.454 | 53.465 | 25.242 | 53.410 | 52.990 |
+
+Peak RSS across the four processes per mode was 5.91–6.14 MB for the
+scan and 6.23–6.26 MB for the index. The extra storage buys little for
+overlapping ranges. At 640 and 1,800 pipes the overlapping cases slowed
+down by 3.4% and 2.3% respectively.
+
+### Check the full solve
+
+Run `node web/tests/condition-envelope-scale.mjs CONTROL CANDIDATE` with
+release wasm-pack directories. The control used the solver from `bf9d10d`.
+The parent process stops the child after 30 seconds without progress.
+With Node 26.13.1 all 72 full responses matched, including the negative
+feasibility verdicts. Each median excludes warm-up and uses five paired
+calls. Linear memory after each model was identical across builds.
+
+| Pipes × conditions | Control ms | Indexed ms | WASM bytes |
+|---|---:|---:|---:|
+| 24 × 3 | 43.29 | 43.51 | 3,604,480 |
+| 23 × 2 | 97.45 | 97.89 | 3,604,480 |
+| 120 × 5 | 144.22 | 144.43 | 14,680,064 |
+| 640 × 2 | 265.56 | 263.58 | 31,326,208 |
+| 640 × 5 | 641.82 | 638.20 | 63,111,168 |
+| 1,800 × 2 | 831.95 | 814.32 | 92,667,904 |
+
+The largest case took 2.1% less time in this run. The smaller differences
+are too small to claim a general speedup. These synthetic cases cannot
+establish responsiveness or memory requirements for an operator's plant.
+
+The [Chromium check](../web/tests/large-refresh.test.mjs) shortens E320
+by 100 mm in the 640-pipe line. The exported capsule report identifies
+exactly E319 and E321, with a negative minimum, before and after another
+solve and reopening the saved project. This tests the solver's straight
+capsules, including their end caps. Solid fitting, rack and accessory
+interferences have separate scope.

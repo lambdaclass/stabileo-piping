@@ -1,3 +1,4 @@
+import { modalDiagnosticsSummary } from "./surge-diagnostics.ts";
 import { massSummary } from "./surge-mass.ts";
 import type { SurgeTrace } from "./surge-trace.ts";
 import { nearestStep, plotIndices, surgeTimeline, timelineCsv } from "./surge-timeline.ts";
@@ -69,11 +70,11 @@ export function renderTimeline(out: HTMLElement, data: Record<string, unknown>, 
     notice.title = "Duration "+duration+" s · Last boundary "+times[last]+" s";
     section.querySelector(".st-control")!.before(notice);
   }
-  const massWarning = massSummary(history.modalMass).warning;
-  if (massWarning) {
+  const warnings = [massSummary(history.modalMass).warning, modalDiagnosticsSummary(history.modalDiagnostics).warning];
+  for (const warning of warnings) if (warning) {
     const message = document.createElement("strong");
     message.className = "issue-row warn";
-    message.textContent = massWarning + ". ";
+    message.textContent = warning + ". ";
     scope.prepend(message);
   }
   if (Array.isArray(history.warnings)) {

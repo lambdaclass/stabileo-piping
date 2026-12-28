@@ -67,6 +67,7 @@ test("a legacy run still reproduces the mapping and flags unknown modal mass", t
   const r = probe(t);
   assert.deepEqual([r.status, r.ran, r.mappedRows, r.changed, r.transferAuthorized], [1, true, 3, [], false]);
   assert.deepEqual(r.origin.modalMass, { reported: null, belowTarget: null, reviewRequired: true });
+  assert.deepEqual(r.origin.modalDiagnostics, { reported: null, reviewRequired: true });
 });
 
 test("reports a mapped sample that the CSV does not explain", t => {
@@ -107,7 +108,9 @@ function recorded(t, mutate) {
       load_rows:{supports:4,dampers:0}, stress_verified:true, stress_issues:"", network_peak_stress_ratio:.5,
       hydraulics:{pass:true,column_separation:false,separation_time_s:null,warnings:0,violations:0},
       resolved:{timeStepS:.02,durationS:.055,lastSampleS:.06,steps:3,retainedModes:2,
-        reducedModes:1,reducedPeakRatio:.5,modalMass:{...enough}},timeline_samples:4});
+        reducedModes:1,reducedPeakRatio:.5,modalMass:{...enough},
+        supportModeCheck:"withinThreshold",reactingSupports:2,
+        modalDiagnostics:{nullModeCount:0,finiteSpectrumReported:false,solver:[]}},timeline_samples:4});
     review.checks = { hydraulicPass:true, columnSeparation:false, separationTimeS:null, stressVerified:true,
       stressIssues:[], modeCheck:"withinThreshold" };
     files["review.json"] = JSON.stringify(review);
@@ -126,6 +129,44 @@ test("settings require the complete recorded selection and the original structur
     r=>r.resolved.retainedModes=1,r=>r.resolved.lastSampleS=.055,r=>r.timeline_samples=3,
     r=>Object.assign(r.resolved,{timeStepS:.01,durationS:.03,lastSampleS:.03}),
   ]) assert.equal(check(change).status,2,String(change));
+});
+
+const noDiagnostics = { nullModeCount: 0, finiteSpectrumReported: false, solver: [] };
+const warning = { code: "KnownIssue", severity: "warning" };
+
+test("modal review distinguishes missing evidence, null modes and solver errors from notices", t => {
+  for (const [reported, reviewRequired] of [
+    [undefined, true], [null, true], [noDiagnostics, false],
+    [{ ...noDiagnostics, finiteSpectrumReported: true }, false],
+    [{ ...noDiagnostics, solver: [warning] }, false],
+    [{ ...noDiagnostics, finiteSpectrumReported: true, solver: [warning, { ...warning, code: "A_1" }] }, false],
+    [{ ...noDiagnostics, nullModeCount: 1 }, true],
+    [{ ...noDiagnostics, solver: [{ code: "ResidualHigh", severity: "error" }] }, true],
+    [{ ...noDiagnostics, solver: [warning, { ...warning, severity: "error" }] }, true],
+  ]) {
+    const r = recorded(t, run => { run.resolved.modalDiagnostics = reported; });
+    assert.deepEqual(r.origin.modalDiagnostics, { reported: reported ?? null, reviewRequired });
+    assert.deepEqual([r.status, r.ran, r.mappedRows, r.changed, r.transferAuthorized],
+      [Number(reviewRequired), true, 3, [], false]);
+    assert.equal(r.origin.supportChecks.reviewRequired, false);
+  }
+});
+
+test("malformed modal diagnostics refuse the origin even when a review is already required", t => {
+  for (const bad of [
+    false, 0, "unknown", [], {}, { ...noDiagnostics, extra: true },
+    ...[undefined, null, false, -1, 0.5, "0", 2 ** 53].map(nullModeCount => ({ ...noDiagnostics, nullModeCount })),
+    ...[undefined, null, 1, "false"].map(finiteSpectrumReported => ({ ...noDiagnostics, finiteSpectrumReported })),
+    ...[undefined, null, {}, "warning", [null], [[]], [{}], [warning, { ...warning }],
+      [{ ...warning, extra: 1 }], [{ code: "X" }], [{ severity: "error" }],
+      ...[false, 1, ["X"], "", "_X", "3D", "X-Y", "a/b", "X "].map(code => [{ ...warning, code }]),
+      ...[null, false, "info", "Error"].map(severity => [{ ...warning, severity }]),
+    ].map(solver => ({ ...noDiagnostics, nullModeCount: 1, solver })),
+  ]) {
+    const r = recorded(t, run => { run.resolved.modalDiagnostics = bad; });
+    assert.deepEqual([r.status, r.ran, r.transferAuthorized], [2, false, false], JSON.stringify(bad));
+    assert.match(r.refused, /resolved\.modalDiagnostics/);
+  }
 });
 
 test("modal mass checks use all three unrounded fractions, independently of mapping", t => {
@@ -206,6 +247,7 @@ test("older damper receipts without the reduced mode count remain readable but n
   const r = withDamper(t, run => {
     delete run.resolved.damperMotion;
     delete run.resolved.damperModeCheck;
+    legacySupports(run);
     delete run.resolved.reducedModes;
     delete run.resolved.reducedPeakRatio;
   });
@@ -320,12 +362,19 @@ test("an incompatible fraction anywhere in the CSV refuses the origin before int
   assert.match(stale.refused, /different solve/);
 });
 
-// Change all three copies of source evidence together. The force and moment
+function legacySupports(run) {
+  delete run.resolved.supportModeCheck;
+  delete run.resolved.reactingSupports;
+}
+
+// Change all copies of source evidence together. The force and moment
 // samples, their digest, mapped rows and extrema are untouched.
 function evidence(run, files, review, { issues = "", mode = "withinThreshold", pass = true, onset = null }) {
   const verified = !issues, separated = onset !== null;
   Object.assign(run.hydraulics, { pass, column_separation: separated, separation_time_s: onset });
   Object.assign(run, { stress_verified: verified, stress_issues: issues });
+  if (mode === "unknown") legacySupports(run);
+  else run.resolved.supportModeCheck = mode;
   for (const r of run.support_histories) r.load_mode_check = mode;
   Object.assign(review.checks, { hydraulicPass:pass, columnSeparation:separated, separationTimeS:onset,
     stressVerified:verified, stressIssues:issues === "unverified" ? null : issues ? issues.split("|") : [], modeCheck:mode });
@@ -335,6 +384,39 @@ function evidence(run, files, review, { issues = "", mode = "withinThreshold", p
     pass, separated, onset ?? "", verified, issues, mode);
   files["history.csv"] = rows.map(row => row.join(",")).join("\r\n");
 }
+
+test("the network support comparison covers every reacting node, including unrecorded ones", t => {
+  const extra = recorded(t, run => {
+    run.resolved.reactingSupports = 3;
+    run.load_rows.supports = 6;
+  });
+  assert.deepEqual([extra.status, extra.origin.supportChecks.reactingSupports], [0, 3]);
+  const legacy = recorded(t, legacySupports);
+  assert.deepEqual([legacy.status, legacy.origin.supportChecks.missing], [1, ["supportModeCheck", "reactingSupports"]]);
+  for (const mutate of [
+    ...[undefined, null, "unknown", "noSupports", "review", "notCompared"].map(value =>
+      run => { run.resolved.supportModeCheck = value; }),
+    ...[undefined, null, false, 0, 1, 2.5, "2", 3, 2 ** 53].map(value =>
+      run => { run.resolved.reactingSupports = value; }),
+    run => run.load_rows.supports = 6,
+    run => { delete run.resolved.reducedModes; delete run.resolved.reducedPeakRatio; },
+  ]) {
+    const r = recorded(t, mutate);
+    assert.deepEqual([r.status, r.ran, r.transferAuthorized], [2, false, false]);
+    assert.match(r.refused, /support comparison/);
+  }
+});
+
+test("no reduced basis still requires all recorded supports and zero comparison rows", t => {
+  for (const [count, rows, status] of [[2, 0, 1], [1, 0, 2], [2, 4, 2]]) {
+    const r = recorded(t, (run, files, review) => {
+      evidence(run, files, review, { issues:"modeNotCompared", mode:"notCompared" });
+      Object.assign(run.resolved, { reducedModes:0, reducedPeakRatio:null, reactingSupports:count });
+      run.load_rows.supports = rows;
+    });
+    assert.equal(r.status, status);
+  }
+});
 
 test("matching samples cannot clear stress, SIF, support or hydraulic review", t => {
   for (const flags of [
@@ -358,6 +440,43 @@ test("matching samples cannot clear stress, SIF, support or hydraulic review", t
   }
   const exact = recorded(t, run => { run.network_peak_stress_ratio = 1; });
   assert.deepEqual([exact.status, exact.origin.supportChecks.reviewRequired, exact.transferAuthorized], [0, false, false]);
+});
+
+test("either mesh limit retains review and a legacy issue still holds without a mesh record", t => {
+  const clear = { limitedEdgeIds: [], targetHz: 10_000, highestHz: 10_000 };
+  const edges = { ...clear, limitedEdgeIds: [0, 17, 700, Number.MAX_SAFE_INTEGER], highestHz: 9.5 };
+  const high = { ...clear, highestHz: 10_000.000000000002 };
+  const probeMesh = (issues, mesh) => recorded(t, (run, files, review) => {
+    evidence(run, files, review, { issues });
+    run.resolved.meshRefinement = mesh;
+  });
+  for (const [issues, mesh] of [["", clear], ["spanMeshLimit", edges], ["spanMeshLimit", high],
+    ["spanMeshLimit|coarseTimeStep", { ...high, limitedEdgeIds: [1] }], ["", undefined], ["spanMeshLimit", undefined]]) {
+    const r = probeMesh(issues, mesh);
+    assert.equal(r.status, issues ? 1 : 0);
+    assert.deepEqual(r.origin.supportChecks.meshRefinement, mesh);
+    assert.equal("meshRefinement" in r.origin.supportChecks, mesh !== undefined);
+  }
+  for (const [issues, mesh] of [["spanMeshLimit", clear], ["", edges], ["coarseTimeStep", high]]) {
+    const r = probeMesh(issues, mesh);
+    assert.equal(r.status, 2);
+    assert.match(r.refused, /inconsistent resolved\.meshRefinement/);
+  }
+});
+
+test("malformed mesh records refuse the trio", t => {
+  const clear = { limitedEdgeIds: [], targetHz: 10, highestHz: 2 };
+  for (const mesh of [
+    null, false, [], {}, { ...clear, extra: true }, { ...clear, targetHz: 10_000.000000000002 },
+    ...[undefined, null, {}, [false], ["1"], [1.5], [-1], [2 ** 53], [2, 2], [3, 2]].map(limitedEdgeIds =>
+      ({ ...clear, limitedEdgeIds })),
+    ...["targetHz", "highestHz"].flatMap(key =>
+      [undefined, null, false, "1", 0, -1].map(value => ({ ...clear, [key]: value }))),
+  ]) {
+    const r = recorded(t, run => { run.resolved.meshRefinement = mesh; });
+    assert.equal(r.status, 2);
+    assert.match(r.refused, /invalid resolved\.meshRefinement/);
+  }
 });
 
 test("ignored bends hold review separately from junction factors at the same or different nodes", t => {
@@ -395,7 +514,7 @@ test("missing legacy evidence is readable but cannot clear review", t => {
     run => delete run.hydraulics,
     run => delete run.network_peak_stress_ratio,
     run => { delete run.stress_verified; delete run.stress_issues; },
-    run => { delete run.resolved.reducedModes; delete run.resolved.reducedPeakRatio; },
+    run => { legacySupports(run); delete run.resolved.reducedModes; delete run.resolved.reducedPeakRatio; },
     (_, files, review) => { delete review.checks; files["review.json"] = JSON.stringify(review); },
   ]) {
     const r = recorded(t, mutate);

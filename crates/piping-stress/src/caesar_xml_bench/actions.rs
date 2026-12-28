@@ -302,11 +302,12 @@ impl Actions {
                 ));
             }
         }
-        // Every case describes the same job. A node missing from one report still splits runs.
+        // A node in another comparable action report still splits runs.
         let common: HashSet<_> = out
             .cases
             .iter()
             .chain([case])
+            .filter(|c| !super::is_alternate(c))
             .flat_map(|c| &c.forces)
             .flat_map(|f| [f.from, f.to])
             .filter(|n| ours.has_node(*n))

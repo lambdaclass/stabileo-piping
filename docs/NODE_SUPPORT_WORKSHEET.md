@@ -180,3 +180,101 @@ The [regression](../web/tests/cii-node-links.test.mjs) uses a synthetic
 line that returns to the same position at N2 and N6. Only X is linked.
 It exercises a displacement in Y and checks the actual restraint
 after download and reimport in Stabileo Piping.
+
+## Correct a type without filling missing values
+
+When a pasted block or a manual edit leaves a gap, friction or rate cell
+empty, the worksheet remembers the blank for that node. Retyping the
+support, filtering the view or filling the type column from another row
+leaves the required field in error until it has a value. Undo and redo
+restore the blanks along with the text. A type-only change on untouched
+parameters still previews the standard defaults. An explicit zero is a
+value and can be used for gap or friction.
+
+Try the [rack example](examples/rack-restraints.json) in the node sheet.
+Paste three cells in N2 starting at Support, with “Lin stop” followed by
+two empty cells. Correct the spelling to “Line stop”. Both the gap in mm
+and friction remain required. Enter 1.5 and 0, review the change from
+1 mm, apply and undo. The [browser test](../web/tests/node-sheet-ui.test.mjs)
+checks the entire saved network after applying and after undo.
+
+## Extend a selection after undo
+
+Undo or redo from a cell keeps that cell selected. The next Shift+arrow
+or Shift+click starts there. A previous rectangular selection collapses
+to the focused cell. Check the first and last node in the selection
+label before pasting.
+
+In the public pump-to-vessel example, filter for **Rest**. Edit friction
+at N3, undo with Ctrl/Cmd+Z, then press Shift+Down. The range should be
+N3 through N4. Paste 0.19 and 0.18 on separate lines. The preview should
+show those two nodes. After **Apply & solve**, N6 still has 0.3. One
+model undo restores both changed values.
+
+## Recover after reloading a tab
+
+While the node sheet is open, edits are saved separately in this tab's
+session storage. Reloading a tab restores the last accepted model through
+the usual calculation. A notice then offers **Open worksheet**. You can
+also open the sheet from Supports. A matching draft has three choices.
+
+* **Review draft** restores the edited rows as one undoable block. This
+  includes invalid cells and explicitly empty support parameters. The
+  preview checks all rows again, including any outside the visible page.
+  Correct the errors before using **Apply & solve**. Stopping or failing a
+  solve keeps the edits available.
+* **Later** closes the offer and keeps the draft. Escape or the close
+  button does the same while the offer is visible.
+* **Discard draft** removes the saved edits and opens a fresh sheet.
+
+After you start or resume editing, Cancel, Escape and the close button
+discard the draft. A successful solve also clears it. Model undo then
+restores the whole previous revision. Closing the tab can remove its
+session storage. This recovery feature does not export a project or keep
+the individual keystrokes, filters, selection or undo stack across reloads.
+
+The draft is scoped to the history model ID and revision. Recovery checks
+the exact solved inputs, the stored data checksum, row IDs and cell
+shapes. A new import with the same name cannot inherit these edits.
+Draft rows stay in the browser and are absent from project downloads and
+the model autosave. Writes are coalesced over 200 ms and flushed when the
+document is hidden, on navigation and before a calculation. An abrupt
+process exit can lose pending changes. Model-only autosave, a failed
+model restore, or unavailable browser storage can prevent recovery. If the
+sheet warns that saving failed, finish the edit before reloading.
+
+## Measure corrections in a large draft
+
+From `web/` with the current WASM, run `npm run build` and
+`node --test tests/node-sheet-scale.mjs` in an environment with Playwright
+Chromium installed. The test opens a synthetic DN150 line with 3,200 runs
+and eight rests, waits for the worksheet solver and pastes 3,200 proposed
+guides starting at N2. This deliberately large edit exercises the worksheet.
+The test never applies those guides to the solver.
+
+On the last page, a blank gap at N3201 must block Apply. Undo once to restore
+the gap, then again to drop the paste. Closing and saving must preserve every
+original support type. The preview keeps one local check per edited node
+and compares the eight input strings on every edit. The worksheet always
+checks connections, imported geometry and pump centres across pages. Apply
+parses all rows again. An empty draft releases the saved local checks.
+
+Two runs per version on the same machine with Node 26.13.1 and Playwright
+Chromium build 1255 gave these observations. The reference is `423e980`
+with the same test script.
+
+| Measurement | Reference | Reused row checks |
+|---|---:|---:|
+| Paste and final page layout, ms | 76.3 / 70.1 | 63.9 / 65.2 |
+| Median correction, ms | 4.85 / 5.00 | 2.90 / 3.10 |
+| 95th percentile correction, ms | 5.5 / 5.5 | 3.4 / 3.4 |
+| JS heap increase with saved draft, MiB | 2.27 / 1.95 | 2.62 / 2.57 |
+
+Each correction sample covers synchronous input handling and layout.
+There are six warm-up inputs and 30 samples per run. No measured
+correction reached 50 ms. The initial paste still exceeded 50 ms in both
+runs. Timings exclude paint, deferred storage and the solve. Heap deltas
+use forced collection before paste and after the tab reports the draft
+saved. They include the live worksheet and are sensitive to collection timing.
+They do not measure peak process memory. These are observations on one
+synthetic model. The test has no speed or memory acceptance threshold.

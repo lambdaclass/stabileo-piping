@@ -9,6 +9,33 @@ use crate::check::{
     edge_section, end_forces, member_list, ConditionSolution, EdgeSection, ExpansionSifs,
 };
 
+fn operating_range(s: &Source) -> bool {
+    matches!(s, Source::Diff(x, y)
+        if matches!((&**x, &**y), (Source::Ope(_), Source::Sus(_))))
+}
+
+// For ordinary (non-held) cases, this includes all supported run comparisons
+// plus two end-only states: a heated primary and a difference of ranges.
+pub(super) fn quantity(
+    case: &CaesarCase,
+    src: &Source,
+    primary_sustained: bool,
+) -> Option<&'static str> {
+    match (case.kind.as_str(), src) {
+        ("SUS", Source::Sus(_)) => Some("End S_L"),
+        ("SUS", Source::Ope(_)) if primary_sustained => Some("End S_L"),
+        ("EXP", Source::Diff(a, b))
+            if matches!(
+                (&**a, &**b),
+                (Source::Ope(_), Source::Ope(_) | Source::Sus(_))
+            ) || (operating_range(a) && operating_range(b)) =>
+        {
+            Some("End S_E")
+        }
+        _ => None,
+    }
+}
+
 /// (network edge, physical end node).
 type Key = (usize, usize);
 
@@ -527,36 +554,21 @@ impl EndStresses {
         src: &Source,
         report: &mut CaseReport,
     ) {
-        if case.stresses.is_empty() || is_alternate(case) {
+        if (case.stresses.is_empty() && !report.withheld_stress) || is_alternate(case) {
             return;
         }
-        let operating_range = |s: &Source| {
-            matches!(s, Source::Diff(x, y)
-                if matches!((&**x, &**y), (Source::Ope(_), Source::Sus(_))))
-        };
-        let quantity = match (case.kind.as_str(), src) {
-            ("SUS", Source::Sus(_)) => "End S_L",
-            ("SUS", Source::Ope(_)) if report.primary_sustained => {
-                report.notes.push("Heated primary SUS · End S_L uses the named case actions including temperature, with sustained indices and pressure thrust. Diagnostic only. No installed sustained result is inferred.".into());
-                "End S_L"
-            }
-            ("EXP", Source::Diff(a, b))
-                if matches!(
-                    (&**a, &**b),
-                    (Source::Ope(_), Source::Ope(_) | Source::Sus(_))
-                ) || (operating_range(a) && operating_range(b)) =>
-            {
-                "End S_E"
-            }
-            ("SUS" | "EXP", _) => {
+        let Some(quantity) = quantity(case, src, report.primary_sustained) else {
+            if matches!(case.kind.as_str(), "SUS" | "EXP") {
                 report.notes.push(
                     "End stresses withheld · no matching calculated state for this load combination."
                         .into(),
                 );
-                return;
             }
-            _ => return,
+            return;
         };
+        if matches!(src, Source::Ope(_)) {
+            report.notes.push("Heated primary SUS · End S_L uses the named case actions including temperature, with sustained indices and pressure thrust. Diagnostic only. No installed sustained result is inferred.".into());
+        }
         if matches!(src, Source::Diff(a,b) if operating_range(a) && operating_range(b)) {
             report.notes.push("End S_E uses two signed operating minus installed ranges. Each range must match its own pressure and uses its operating modulus scale. Pressures may differ between ranges. Diagnostic only.".into());
         }

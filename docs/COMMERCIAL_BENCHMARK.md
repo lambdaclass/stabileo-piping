@@ -70,20 +70,55 @@ exercise Y and Z vertical and partial restraint tables. Their invented
 values and restraint labels do not establish a licensed exporter’s
 behaviour.
 
+### Exclude cases without a matching sustained state
+
+A pressure vector can be present in the input and still lack an operating
+condition with the same pressure and friction basis. Check **Skipped**
+in the case selector. A case excluded during load planning contributes
+neither a gravity direction nor a pressure stretch sample. A sustained
+case can still stand alone when there is no operating owner.
+
+Gravity affects how the importer orients the model and how it interprets
+friction. The replay checks the proposed axis against the retained cases
+before any stress solve. A provisional conflict first
+requires a neutral check of case ownership. At most one oriented import
+and one final fallback follow. Each discards provisional notes and loads.
+When the only
+axis evidence disappears, the replay uses the input restraint codes and
+keeps the input friction unless the user selected the explicit sensitivity.
+It withholds rejected sources of the provisional axis, then rechecks
+cases without a reaction sum on the final friction basis. An unresolved
+axis, conflicting directions among retained reports or a retained X-up
+result stops comparison. Check any assumed axis in the original job.
+
+The [public regression](../web/tests/commercial-case-isolation.test.mjs)
+adds a full P2 and a synthetic L5 with weight and P2 to a model with an
+operating case at P1. Moving L5 before or after the other reports, changing
+its restraint resultant to X, Y or Z, and setting its six straight-span
+stretches to zero must leave all L1–L3 rows unchanged. Supplying a P2
+operating owner makes those zero samples count. The test exercises the
+existing inference rules, without validating the reference settings.
+
 ### Check the replay settings
 
 Open **Replay settings** above the results. The printable report shows the same evidence. The JSON preserves the numbers in `replayBasis` for both a baseline run and a trial run. These settings can affect every reported displacement. The replay uses numbered weight cases with optional hanger preset and a fully mapped pressure term if present. It excludes repeated terms, forces, imposed displacements, thermal loads and combinations from these two inferences.
 
 - Gravity uses the largest absolute component of the summed restraint forces in each eligible sustained report with a resultant. Conflicting directions stop the replay. Without a resultant the importer uses its restraint-code fallback. The comparison uses that same axis and flags the assumption for review. Check the signed sum in the export axes (N) against the actual load case. A nearly tied pair of components, reversed sign or very small resultant can still pick an axis. The selector does not verify the model weight.
 - The elongation diagnostic uses eligible operating or sustained cases with pressure. Check the supplied pressure and the displacement coverage. A skipped case with incomplete pressure data cannot contribute samples. The case rows give the pressure slot, contributing span count and upper median of axial elongation divided by closed-cylinder pressure strain. The upper median over **all spans pooled** above 0.5 turns on Bourdon. When the single-case choices disagree, the panel opens with a warning. Without a sample, pressure elongation defaults to off. The reference translations also enter the comparison, so their agreement is not an independent check of this choice.
-- The 2022 bend options use the CODE attribute on compared stress reports or their elements. XML comments and skipped stress cases supply no edition. Only explicit B31.3-2018 and B31.3-2022 are supported. Spacing around the hyphen is optional. Other standards, unsupported years, ambiguous labels and conflicting explicit editions stop the replay. An undated B31.3 table or missing CODE is listed separately. One explicit edition supplies the bend options for the entire replay. Without any explicit year, the default bend options remain in effect and the edition stays unknown. Check the printed options against the source job.
+- The 2022 bend options use the CODE attribute on compared stress reports or their elements. XML comments and skipped stress cases supply no edition. Only explicit B31.3-2018 and B31.3-2022 are supported. Spacing around the hyphen is optional. Other standards, unsupported years, ambiguous labels and conflicting explicit editions stop the replay. An undated B31.3 table or missing CODE is listed separately. A dated report with a supported stress state supplies the bend options for the entire replay. An active case with motion only can still expose a conflicting or unsupported CODE. Its edition cannot select the bend options. Without any qualifying year, the default bend options remain in effect and the edition stays unknown. Check the printed options against the source job.
 - A difference such as `CASE 3 (EXP) L3=L1-L2` must assign the result to its own case number. A conflicting assignment withholds the difference and any dependent comparisons.
 
 These are consistency checks on the files. They cannot establish which settings were actually used in a commercial run. The public DEMO has invented reference values. L2 gives ΣF = (0, −3400, 0) N and an upper median of 9.20508 over six spans. L2 and L3 give no year. Keep the comparison on hold even though the stretch heuristic selected on. Run `node --test tests/commercial-case-isolation.test.mjs` from `web/` after rebuilding WASM to reproduce the controlled changes.
 
 ## Compare report coverage
 
-Use **Review report coverage** to jump to affected cases. For each family of nonempty reports the comparison uses the largest printed case as a reference, with ties going to the lowest case number. It compares displacement nodes, restraints by node and type including repeated rows, and directed element pairs separately for stress and global forces. Equal row counts alone can hide a changed location. A difference can reflect intentional filtering. Check the scope of both cases before interpreting the results. The comparison cannot detect rows missing from every case, or infer the intended scope of an empty or absent report.
+Only comparable reports establish common displacement nodes and stations for matching runs. The reader still checks every XML table and lists skipped cases with their reasons. A skipped table cannot make foreign displacement IDs look compatible, veto an export without active displacements or subdivide another case's stress or action runs. Alt-SUS contributes stress stations only. Its printed forces can still recover its own near-tangent stress at a bend.
+
+For example, join the first two runs of the synthetic DEMO stress tables into N10→30. A rejected L5 with D1 missing can still print N20. The active cases keep their 48, 78 and 78 comparisons with or without L5. See `web/tests/commercial-active-reports.test.mjs` and `commercial-active-ui.test.mjs` for the setup and the screen, JSON and print checks. These rows exercise matching only. The reference values are invented.
+
+Check the stress state separately from the case label. For example, add an L5 labelled `(EXP) W+T1+P1` to that same synthetic pair. Its translations and rotations supply 16 rows. There is no corresponding expansion stress state, so its printed N20 cannot subdivide N10→30 for L2 or L3. Each keeps 78 rows. A supported `(EXP) L5=L1-L2` still supplies N20 and 14 directed end stresses. The test in `web/tests/commercial-stress-sources.test.mjs` also adds a synthetic 381 mm bend and checks that an unsupported stress state cannot change the calculated N10 reaction through its CODE. These controls cover the base replay and a trial.
+
+Use **Review report coverage** to jump to affected cases. For each family of comparable nonempty reports the comparison uses the largest printed case as a reference, with ties going to the lowest case number. It compares displacement nodes, restraints by node and type including repeated rows, and directed element pairs separately for stress and global forces. Equal row counts alone can hide a changed location. A difference can reflect intentional filtering. Check the scope of both cases before interpreting the results. The comparison cannot detect rows missing from every case, or infer the intended scope of an empty or absent report.
 
 For S_h and S_A, expand **Reference allowables** to see the run and number of positive reference ends. All printed ends must have positive values for a complete reference minimum. A run with some positive values retains its minimum positive value and the original calculated minimum for inspection. These minima may cover different ends. The partial row is excluded from peaks, tolerance checks and base versus trial changes. If no end is positive the location is listed without an allowable comparison. Stress and index rows remain independent.
 
@@ -157,6 +192,8 @@ In **Stress review → Check fittings**, inferred reducers carry the first faile
 **Infer reducers + split short transitions** runs a separate [stiffness sensitivity](CAESAR_PEAK_GROUP.md#re-solving-short-transitions). The chart compares it with inferred catalogue reducers under the same stop, guide and friction settings. The JSON retains `trial.baselineSettings`, `splitTransitions` and the `splitTrial` flag on affected supplemental rows. When no short body qualifies, the trial returns a reason. No fitting is confirmed by this comparison.
 
 **Single untyped tee · plain joint** isolates [one junction](CAESAR_PEAK_GROUP.md#isolating-the-remaining-32-expansion-differences) in the stress comparison. The original and plain solves share the same stops, clearances, friction and reducer choices, including optional short splits. Exactly one untyped three-leg junction must exist. Every expansion case must report unit bending factors in both planes once on each original leg at the junction. A missing, repeated or ambiguous end, an entered fitting value or a reported fitting table blocks this trial. Other declared fittings keep their models. Unit factors alone cannot establish the installed joint's flexibility.
+
+For both plain junction trials, each proposed tee needs a single compared EXP case with three distinct **End S_E** results directed from that tee. An omitted case, a displacement comparison alone or a mix of incomplete cases cannot establish that coverage. The original input and factor checks still apply to the complete XML, including non-unit factors in skipped cases. If the trial stops, run the base comparison and inspect the load definitions and unmatched ends before repeating it.
 
 The **End S_E · all cases** summary counts absolute errors above 10 MPa and above the stress component of the end screen. It shows baseline totals only when the directed expansion end sets and reference stresses match. The D/t ≤ 5 row is a separate extrapolation using calculated actions. The JSON includes the node in `plainSingleJunction` and the diagnostic counts in `trial.expansion`. Neither threshold grants approval.
 
@@ -251,3 +288,32 @@ The following are separate solves using one input option at a time. Each cell re
 With the [strict reducer limits](CAESAR_REDUCER_AUDIT.md), A has equal walls and its inferred factor remains unverified. Its earlier 28.951 MPa peak used a factor at the excluded boundary. The section conflict in A remains open. Applying in-range factors at the physical ends changed the trial peak in D from 48.525 to 37.106 MPa. The [off-table transition in E](CAESAR_PEAK_GROUP.md) is a separate hypothesis.
 
 Model C uses the [independent junction evidence](CAESAR_TEE_EVIDENCE.md). Its RMS expansion difference falls from 19.698 to 0.298 MPa. Geometry alone cannot confirm the [reducer candidates](CAESAR_JOINT_EVIDENCE.md). The installed fittings, commercial solver settings and controlled reruns (historical study) remain open. All comparisons are diagnostic and sign-off stays disabled.
+
+## Check printed output units
+
+Before using a reported value, the XML reader checks a recognized metric
+label against the dimension and SI scale produced by its own conversion
+factor. A contradiction stops the comparison, including trials. The workbench withdraws any previous export.
+Check the source report and regenerate the pair before continuing.
+
+The check covers translation, restraint force and moment, element stress,
+global end force and moment, and hanger load, movement and spring rate.
+For the latter three, the optional labels `LOAD_UNITS`, `MOVEMENT_UNITS`
+and `SPRING_UNITS` have synthetic test coverage only. Whitespace and final
+periods are ignored. The reader keeps the existing power-of-ten rounding
+for factors within 0.1%. Absent or unrecognized labels give no independent
+scale check and still use the factor. This check cannot detect a label and
+a factor that agree with one another but both misdescribe the values.
+
+With the public DEMO pair, N10 has a 1.5 kN reference component. Changing
+only the N factor from 4.448222 to 0.004448222 previously yielded 1500 kN.
+A label of MPa with a stress factor of 6.894757 instead of 0.006895
+similarly yielded 0.014 instead of 14 MPa on 10–20. Both now stop. Rescaling
+the reaction and its label and factor together to kN preserves the entire
+stress and trial results. Restoring the DEMO pair returns 214 comparison
+rows and no verdict. These are synthetic file checks. A licensed run
+remains separate.
+
+Run `cargo test --offline -p piping-interop --lib` and, from `web/` with a
+current WASM build and production bundle, run
+`node --test tests/commercial-{pair-reader,benchmark-ui}.test.mjs`.

@@ -125,3 +125,12 @@ The API keeps the stress-specific `verified` and `passed` values. Read them with
 On the public `pump-to-vessel` example the +X CQC spectrum with the engine's example curve and the occasional check gives X participation of 3.62% with one mode and 71.62% with twelve. The governing ratio moves from 0.402 at E8 to 1.022 at E10. Both are below the 90% participation target. The CIRSOC test with zone 4, SC and k = 1.33 uses a different curve. Its twelve-mode ratio is 0.969 and is flagged for review. These are software tests on example spectra. Site spectra, project-specific settings and checks against independent measurements remain separate.
 
 Reproduce with the matching WASM build and `cd web && npm run build && node --test tests/modal-coverage*.test.mjs`.
+
+### Diagnostics for the retained basis
+
+Check [the modal solver record](CORE_SUPPORT_HISTORY.md#read-the-modal-solver-record)
+on each history. The final extraction reports excluded zero-frequency modes,
+finite-spectrum notice presence and distinct warning or error codes under
+`structuralHistory.modalDiagnostics`. A positive excluded count or an error
+holds load review independently of `verified`, which refers to stress.
+Retain the run JSON when reviewing any signed series outside the workbench.

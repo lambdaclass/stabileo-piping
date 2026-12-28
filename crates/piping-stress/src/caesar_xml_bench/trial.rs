@@ -112,6 +112,45 @@ fn single_plain_node(raw: &CiiRaw, out: &CaesarOutput) -> Result<usize, String> 
     Ok(node)
 }
 
+// joints() vets all printed EXP ends against the original topology. Even an
+// omitted report can veto a hypothesis. For positive evidence require all
+// three directed ends in a single, actually paired expansion stress result.
+// A movement or restraint comparison alone cannot establish stress coverage.
+pub(super) fn check_plain_evidence(
+    plain: &BTreeSet<usize>,
+    cases: &[CaesarCase],
+    reports: &[CaseReport],
+) -> Result<(), String> {
+    let mut remaining = plain.clone();
+    for (case, report) in cases.iter().zip(reports) {
+        if remaining.is_empty() {
+            break;
+        }
+        if case.kind != "EXP" {
+            continue;
+        }
+        let mut covered = BTreeMap::<usize, BTreeSet<usize>>::new();
+        for row in &report.rows {
+            if row.quantity == "End S_E" && remaining.contains(&row.node) {
+                if let Some(to) = row.to {
+                    covered.entry(row.node).or_default().insert(to);
+                }
+            }
+        }
+        for (node, ends) in covered {
+            if ends.len() == 3 {
+                remaining.remove(&node);
+            }
+        }
+    }
+    if let Some(node) = remaining.first() {
+        return Err(format!(
+            "Plain junction trial needs one comparable EXP case with stress results at all three ends of N{node}. Check skipped cases and unmatched ends in the base comparison."
+        ));
+    }
+    Ok(())
+}
+
 impl Trial {
     pub fn joints(
         &self,

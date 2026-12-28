@@ -221,3 +221,17 @@ matching rotation, offset and receiver clock can still return exit 1.
 For example, the public N5 history has an unresolved support comparison,
 hydraulic violations and low modal mass. Check the source flags even
 when the list of differences at the receiving node is empty.
+
+## Review the support comparison even with no histories
+
+The [independent reaction check](CORE_SUPPORT_HISTORY.md#keep-the-reaction-check-without-selected-histories)
+applies with and without selected support histories. When reading a placed
+history, compare `resolved.supportModeCheck` and `resolved.reactingSupports`
+with the receipt and the expected row count. More nodes may react than were
+recorded. A placed history cannot come from a run declaring `noSupports`.
+Missing legacy evidence requires review. Conflicting evidence stops the
+check before receiver integration.
+
+To check the same-time comparison vectors, supply the full reaction
+differences CSV to the [signed differences check](CORE_SUPPORT_HISTORY.md#checking-the-signed-reaction-differences).
+Its digest covers all compared supports, including nodes without a history.

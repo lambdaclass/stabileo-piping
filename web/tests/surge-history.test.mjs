@@ -210,3 +210,67 @@ test("a snubber adds a dynamic support history at an otherwise free probe",()=>{
   assert.equal(withSnubber[2].timesS.length,470);
   assert.ok(withSnubber[2].forceKn.some(v=>v[2]!==0));
 });
+
+test("finite spectrum and solver notices come from the final structural extraction",()=>{
+  const {network,event,options} = JSON.parse(readFileSync(new URL("../../docs/examples/surge-line.json",import.meta.url)));
+  for (const compact of [false,true]) {
+    if (compact) {
+      network.nodes[1].position[0]=.1;
+      network.nodes[2].position[0]=.2;
+    }
+    const stress={timeHistory:true, modes:compact?48:4, damping:.03, dampers:[], dynamicLoadFactor:0, recordProbeMotion:true};
+    const request={command:"analyzeSurge",network,event:{...event,startTimeS:0,closureTimeS:compact ? .0005 : .01},
+      options:{...options,minReaches:compact?4:600,durationS:compact ? .0012 : .025},stress};
+    const data=run(request);
+    const h=data.structuralHistory;
+    const saved=resolveSurgeRun(captureSurgeSettings(request.event,request.options,stress,[]),data);
+    assert.equal(saved.resolved.retainedModes,compact?12:4);
+    assert.deepEqual(h.modalDiagnostics,{nullModeCount:0,finiteSpectrumReported:compact,
+      solver:[{code:"KnownIssue",severity:"warning"}]});
+    assert.deepEqual(saved.resolved.modalDiagnostics,h.modalDiagnostics);
+    assert.equal(h.warnings.some(w=>w.includes("Sturm count")),compact);
+    assert.equal(JSON.stringify(saved).includes("Modal solver:"),false);
+  }
+});
+
+test("each time history identifies the limiting spans separately from the frequency cap", () => {
+  const check = (net, modes, durationS, minReaches, ids, capped) => {
+    const event = {kind:"valveClosure",edgeId:11,closureTimeS:.05};
+    const options = {durationS,minReaches,historyNodes:[10,11],maxHistoryPoints:100,demandModel:"orifice",fluidBulkModulusPa:2190000000};
+    const stress = {timeHistory:true,modes,damping:.03,dynamicLoadFactor:0,recordProbeMotion:true,dampers:[]};
+    const data = run({command:"analyzeSurge",network:net,event,options,stress});
+    const h = data.structuralHistory, mesh = h.meshRefinement;
+    assert.deepEqual(mesh.limitedEdgeIds, ids);
+    assert.equal(mesh.highestHz, Math.max(...h.frequenciesHz));
+    assert.equal(mesh.highestHz > mesh.targetHz, capped);
+    assert.equal(mesh.targetHz, capped ? 10000 : 10);
+    assert.deepEqual(h.verificationIssues, capped || ids.length ? ["spanMeshLimit"] : []);
+    const receipt = resolveSurgeRun(captureSurgeSettings(event, options, stress, []), data);
+    assert.deepEqual(receipt.resolved.meshRefinement, mesh);
+    assert.notEqual(receipt.resolved.meshRefinement.limitedEdgeIds, mesh.limitedEdgeIds);
+  };
+  check(network,2,.2,4,[],false);
+  const long = structuredClone(network);
+  long.nodes.find(n => n.id===17).position[0] = 420;
+  check(long,2,.2,4,[17],false);
+
+  const line = structuredClone(network);
+  line.nodes = line.nodes.filter(n => [1,10,11,17].includes(n.id));
+  line.nodes.forEach((n,i) => {
+    n.position = [i*.1,0,0];
+    if (i===1 || i===2) n.support = {kind:"free"};
+  });
+  line.nodes[3].hydraulic = {kind:"reservoir",total_head_m:81};
+  line.edges = line.edges.filter(e => [1,11,17].includes(e.id));
+  line.edges[0].to = 10;
+  delete line.edges[0].kind.bend_radius_m;
+  line.edges[2].from = 11;
+  check(line,12,.0002,128,[],true);
+
+  line.nodes.forEach((n,i) => {
+    n.position = [[0,0,0],[250,0,0],[251,0,0],[516,0,0]][i];
+    n.support = {kind:"anchor"};
+  });
+  line.edges[0].id = 700;
+  check(line,4,.01,4,[17,700],false);
+});

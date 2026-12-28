@@ -285,6 +285,46 @@ struct CasePlan {
     notes: Vec<String>,
 }
 
+impl CasePlan {
+    fn has_stress_source(&self, case: &CaesarCase, number: u32) -> bool {
+        self.alternate.contains_key(&number)
+            || self.sources.get(&number).is_some_and(|src| {
+                end_stresses::quantity(case, src, self.primary_sustained.contains(&number)).is_some()
+            })
+    }
+
+    // Keep every label for the skipped-case report. Only the tables we replay
+    // can establish common nodes, split runs or supply a coverage baseline.
+    // Alt-SUS has a held stress solution but no movement or action solution.
+    fn retain_comparable_tables(&self, cases: &mut [CaesarCase]) -> BTreeSet<u32> {
+        let mut withheld = BTreeSet::new();
+        for case in cases {
+            let active = case.number.filter(|n| !self.skipped.contains_key(n));
+            if let Some(n) = active.filter(|n| self.sources.contains_key(n)) {
+                // A movement source need not define a stress state. Preserve its
+                // other quantities and diagnostics without using its stress
+                // stations or edition to interpret a different case.
+                if !case.stresses.is_empty() && !self.has_stress_source(case, n) {
+                    withheld.insert(n);
+                    case.stresses.clear();
+                    case.stress_codes.clear();
+                }
+                continue;
+            }
+            case.displacements.clear();
+            case.restraints.clear();
+            // Retain Alt-SUS forces only to reconstruct its own unprinted
+            // near-tangent stress. They cannot define action stations.
+            if !active.is_some_and(|n| self.alternate.contains_key(&n)) {
+                case.forces.clear();
+                case.stresses.clear();
+                case.stress_codes.clear();
+            }
+        }
+        withheld
+    }
+}
+
 fn is_alternate(case: &CaesarCase) -> bool {
     case.kind.eq_ignore_ascii_case("Alt-SUS")
 }
@@ -385,6 +425,7 @@ fn plan_cases(
     loads: &ReviewLoads,
     vertical: Option<usize>,
     force_zero_friction: bool,
+    withheld: &BTreeMap<u32, String>,
 ) -> CasePlan {
     let install = net.install_temperature_c;
     let mut plan = CasePlan {
@@ -440,6 +481,10 @@ fn plan_cases(
     for (case, terms) in ordered {
         let Some(number) = case.number else { continue };
         if is_alternate(case) || parse_difference(case).is_some() {
+            continue;
+        }
+        if let Some(reason) = withheld.get(&number) {
+            plan.skipped.insert(number, reason.clone());
             continue;
         }
         if case.definition.contains('=') {
@@ -1270,6 +1315,9 @@ struct CaseReport {
         skip_serializing_if = "std::ops::Not::not"
     )]
     primary_sustained: bool,
+    /// Printed stress table with no matching state. Retain the original notes.
+    #[serde(skip)]
+    withheld_stress: bool,
     /// Subset of unstressed ends with a unique direct link to a modeled rigid item.
     #[serde(rename = "unstressedRigidEnds", skip_serializing_if = "Vec::is_empty")]
     unstressed_rigid_ends: Vec<(usize, usize)>,
@@ -1429,7 +1477,7 @@ fn compare_text(
     options: CaesarXmlOptions,
     trial: &Trial,
 ) -> Result<ModelReport, String> {
-    let (mut raw, out, zero_intersections, mut loads) =
+    let (mut raw, mut out, zero_intersections, loads) =
         review_pair_with_loads(input, output_text, options)?;
     let mut notes = Vec::new();
     let fitting_checks = piping_interop::caesar_xml::fitting_checks(&raw);
@@ -1447,15 +1495,6 @@ fn compare_text(
             out.repeated_cases.len()
         ));
     }
-    let (vertical, gravity) = replay_basis::gravity(&out, &loads)?;
-    if vertical == Some(0) {
-        return Err("The load resultant suggests X-up. Confirm the export axes.".into());
-    }
-    if vertical.is_none() {
-        notes.push("No sustained gravity resultant. Check the assumed vertical axis.".into());
-    }
-    raw.z_up = vertical.map(|axis| axis == 2);
-    let y_up = raw.is_y_up();
     install_caesar_hangers(&mut raw, &out, &mut notes);
     // The spring stiffness also affects cases that omit the preload term H.
     // Reject an unresolved physical hanger before it becomes a rigid restraint.
@@ -1479,7 +1518,6 @@ fn compare_text(
     }
     let corrosion_mm: f64 = raw.elements.iter().map(|e| e.corrosion).fold(0.0, f64::max)
         * (0.0254 / raw.units.map_or(1.0, |u| u[0]));
-    let pressure_stretch = replay_basis::pressure_stretch(&raw, &out, &loads)?;
     let points = displacement_points(&raw);
     let unreported_near = bends_without_near_station(&raw);
     let mut reducer_limits = BTreeMap::new();
@@ -1493,23 +1531,19 @@ fn compare_text(
     } else {
         Vec::new()
     };
-    let split_transitions = if trial.split_short_transitions {
-        reducer_ends::split_hypotheses(&mut raw, &reducers, &mut notes)?
-    } else {
-        Vec::new()
-    };
     let mut stations = StationMap::new(stations::PrintedBends::from_raw(&raw));
-    let bilateral_guides = if trial.bilateral_guides {
-        let guides = guide_gaps::read(&raw)?;
-        piping_interop::caesar_xml::verify_guide_records(
-            input,
-            &guides.iter().map(|g| g.node).collect(),
-        )?;
-        guides
-    } else {
-        Vec::new()
-    };
-    let imported = loads.import(raw)?;
+    let replay_basis::Prepared {
+        imported,
+        plan,
+        gravity,
+        vertical,
+        y_up,
+        pressure_stretch,
+        bilateral_guides,
+        split_transitions,
+    } = replay_basis::prepare(input, raw, &out, &loads, trial, &reducers, &mut notes)?;
+    let bends = replay_basis::bend_basis(&out, &plan)?;
+    let withheld = plan.retain_comparable_tables(&mut out.cases);
     let mut net = imported.network;
     reducer_ends::verify_splits(&net, &split_transitions)?;
     let ids: HashSet<_> = net.nodes.iter().map(|n| n.id).collect();
@@ -1545,9 +1579,6 @@ fn compare_text(
         net.nodes.len()
     );
 
-    for guide in &bilateral_guides {
-        guide.install(&mut net, &mut notes)?;
-    }
     let springs: BTreeSet<_> = net
         .nodes
         .iter()
@@ -1557,7 +1588,6 @@ fn compare_text(
     if !hangers.is_subset(&springs) {
         return Err("Hanger design cannot be paired with an imported spring. Check the input and HANGER_REPORT.".into());
     }
-    let plan = plan_cases(&net, &out, &loads, vertical, trial.frictionless);
     if plan.conditions.is_empty() {
         let reasons = plan
             .skipped
@@ -1602,7 +1632,6 @@ fn compare_text(
     } else {
         notes.push("No usable pressure stretch. Bourdon pressure elongation defaults to off.".into());
     }
-    let bends = replay_basis::bend_basis(&out, &plan)?;
     let edition_2022 = bends.edition == Some(2022);
     notes.push(match bends.edition {
         Some(year) => format!("B31.3-{year} bend options applied across the replay, including any undated tables."),
@@ -1682,7 +1711,10 @@ fn compare_text(
     let record_stress = out.cases.iter().any(|case| {
         matches!(case.kind.as_str(), "SUS" | "EXP") && !case.stresses.is_empty()
     });
-    let record = out.cases.iter().any(|case| !case.forces.is_empty());
+    let record = out
+        .cases
+        .iter()
+        .any(|case| !is_alternate(case) && !case.forces.is_empty());
     let mut held = HashMap::new();
     let mut expansion = HashMap::new();
     let result = crate::solve_observed(&net, &opts, bilinear, &mut |sols| {
@@ -1875,6 +1907,7 @@ fn compare_text(
             cases.push(report);
             continue;
         };
+        report.withheld_stress = withheld.contains(&number);
         compared += compare_case(
             case,
             &name,
@@ -1923,6 +1956,7 @@ fn compare_text(
         reducer_ends::inspect(&reducers, case, source, &mut report);
         cases.push(report);
     }
+    trial::check_plain_evidence(&opts.review_geometry.plain, &out.cases, &cases)?;
     reducer_ends::flag_sustained_sections(&mut cases);
     coverage::annotate(&out.cases, &mut cases);
     Ok(ModelReport {
@@ -2129,7 +2163,10 @@ fn compare_stresses(
         },
         _ => None,
     };
-    if !case.stresses.is_empty() && stress_view.is_none() && range_view.is_none() {
+    if (report.withheld_stress || !case.stresses.is_empty())
+        && stress_view.is_none()
+        && range_view.is_none()
+    {
         report.notes.push("No corresponding stress comparison for this load combination. Motion and restraint records are compared separately.".into());
     }
     let mut stress_note = None;

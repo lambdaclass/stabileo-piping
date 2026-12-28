@@ -1,10 +1,20 @@
 """Expected solve is an independent input. A complete old CSV set can agree with itself."""
+import hashlib
 import io
+import struct
 import json
 import unittest
 
 from check_loads import inspect
 from test_check_loads import TRACE, device, sample, timeline
+
+
+def sample_digest(time=.2, reversed_reduced=False):
+    """Independent numeric receipt for the two N5 rows of sample()."""
+    x, delta = (-19, 39) if reversed_reduced else (19, 1)
+    return hashlib.sha256(b"".join(struct.pack("<14d", 5, q, time, x, 0, 0, 20, 0, 0,
+                                               delta, 20, 19, reversed_reduced, 0)
+                                   for q in (0, 1))).hexdigest()
 
 
 def record(**changes):
@@ -13,6 +23,8 @@ def record(**changes):
                 hydraulics=dict(warnings=0, violations=0, column_separation=False,
                                 separation_time_s=None, **{"pass": True}))
     data.update(changes)
+    if "resolved" in data and data["load_rows"].get("supports") == 2:
+        data.setdefault("support_differences_sha256", sample_digest())
     return io.StringIO(json.dumps(data))
 
 

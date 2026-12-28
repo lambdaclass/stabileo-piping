@@ -1566,14 +1566,14 @@ pub struct ContactResidual {
 
 /// Solve a piping model with one-way support gaps and Coulomb friction.
 pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, String> {
-    solve_with_holds(input, None, false, &|_| true, f64::INFINITY)
+    solve_with_holds(input, None, false, &|_| true, f64::INFINITY, Reference::Fresh)
 }
 
 /// [`solve_contact_3d`] with every gap's force error also bounded by `force_kn`. It can only
 /// tighten the usual limits: a solution that cannot meet the bound is reported unconverged.
 #[cfg(test)]
 pub(crate) fn solve_contact_within(input: &ContactInput3D, force_kn: f64) -> Result<ContactResult3D, String> {
-    solve_with_holds(input, None, false, &|_| true, force_kn)
+    solve_with_holds(input, None, false, &|_| true, force_kn, Reference::Fresh)
 }
 
 /// With an explicit previous step, numerical retries must not introduce a
@@ -1593,7 +1593,37 @@ pub(crate) fn solve_contact_step_where(
     admissible: &dyn Fn(AnalysisResults3D) -> bool,
 ) -> Result<ContactResult3D, String> {
     // Stress and bilinear solves inherit only the normal contact pattern.
-    solve_with_holds(input, previous, true, admissible, f64::INFINITY)
+    solve_with_holds(input, previous, true, admissible, f64::INFINITY, Reference::Fresh)
+}
+
+// Only the uncorrected linear reference may cross from the held to the
+// installed solve. The dense matrix moves once, never into a persistent cache.
+struct FastReference {
+    u0: Vec<f64>,
+    c: Vec<f64>,
+}
+
+enum Reference<'a> {
+    Fresh,
+    Keep(&'a mut Option<FastReference>),
+    FromHeld(FastReference),
+}
+
+/// Two independent equilibria for the same sustained loads and gaps. Own the
+/// input here so the caller cannot change anything affecting condensation
+/// between solves. No bilinear backbone, previous step or probe reuse.
+pub(crate) fn solve_sustained_pair(
+    mut input: ContactInput3D,
+    seated: ContactState,
+) -> Result<(ContactResult3D, ContactResult3D), String> {
+    let mut reference = None;
+    let held = solve_with_holds(&input, None, true, &|_| true, f64::INFINITY, Reference::Keep(&mut reference))?;
+    input.initial_state = Some(seated);
+    input.freeze_state = false;
+    input.settle_gaps.clear();
+    let plan = reference.map_or(Reference::Fresh, Reference::FromHeld);
+    let installed = solve_with_holds(&input, None, true, &|_| true, f64::INFINITY, plan)?;
+    Ok((held, installed))
 }
 
 fn solve_with_holds(
@@ -1602,6 +1632,7 @@ fn solve_with_holds(
     settle_held_friction: bool,
     admissible: &dyn Fn(AnalysisResults3D) -> bool,
     force_kn: f64,
+    reference: Reference<'_>,
 ) -> Result<ContactResult3D, String> {
     let gaps = &input.gap_elements;
     if gaps.is_empty() {
@@ -1766,7 +1797,20 @@ fn solve_with_holds(
         }
         kref.push(kg);
     }
-    let (u0, c) = match FastBase::build(&prep, gaps).and_then(|mut f| f.condense(&prep, gaps, &ref_springs, &nodes)) {
+    let (cached, keep) = match reference {
+        Reference::Fresh => (None, None),
+        Reference::Keep(slot) => (None, Some(slot)),
+        Reference::FromHeld(r) => {
+            #[cfg(test)]
+            tests::REUSED_REFERENCES.set(tests::REUSED_REFERENCES.get() + 1);
+            (Some((r.u0, r.c)), None)
+        }
+    };
+    let fast = cached.or_else(|| {
+        FastBase::build(&prep, gaps).and_then(|mut f| f.condense(&prep, gaps, &ref_springs, &nodes))
+    });
+    let keep = keep.filter(|_| fast.is_some());
+    let (u0, c) = match fast {
         Some(x) => x,
         None => {
             // Models the fast path does not reproduce: one full solve per pipe translation.
@@ -1979,6 +2023,8 @@ fn solve_with_holds(
     }
 
     // The status the final linear system is built in.
+    let original = sys;
+    let sys = &original;
     let classify = |u: &[f64]| -> GapIter {
         let (_, _, status) = sys.eval(gaps, u, 1.0, &offsets, &held, false);
         let mut st = GapIter {
@@ -2172,7 +2218,7 @@ fn solve_with_holds(
             defect = Some(candidate);
         }
     }
-    let sys = corrected.as_ref().unwrap_or(&sys);
+    let sys = corrected.as_ref().unwrap_or(sys);
     let Replay { st, no_capacity, springs, slides, model, spring_nodes, raw, linear_cert, u, residual, unsettled } = result;
     // Converged means the final solution satisfies the contact conditions. The linear solve
     // guarantees equilibrium, so a state that passes this check is a solution even when the
@@ -2537,6 +2583,14 @@ fn solve_with_holds(
             .collect(),
     };
 
+    // Defect correction may have selected a shifted trial system. Transfer
+    // only the original reference. A test-only injected shift must stay local.
+    #[cfg(test)]
+    let keep = keep.filter(|_| tests::U0_DEFECT.get() == 0.);
+    if let Some(slot) = keep {
+        debug_assert!(previous.is_none());
+        *slot = Some(FastReference { u0: original.u0, c: original.c });
+    }
     Ok(ContactResult3D {
         results,
         iterations,
@@ -2633,6 +2687,7 @@ mod tests {
         /// Error (m) added to the condensed equations of this thread's solves. It stands in for
         /// the rounding between the condensed and full solves, which no small model reproduces.
         pub(super) static U0_DEFECT: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+        pub(super) static REUSED_REFERENCES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// Condensation probes this thread solved through a load session, and separately.
         pub(super) static SHARED_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         pub(super) static SEPARATE_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -3212,6 +3267,51 @@ mod tests {
 
     /// A tie the fast path does not take sends the condensation to full probes. They share one
     /// constrained structure, and the result keeps every bit of separate solves.
+    fn compare_sustained_pair(mut input: ContactInput3D, reuse: usize) -> (ContactResult3D, ContactResult3D) {
+        input.freeze_state = true;
+        input.certify = true;
+        let seated = crate::check::seated_state(&input.gap_elements);
+        REUSED_REFERENCES.set(0);
+        let (held, installed) = solve_sustained_pair(input.clone(), seated.clone()).unwrap();
+        assert_eq!(REUSED_REFERENCES.get(), reuse);
+        let a = solve_contact_step(&input, None).unwrap();
+        input.initial_state = Some(seated);
+        input.freeze_state = false;
+        input.settle_gaps.clear();
+        let b = solve_contact_step(&input, None).unwrap();
+        // Complete results including trial counts, certificates, residuals and warnings.
+        assert_eq!(format!("{held:?}"), format!("{a:?}"));
+        assert_eq!(format!("{installed:?}"), format!("{b:?}"));
+        (held, installed)
+    }
+
+    #[test]
+    fn sustained_pair_preserves_distinct_contact_states_and_certificates() {
+        let mut input = l_frame_input(0.004, 12., 3., 0.3);
+        input.initial_state.as_mut().unwrap().gaps[0].closed = false;
+        input.settle_gaps.push(2);
+        let (a, b) = compare_sustained_pair(input, 1);
+        assert!(a.converged && b.converged);
+        assert!(!a.state.gaps[0].closed && b.state.gaps[0].closed);
+        assert!(a.certificate.is_some() && b.certificate.is_some());
+        for dx in [0., 0.003, 0.02] {
+            let mut line = l_frame_input(dx, 5., -2., 0.3);
+            compare_sustained_pair(line.clone(), 1);
+            line.max_iter = Some(1);
+            compare_sustained_pair(line, 1);
+        }
+    }
+
+    #[test]
+    fn sustained_pair_rebuilds_probe_reference_for_tied_frame() {
+        let mut input = l_frame_input(0.004, 12., 3., 0.3);
+        let term = |node_id, coefficient| dedaliano_engine::types::MPCTerm { node_id, dof: 4, coefficient };
+        input.solver.constraints.push(dedaliano_engine::types::Constraint::LinearMPC(
+            dedaliano_engine::types::LinearMPCConstraint { terms: vec![term(3, 1.), term(4, -1.)] },
+        ));
+        compare_sustained_pair(input, 0);
+    }
+
     #[test]
     fn tied_condensation_probes_share_one_structure_and_keep_every_bit() {
         let mut input = l_frame_input(0.004, 12.0, 3.0, 0.3);

@@ -1,3 +1,4 @@
+import { modalDiagnosticsSummary } from "../src/surge-diagnostics.ts";
 import { massSummary } from "../src/surge-mass.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -30,7 +31,7 @@ test("retain the submitted pump and device settings independent of refinements, 
   assert.deepEqual(saved.requested_supports,[5]);
   assert.equal(Object.hasOwn(saved.settings.event,"startTimeS"),false);
   assert.equal(Object.hasOwn(saved.settings.options,"durationS"),false);
-  assert.deepEqual(saved.resolved,{sampleWindow:{lastMidpointS:(3*.1+.4)/2,timelineSamples:4,supportMidpoints:4},modalMass:null,timeStepS:.1,durationS:.36,lastSampleS:.4,steps:4,retainedModes:3,reducedModes:1,reducedPeakRatio:0});
+  assert.deepEqual(saved.resolved,{sampleWindow:{lastMidpointS:(3*.1+.4)/2,timelineSamples:4,supportMidpoints:4},modalMass:null,modalDiagnostics:null,timeStepS:.1,durationS:.36,lastSampleS:.4,steps:4,retainedModes:3,reducedModes:1,reducedPeakRatio:0});
   assert.equal(captureSurgeSettings(event,{x:NaN},stress,[]).settings.options.x,null);
 });
 
@@ -143,5 +144,32 @@ test("ignored corners and pending junction factors require separate evidence",()
   for (const ids of [undefined,null,[],[3,3],[3,2],[1.5],[-1],["3"],[true]]) {
     h.ignoredBendNodes=ids;
     assert.throws(resolve,/ignored bend/);
+  }
+});
+
+test("modal diagnostics stay separate from stress and use distinct solver codes, never warning text",()=>{
+  const {request,result}=trial();
+  const h=result.structuralHistory;
+  const saved=()=>resolveSurgeRun(request,result).resolved.modalDiagnostics;
+  assert.match(modalDiagnosticsSummary(saved()).warning,/No solver record/);
+  h.warnings=["Modal solver: user text only"];
+  const notice={code:"KnownIssue",severity:"warning"};
+  const d=h.modalDiagnostics={nullModeCount:0,finiteSpectrumReported:true,solver:[notice]};
+  const original=saved();
+  assert.equal(modalDiagnosticsSummary(original).warning,"");
+  assert.match(modalDiagnosticsSummary(original).text,/KnownIssue.*Finite spectrum/);
+  d.nullModeCount=2;
+  d.solver.push({...notice,severity:"error"});
+  assert.match(modalDiagnosticsSummary(saved()).warning,/Zero-frequency modes excluded: 2.*errors: KnownIssue/);
+  assert.equal(h.verified,true);
+  notice.code="Mutated";
+  assert.deepEqual(original.solver,[{code:"KnownIssue",severity:"warning"}]);
+  assert.equal(original.nullModeCount,0);
+  for(const malformed of [true,[],{}, {...d,message:"raw diagnostic"}, {...d,finiteSpectrumReported:0},
+      ...[-1,.5,true,Number.MAX_SAFE_INTEGER+1].map(nullModeCount=>({...d,nullModeCount})),
+      ...[null,{},[notice,notice],["error"],[{...notice,code:"Raw message"}],
+        [{...notice,severity:"info"}],[{...notice,source:"file"}]].map(solver=>({...d,solver}))]){
+    h.modalDiagnostics=malformed;
+    assert.throws(saved,/Invalid modal solver diagnostics/);
   }
 });

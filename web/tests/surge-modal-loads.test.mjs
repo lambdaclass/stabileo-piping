@@ -33,6 +33,10 @@ test("force and moment changes use separate signed simultaneous maxima at each s
   const result=compare(a,reversed);
   assert.deepEqual(result.runs.map(r=>r.resolved.retainedModes),[2,4]);
   assert.deepEqual(result.runs.map(r=>r.resolved.modalMass), [a.data.structuralHistory.modalMass,b.data.structuralHistory.modalMass]);
+  assert.deepEqual(result.runs.map(r=>r.resolved.meshRefinement),
+    [a.data.structuralHistory.meshRefinement,b.data.structuralHistory.meshRefinement]);
+  assert.deepEqual(result.runs.map(r=>r.resolved.modalDiagnostics),
+    [a.data.structuralHistory.modalDiagnostics,b.data.structuralHistory.modalDiagnostics]);
   assert.notDeepEqual(a.run.resolved.modalMass,b.run.resolved.modalMass);
   assert.equal(a.run.resolved.modalMass.target,.9);
   assert.ok(result.runs.every(r=>!r.issues && r.supports==="review"));
@@ -146,4 +150,27 @@ test("export two identified solves, preserving all original downloads and cleari
   }
   await page.fill("#surge-wr2","2");
   assert.equal(await area.count(),0);
+});
+
+test("support evidence covers all peaks even without recorded support histories",()=>{
+  for(const modes of [1,2,4]) {
+    const {data,run}=solve(modes,[13],false);
+    const h=data.structuralHistory;
+    assert.equal(run.requested_supports.length,0);
+    assert.equal(run.resolved.reactingSupports,h.supportPeaks.length);
+    assert.ok(run.resolved.reactingSupports>1);
+    assert.equal(run.resolved.supportModeCheck,modes===1?"notCompared":"review");
+    const submission={settings:run.settings,requested_supports:[]};
+    const check=()=>resolveSurgeRun(submission,data);
+    h.supportModeCheck="withinThreshold";
+    assert.throws(check,/verdict/);
+    h.supportModeCheck="notCompared";
+    h.supportPeaks=[];
+    assert.throws(check,/support/);
+    h.supportMomentPeaks=[];
+    h.supportSensitivity=[];
+    const empty=check();
+    assert.equal(empty.resolved.reactingSupports,0);
+    assert.equal(empty.resolved.supportModeCheck,"noSupports");
+  }
 });

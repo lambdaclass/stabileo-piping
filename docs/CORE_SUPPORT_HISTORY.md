@@ -457,3 +457,128 @@ and complete runs can both lack the omission list. Automatic probes use
 the two event endpoints, whose IDs cannot be inferred from settings
 alone. Matching exports checks internal consistency only. It does not
 verify the physical model, authenticate a file set or authorize transfer.
+
+## Read the modal solver record
+
+Use **Modal basis** in the history header, the grid comparison and both
+columns of the mode comparison. Each run has its own record. Check the
+structural warnings for the full messages. These checks are independent
+of the stress ratio, retained mass and reaction sensitivity.
+
+The engine returns `structuralHistory.modalDiagnostics`. The workbench
+copies it into `resolved.modalDiagnostics` in the run JSON, without the
+solver messages. The time-grid review keeps the block for each grid.
+
+| Field | Interpretation |
+| --- | --- |
+| `nullModeCount` | Number of zero-frequency modes excluded from the retained frequencies. Any positive count requires review of the restraints. |
+| `finiteSpectrumReported` | The solver emitted a finite-spectrum note. Read it before interpreting the retained count. This alone does not indicate failure. |
+| `solver` | Distinct code and severity pairs. An error requires review. Several warnings can share the same code, including `KnownIssue`. Read the separate messages in the workbench. |
+
+The Python readers report `modal_diagnostics` and
+`modal_diagnostics_review_required`. The placement probe reports
+`origin.modalDiagnostics`. Missing or null diagnostics, including legacy
+records and standalone CSVs, require review. A malformed record or duplicate
+pair invalidates the evidence. A warning by itself does not change the exit
+status. A clear diagnostic record gives no transfer authorization. The CSV
+has no independent copy of this block and cannot detect a plausible change
+to it. Keep the run JSON with the original export.
+
+For a reproducible check, run `node --test tests/surge-history.test.mjs`
+from `web/` after rebuilding WASM. The public surge line retains four
+requested modes. A synthetic version with nodes 2 and 3 at 0.1 and 0.2 m
+returns 12 of 48 with a finite-spectrum note. Both carry a solver warning.
+The excluded-mode and solver-error controls use synthetic result data.
+A separate under-restrained example failed during extraction and supplied
+no completed history. Plant measurements and receiver acceptance remain open.
+
+## Identify a modal mesh limit
+
+Read **Modal mesh** for each run, including a second mode count or a time
+grid comparison. Each column uses the final mesh of its own extraction.
+The run JSON copies `structuralHistory.meshRefinement` into
+`resolved.meshRefinement`. Frequencies are in Hz.
+
+- `limitedEdgeIds` lists the original pipe IDs in ascending order. A straight
+  span on each listed pipe would require more than 64 divisions. Review
+  subdivision on these pipes and check convergence. The screen lists up to
+  twelve IDs and the record keeps them all.
+- `targetHz` is the frequency used to build this mesh. When `highestHz`,
+  the highest solved modal frequency, exceeds that target, the mesh stopped
+  at the 10,000 Hz frequency cap. This can happen with no listed pipes.
+- Either condition sets `spanMeshLimit`. Both may occur together. The stress
+  check stays unverified. A run without this flag can still need review for
+  other reasons, including mass participation and load sensitivity.
+
+In the public pump-to-vessel variant with N17 at X = 420 m, E17 reaches
+the division limit at a 10 Hz target even though the highest of two
+retained modes is below 10 Hz. A short synthetic line instead reaches
+41,862 Hz with no capped spans. Reproduce with
+`cd web && node --test tests/surge-{mesh,mesh-ui,history}.test.mjs` after
+building the current WASM and workbench. These are diagnostic controls.
+
+The independent readers check the structure of this block and agreement
+with the recorded stress issue. Older records can lack the detail. A CSV
+alone carries the issue code. To confirm which spans were limited, retain
+the run record separately. The CSV cannot authenticate the listed IDs
+or frequencies, and these checks never authorize transfer.
+
+## Keep the reaction check without selected histories
+
+Save the run JSON separately from the CSV files. In a time history,
+the force and moment peaks cover all reacting supports, including those
+outside the selected probe list. The workbench checks the two peak lists,
+the signed simultaneous differences and their review flags before it
+copies the verdict into `resolved.supportModeCheck`. The accompanying
+`resolved.reactingSupports` counts nodes with both peaks. A node can have a
+zero reaction. The count is independent of the number of selected histories.
+
+| Check in the run record | Evidence required |
+|---|---|
+| `withinThreshold` or `review` | A reduced basis, one or more reacting supports and two comparison rows per reacting node |
+| `notCompared` | Reacting supports, no reduced basis and no comparison rows |
+| `noSupports` | No reacting supports, no history receipts and no comparison rows |
+| Both fields absent | Legacy run, unknown coverage, review required |
+
+A partial pair, an impossible row count, or disagreement with a retained
+history receipt makes the run record invalid. The load reader also checks
+the verdict recalculated from the reaction differences CSV. It rejects a
+contradiction even if the run did not request support histories. A timeline
+or measurement comparison has no copy of those reaction vectors. It carries
+the verdict forward from the record, so agreement at every recorded probe
+cannot clear a reaction review elsewhere. A clean support check still
+leaves independent stress, damper, mass, diagnostic and hydraulic checks.
+
+In the public [reader regression](../experimental/transient-review/test_support_verdict.py),
+changing the sign of one reduced component changes the simultaneous
+difference from 39 to 1 at an unchanged full peak of 20. Even when all
+CSV flags agree with the edited vectors, the original run record retains
+the review. The comparison concerns the aggregate decision and support
+count. Those two fields alone cannot detect an edit that preserves both.
+No result authorizes load transfer or establishes agreement with plant
+measurements.
+
+### Checking the signed reaction differences
+
+Keep the original run record separately. With reaction rows present, the
+workbench writes `support_differences_sha256` in that record. Supply it to
+`check_loads.py --expect-run run.json` along with the complete reaction
+differences CSV and any damper CSV from the same run. The reader rejects
+a different digest even if reversing both vectors leaves every norm and
+review flag unchanged. The output `support_differences_check` is `matched`
+for that comparison, `unknown` (review required) for rows without a digest
+and `noRows` when no support comparison file was supplied. A malformed
+digest or a digest for zero expected rows is invalid.
+
+Sort by numeric node ID, force before moment. Concatenate these 14
+little-endian IEEE 754 binary64 numbers per row, mapping either zero to
+positive zero. Use node ID, quantity (0 force or 1 moment), midpoint in
+seconds, reduced XYZ, full XYZ, difference norm, full peak norm, reduced
+peak norm, vector review and peak review (false 0, true 1). Units are kN
+and kN·m. SHA-256 covers the concatenation. Reordering complete rows and
+equivalent decimal spellings are harmless.
+
+This checks consistency against a retained record. Someone who can replace
+both files can also replace the checksum. The separate history receipts
+still cover individual support series. A timeline or history alone cannot
+confirm the values in the differences file.

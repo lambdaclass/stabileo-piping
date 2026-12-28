@@ -1,3 +1,5 @@
+import { meshEvidence } from "./surge-mesh.ts";
+import { readModalDiagnostics } from "./surge-diagnostics.ts";
 import { recordingEvidence } from "./surge-recording.ts";
 import { checkSupportComparison, supportHistories } from "./surge-support.ts";
 import { checkRecord, holdUnlinked } from "./calculation-record.ts";
@@ -917,6 +919,8 @@ export class PipingEngine {
     // cross this boundary before a support verdict can be shown or exported.
     const history = (data as {structuralHistory?: Record<string, unknown>}).structuralHistory;
     if (history) {
+      readModalDiagnostics(history.modalDiagnostics);
+      meshEvidence(history, network.edges);
       recordingEvidence(data as Record<string,unknown>, history, options.historyNodes, stress);
       checkSupportComparison(history, supportHistories(history,
         Array.isArray(options.historyNodes) ? options.historyNodes : []));

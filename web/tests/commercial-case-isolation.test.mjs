@@ -87,6 +87,36 @@ for (const [name,run] of Object.entries(paths)) {
     sameValidCases(base,compare(input,output));
   });
 
+
+  test(name+" · excluded pressure and gravity reports cannot configure the replay",()=>{
+    const source=input.replaceAll('PRESSURE1="1000"', 'PRESSURE1="1000" PRESSURE2="2000"');
+    const sus=block("RESTRAINT",2);
+    const extra=sus.replace("CASE 2","CASE 5").replace("W+P1","W+P2");
+    const stretch=block("DISPLACEMENT",2).replace("CASE 2","CASE 5").replace("W+P1","W+P2")
+      .replaceAll(/D([XYZ])="-?[0-9.]+"/g,'D$1="0"');
+    for(const remove of [false,true]) {
+      const clean=xml=>remove?xml.replace(sus,""):xml;
+      const baseline=compare(source,clean(output));
+      for(const add of [first,last]) for(const axis of ["FX","FY","FZ"]) {
+        const forces=extra.replaceAll('FX="0" FY="-1700" FZ="0"',
+          ['FX','FY','FZ'].map(k=>k+'="'+(axis===k?-1700:0)+'"').join(" "));
+        if(axis!=="FY") assert.notEqual(forces,extra);
+        const report=compare(source,clean(add(forces+stretch)));
+        assert.deepEqual(at(report,5).rows,[]);
+        assert.match(at(report,5).notes.join(" "),/Skipped.*same pressure/);
+        assert.equal(report.vertical,baseline.vertical);
+        assert.deepEqual(report.replayBasis,baseline.replayBasis);
+        assert.equal(report.notes.some(s=>/different Bourdon settings/.test(s)),false);
+        sameValidCases(baseline,report);
+      }
+    }
+    // With an operating owner at P2 this is genuine contradictory evidence.
+    const owner=block("DISPLACEMENT",1).replace("CASE 1","CASE 6").replace("P1","P2");
+    const active=compare(source,last(stretch+owner));
+    assert.equal(active.replayBasis.pressureStretch.conflicting,true);
+    assert.equal(active.replayBasis.bourdonEnabled,false);
+  });
+
   test(name+" · a skipped restraint case cannot rotate gravity by changing report order",()=>{
     const baseline=compare(input,output);
     const held=block("RESTRAINT",2).replace("CASE 2","CASE 5").replace("W+P1","W+P1+D1")

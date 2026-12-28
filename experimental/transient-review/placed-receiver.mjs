@@ -135,6 +135,28 @@ need(mass == null || (typeof mass === "object" && Object.keys(mass).length === 4
   "invalid resolved.modalMass");
 const belowTarget = mass == null ? null : axes.filter(axis => mass[axis] < mass.target).map(axis => axis.toUpperCase());
 const modalMass = { reported: mass ?? null, belowTarget, reviewRequired: belowTarget === null || belowTarget.length > 0 };
+// Modal solver evidence is independent of stress, mass and mapping. A
+// finite-spectrum notice alone does not establish a failed extraction.
+function modalEvidence(reported) {
+  if (reported == null) return { reported: null, reviewRequired: true };
+  need(typeof reported === "object" && !Array.isArray(reported) && Object.keys(reported).length === 3 &&
+    Number.isSafeInteger(reported.nullModeCount) && reported.nullModeCount >= 0 &&
+    typeof reported.finiteSpectrumReported === "boolean" && Array.isArray(reported.solver),
+    "invalid resolved.modalDiagnostics");
+  const pairs = new Set();
+  let reviewRequired = reported.nullModeCount > 0;
+  for (const entry of reported.solver) {
+    need(entry && typeof entry === "object" && !Array.isArray(entry) && Object.keys(entry).length === 2 &&
+      typeof entry.code === "string" && /^[A-Za-z][A-Za-z0-9_]*$/.test(entry.code) &&
+      (entry.severity === "warning" || entry.severity === "error"), "invalid resolved.modalDiagnostics.solver");
+    const key = entry.code + ":" + entry.severity;
+    need(!pairs.has(key), "duplicate resolved.modalDiagnostics.solver pair");
+    pairs.add(key);
+    if (entry.severity === "error") reviewRequired = true;
+  }
+  return { reported, reviewRequired };
+}
+const modalDiagnostics = modalEvidence(run.resolved?.modalDiagnostics);
 // The saved CSV contains support reactions, not damper forces. Only the
 // retained run can say which damper axes are represented by the modal bases.
 function damperEvidence() {
@@ -178,7 +200,8 @@ if (comparison !== undefined) {
 const damperModeCheck = run.load_rows?.dampers === 0 ? "noDampers" : comparison ?? "unknown";
 const recordingOmissions = run.resolved?.recordingOmissions;
 const recordingReview = recordingOmissions?.some(row => row.reason !== "noReaction");
-const exitCode = changed => changed.length || recordingReview || supportChecks.reviewRequired || modalMass.reviewRequired || damperMotion.reviewRequired ||
+const exitCode = changed => changed.length || recordingReview || supportChecks.reviewRequired ||
+  modalMass.reviewRequired || modalDiagnostics.reviewRequired || damperMotion.reviewRequired ||
   !["noDampers", "withinThreshold"].includes(damperModeCheck) ? 1 : 0;
 const receipt = receipts.find(s => s.node_id === support.node_id);
 need(receipt && ["rows", "full_modes", "load_mode_check", "on_pipe_sha256"].every(k => receipt[k] === support[k]),
@@ -247,6 +270,16 @@ function supportEvidence(c) {
   if (ratio == null) missing.push("network_peak_stress_ratio");
 
   const grid = run.resolved ?? {};
+  const mesh = grid.meshRefinement;
+  if (mesh !== undefined) {
+    const { limitedEdgeIds: ids, targetHz, highestHz } = mesh ?? {};
+    need(mesh && typeof mesh === "object" && !Array.isArray(mesh) && Object.keys(mesh).length === 3 &&
+      Array.isArray(ids) && ids.every((id, i) => countValue(id) && (!i || id > ids[i - 1])) &&
+      Number.isFinite(targetHz) && targetHz > 0 && targetHz <= 10_000 &&
+      Number.isFinite(highestHz) && highestHz > 0, "invalid resolved.meshRefinement");
+    need(run.stress_issues === issues && (ids.length > 0 || highestHz > targetHz) === codes.includes("spanMeshLimit"),
+      "inconsistent resolved.meshRefinement");
+  }
   for (const [code, nodes, label] of [
     ["unverifiedSif", grid.unverifiedSifNodes, "SIF"],
     ["ignoredBend", grid.ignoredBendNodes, "ignored bend"],
@@ -271,6 +304,17 @@ function supportEvidence(c) {
   else need(countValue(reduced) && reduced < receipt.full_modes && (reduced === 0) === noComparison &&
     (reduced === 0 ? peak === null : nonnegative(peak)), "inconsistent reduced stress basis");
 
+  // The selected histories can cover fewer supports than the peak comparison.
+  // A placement has at least one receipt, so noSupports is never valid here.
+  const { supportModeCheck, reactingSupports } = grid;
+  if (supportModeCheck === undefined && reactingSupports === undefined)
+    missing.push("supportModeCheck", "reactingSupports");
+  else need(countValue(reactingSupports) && reactingSupports >= receipts.length &&
+    supportModeCheck === modeCheck && countValue(reduced) &&
+    (reduced === 0 ? supportModeCheck === "notCompared" && run.load_rows?.supports === 0 :
+      ["withinThreshold", "review"].includes(supportModeCheck) && run.load_rows?.supports === 2 * reactingSupports),
+    "inconsistent resolved support comparison");
+
   const checks = review.checks;
   if (checks === undefined) missing.push("checks");
   else {
@@ -287,8 +331,10 @@ function supportEvidence(c) {
     modeCheck !== "withinThreshold" || !hydraulicPass || columnSeparation || !!(h?.warnings || h?.violations);
   return { hydraulicPass, columnSeparation, separationTimeS, warnings: h?.warnings ?? null,
     violations: h?.violations ?? null, stressVerified, stressIssues: codes,
+    ...(mesh === undefined ? {} : { meshRefinement: mesh }),
     unverifiedSifNodes: grid.unverifiedSifNodes ?? null, ignoredBendNodes: grid.ignoredBendNodes ?? null,
-    networkPeakStressRatio: ratio ?? null, overLimit, modeCheck, missing, reviewRequired };
+    networkPeakStressRatio: ratio ?? null, overLimit, modeCheck, reactingSupports: reactingSupports ?? null,
+    missing, reviewRequired };
 }
 const first = lines[0].split(",");
 need(first.length === header.length, "unexpected columns in first history row");
@@ -363,7 +409,7 @@ const sourcePeakLabels = labels.filter((_, i) => !samePeak(sourcePeaks[i], revie
 
 const origin = { run: trace.run, revision: trace.revision, event: trace.event, edge: trace.edge, supportNode: support.node_id,
   rows: plant.length, onPipeSha256: "reproduced from history.csv", conditionCompared: plain, modalMass, damperMotion, damperModeCheck,
-  supportChecks, recordingOmissions, externalVerifier: "not run; origin is checked by this script" };
+  supportChecks, modalDiagnostics, recordingOmissions, externalVerifier: "not run; origin is checked by this script" };
 const placement = { nodeId, rotationZDeg, receiverToSupportM: arm };
 if (originOnly) {
   const changed = [...(mappingRows === samples.length ? [] : ["mappedRows"]), ...(sourcePeakLabels.length ? ["sourcePeaks"] : [])];

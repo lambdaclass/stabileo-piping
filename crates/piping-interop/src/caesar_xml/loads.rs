@@ -11,7 +11,7 @@ pub enum Coverage {
     Incomplete,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ReviewLoads {
     pub temperatures: [Coverage; 9],
     pub pressures: [Coverage; 9],

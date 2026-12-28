@@ -481,3 +481,99 @@ test("Disagreeing stretch cases open the evidence, then an unsupported code with
   assert.equal(await d.locator(".cb-replay, .cb-current").count(), 0);
   for (const name of ["json","html"]) assert.ok(await d.locator("[data-" + name + "]").isHidden());
 });
+
+test("a conflicting reaction scale clears the prior comparison before any export", async t => {
+  const p = await open(t), before = await save(p), d = await start(p);
+  const files = "../docs/examples/commercial-review/DEMO_";
+  const output = readFileSync(files+"OUTPUT.XML","utf8");
+  await d.locator("[data-input]").setInputFiles(files+"INPUT.XML");
+  const compare = async xml => {
+    await d.locator("[data-output]").setInputFiles({name:"reference.xml",buffer:Buffer.from(xml),mimeType:"text/xml"});
+    await d.locator("[data-confirm] input").check();
+    await d.locator("[data-run]").click();
+  };
+  await compare(output);
+  await d.locator(".cb-current").waitFor();
+  assert.ok(await d.locator("[data-json]").isVisible());
+  await compare(output.replace('CNVCON="4.448222"','CNVCON="0.004448222"'));
+  await d.locator("[role=alert]").waitFor({state:"visible"});
+  assert.match(await d.locator("[role=alert]").innerText(),/FORCES.*UNITS conflicts with CNVCON/);
+  assert.equal(await d.locator(".cb-current").count(),0);
+  for(const attr of ["data-json","data-html"]) assert.ok(await d.locator("["+attr+"]").isHidden());
+  if (process.env.CAESAR_UNIT_SHOTS) await d.screenshot({path:process.env.CAESAR_UNIT_SHOTS+"/unit-conflict.png"});
+  await compare(output);
+  await d.locator(".cb-current").waitFor();
+  const saved = JSON.parse(await download(p,()=>d.locator("[data-json]").click()));
+  assert.equal(saved.coverage.rows,214);
+  assert.equal(saved.verdict,null);
+  await d.getByLabel("Close benchmark").click();
+  assert.deepEqual((await save(p)).network,before.network);
+});
+
+test("An unpaired SUS cannot change replay settings on screen, in print or in JSON", async t => {
+  const p = await open(t), d = await start(p);
+  const read = part => readFileSync("../docs/examples/commercial-review/DEMO_" + part + ".XML", "utf8");
+  const input = read("INPUT").replaceAll('PRESSURE1="1000"', 'PRESSURE1="1000" PRESSURE2="2000"');
+  const output = read("OUTPUT");
+  const extra = kind => output.match(new RegExp("<" + kind + "_REPORT [^>]*CASE 2 [^]+?</" + kind + "_REPORT>"))[0]
+    .replace("CASE 2", "CASE 5").replace("W+P1", "W+P2");
+  const flipped = extra("RESTRAINT").replaceAll('FY="-1700" FZ="0"', 'FY="0" FZ="-1700"');
+  const flat = extra("DISPLACEMENT").replaceAll(/D([XYZ])="-?[0-9.]+"/g, 'D$1="0"');
+  const xml = output.replace("</PIPINGMODEL>", flipped + flat + "</PIPINGMODEL>");
+  for (const [key, text] of [["input", input], ["output", xml]]) {
+    await d.locator("[data-" + key + "]").setInputFiles({
+      name: "DEMO_" + key.toUpperCase() + ".XML", mimeType: "application/xml", buffer: Buffer.from(text),
+    });
+  }
+  await d.locator("[data-confirm] input").check();
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-current").waitFor({timeout: 10000});
+  const evidence = d.locator(".cb-replay");
+  await evidence.locator("summary").click();
+  assert.match(await evidence.innerText(), /Y-up inferred.*Bourdon on inferred/);
+  assert.match(await evidence.innerText(), /L2 · P1 · 6 straight spans · upper median 9.20508/);
+  assert.doesNotMatch(await evidence.innerText(), /L5 ·|Pressure cases disagree/);
+  const choices = d.locator("[data-case]");
+  const row = choices.locator("option").filter({hasText:"CASE 5 "});
+  await choices.selectOption(await row.getAttribute("value"));
+  assert.match(await d.locator(".cb-results").innerText(), /Skipped.*same pressure/);
+  if (process.env.CAESAR_CASE_SHOTS) await d.screenshot({path:process.env.CAESAR_CASE_SHOTS+"/case-source.png"});
+  const report = JSON.parse(await download(p, () => d.locator("[data-json]").click()));
+  assert.equal(report.verdict, null);
+  assert.equal(report.coverage.rows, 214);
+  assert.equal(report.coverage.skipped, 2);
+  assert.deepEqual(report.replayBasis.gravity.map(g => g.caseNumber), [2]);
+  assert.deepEqual(report.replayBasis.pressureStretch.cases.map(c => c.caseNumber), [2]);
+  assert.equal(report.replayBasis.bourdonEnabled, true);
+  const html = await download(p, () => d.locator("[data-html]").click());
+  assert.match(html, /L2 · P1 · 6 straight spans · upper median 9.20508/);
+  assert.doesNotMatch(html, /L5 · P2 ·|L5 · 2 restraints|Pressure cases disagree/);
+});
+
+test("an orphan expansion cannot authorize a single tee change or leave a stale download", async t => {
+  const page = await open(t), before = await save(page), dialog = await start(page);
+  const { input, output } = await import("./commercial-junction-fixture.mjs");
+  const xml = output.replaceAll("CASE 3 (EXP) L3=L1-L2", "CASE 3 (EXP) L3=L1-L99");
+  assert.notEqual(output, xml);
+  for (const [key, text] of Object.entries({input, output:xml})) {
+    await dialog.locator("[data-" + key + "]").setInputFiles({
+      name: "DEMO_" + key.toUpperCase() + ".XML", mimeType: "application/xml", buffer: Buffer.from(text),
+    });
+  }
+  const confirm = dialog.locator("[data-confirm] input");
+  await confirm.check();
+  await dialog.locator("[data-run]").click();
+  await dialog.locator(".cb-current").waitFor();
+  const base = JSON.parse(await download(page, () => dialog.locator("[data-json]").click()));
+  assert.equal(base.coverage.rows, 131);
+  assert.match(base.cases[2].notes.join(" "), /Skipped/);
+  await dialog.locator("[data-single-junction]").check();
+  await confirm.check();
+  await dialog.locator("[data-run]").click();
+  await dialog.locator("[role=alert]:not(:empty)").waitFor();
+  assert.match(await dialog.locator("[role=alert]").innerText(), /comparable EXP.*N30/);
+  for (const id of ["json", "html"]) assert.equal(await dialog.locator("[data-" + id + "]").isVisible(), false);
+  if (process.env.CAESAR_SHOTS) await page.screenshot({path:process.env.CAESAR_SHOTS+"/tee.png"});
+  await page.keyboard.press("Escape");
+  assert.deepEqual((await save(page)).network, before.network);
+});

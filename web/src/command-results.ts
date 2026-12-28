@@ -1,3 +1,6 @@
+import { meshEvidence, meshSummary } from "./surge-mesh.ts";
+import { sha256Hex } from "./offline/snapshot.ts";
+import { modalDiagnosticsSummary } from "./surge-diagnostics.ts";
 import { recordingNote } from "./surge-recording.ts";
 import { nozzleBendNote } from "./nozzle-schedule.ts";
 import { ignoredBendEvidence, type PipingNetwork } from "./types.ts";
@@ -433,6 +436,7 @@ function reviewValues(h: RecordData, check: unknown, trace: SurgeTrace, count: n
 // The receiver can keep this small record separately from the CSVs. No model
 // geometry, input files, raw warning text or project paths are included.
 function runRecord(data: RecordData, h: RecordData, trace: SurgeTrace, run?: SurgeRun) {
+  const comparisons = reactionDifferences(h);
   const devices = (h.damperSummaries ?? []) as DeviceSummary[];
   const sep = record(data.columnSeparation);
   return {
@@ -440,7 +444,8 @@ function runRecord(data: RecordData, h: RecordData, trace: SurgeTrace, run?: Sur
     condition_id: spreadsheetText(trace.condition), event: trace.event, event_edge_id: trace.edge,
     stress_verified: stressVerified(h), stress_issues: stressIssues(h), network_peak_stress_ratio: peakRatio(h),
     structural_warning_count: Array.isArray(h.warnings) ? h.warnings.length : 0,
-    load_rows: { supports: reactionDifferences(h).length, dampers: damperRows(devices) },
+    load_rows: { supports: comparisons.length, dampers: damperRows(devices) },
+    ...(comparisons.length ? {support_differences_sha256: reactionDigest(comparisons)} : {}),
     timeline_samples: (h.timesS as number[]).length,
     ...run,
     ...(data.liquidBasis ? { liquid_basis: data.liquidBasis } : {}),
@@ -594,6 +599,10 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
         setText(info, "p", clock.steps + " steps of " + ms(clock.timeStepS) + " · Last sample " +
           ms(clock.lastSampleS) + " · " + clock.retainedModes + " of " + stress.modes + " modes retained");
       }
+      const mesh = meshSummary(meshEvidence(history).meshRefinement);
+      setText(info, "p", "Modal mesh · " + mesh.text, mesh.limited ? "trace-warning surge-mesh" : "surge-mesh");
+      const diagnostics = modalDiagnosticsSummary(history.modalDiagnostics);
+      setText(info, "p", "Modal basis · " + diagnostics.text, diagnostics.warning ? "trace-warning" : "surge-diagnostics");
       const mass = massSummary(history.modalMass);
       setText(info, "p", "Cumulative modal mass · " + mass.text, "surge-mass");
       const flags = [
@@ -960,6 +969,28 @@ function reactionDifferences(h: RecordData) {
   }));
 }
 
+// Bind the signed vectors and cited midpoints, independently of CSV quoting
+// and table sorting. Keep in step with support_digest in check_loads.py.
+function reactionDigest(entries: ReturnType<typeof reactionDifferences>): string {
+  const bytes = new Uint8Array(entries.length * 14 * 8);
+  const view = new DataView(bytes.buffer);
+  let offset = 0;
+  const kind = (name: string) => Number(name === "Moment");
+  for (const {id,name,d,peak,reducedPeak,peakSensitive} of [...entries].sort((a,b) => a.id-b.id || kind(a.name)-kind(b.name))) {
+    const fields = [id, kind(name), d.timeS, ...d.reduced, ...d.full, d.magnitude, peak, reducedPeak,
+      Number(d.sensitive), Number(peakSensitive)];
+    if (!Number.isSafeInteger(id) || id < 0 || d.reduced.length !== 3 || d.full.length !== 3 ||
+        typeof d.sensitive !== "boolean" || typeof peakSensitive !== "boolean" || !fields.every(Number.isFinite)) {
+      throw new Error("Incomplete support comparison for N" + id);
+    }
+    for (const value of fields) {
+      view.setFloat64(offset, value || 0, true); // CSV serializes negative zero as 0.
+      offset += 8;
+    }
+  }
+  return sha256Hex(bytes);
+}
+
 function showReactionDifferences(out: HTMLElement, h: RecordData, nodeName: (id: number) => string,
   trace: SurgeTrace | undefined, download?: DownloadText): void {
   const entries = reactionDifferences(h);
@@ -1023,11 +1054,13 @@ function renderStructuralHistory(out: HTMLElement, h: RecordData, nodeName: (id:
     const node = devices[i] ? " · N" + devices[i].device.nodeId : "";
     surgeChart(out, mid, [{ label: `Damper ${i+1}${node} · ${cell(forces[j], 2)} N at ${cell(mid[j], 5)} s`, values: forces }], "N");
   });
+  const basis = modalDiagnosticsSummary(h.modalDiagnostics);
+  if (basis.warning) setText(out, "p", basis.warning, "issue-row warn");
   setText(out, "h4", "Peak combined stress by edge", "surge-subtitle");
   resultTable(out, ["Edge","t (s)","SUS (MPa)","Transient (MPa)","Total (MPa)","Limit (MPa)","Use (%)","Check"],
     rows(h.edgePeaks).sort((a,b) => Number(b.ratio)-Number(a.ratio)).map(e => [
       cell(e.edgeId,0),cell(e.timeS,5),cell(e.slMpa),cell(e.sOccMpa),cell(e.totalStressMpa),cell(e.allowableMpa),cell(e.ratio,2,100),
-      Number(e.ratio) > 1 ? "Over limit" : stressVerified(h) && e.passed === true ? "Within limit" : "Unverified"
+      Number(e.ratio) > 1 ? "Over limit" : stressVerified(h) && e.passed === true ? (basis.warning ? "Review modal basis" : "Within limit") : "Unverified"
     ]), [1,2,3,4,5,6]);
   const comparisons = new Map(rows(h.supportSensitivity).map(row => [row.nodeId, row]));
   setText(out, "h4", "Dynamic support reactions · excludes SUS", "surge-subtitle");

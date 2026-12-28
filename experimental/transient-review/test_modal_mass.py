@@ -100,6 +100,7 @@ class ModalMassTest(unittest.TestCase):
     def test_verified_mass_does_not_override_stress_or_load_sensitivity(self):
         run, rows = recordings()
         run["support_histories"][0]["load_mode_check"] = "review"
+        run["resolved"]["supportModeCheck"] = "review"
         self.assertTrue(check(run, [dict(row, load_mode_check="review") for row in rows])["review_required"])
         for changes in (dict(network_peak_stress_ratio=1.1), dict(stress_verified=False, stress_issues="coarseTimeStep")):
             run, rows = recordings()
@@ -112,7 +113,7 @@ class ModalMassTest(unittest.TestCase):
         run = record(**request([]), stress_verified=False, stress_issues="coarseTimeStep")
         self.assertTrue(compare(grid, OBSERVED, TERMS, run.getvalue())[0]["review_required"])
 
-    def test_ignored_bends_and_junction_factors_remain_independent_of_mass_and_loads(self):
+    def stress_readers(self):
         def history(issues, nodes):
             run, rows = recordings()
             run.update(stress_verified=not issues, stress_issues=issues)
@@ -132,7 +133,41 @@ class ModalMassTest(unittest.TestCase):
             grid = GRID.replace(",true,,", ",false," + issues + ",") if issues else GRID
             return compare(grid, OBSERVED, TERMS, saved.getvalue())[0]
 
+        return history, loads, field
+
+    def test_mesh_refinement_limits_and_legacy_codes(self):
+        clear = dict(limitedEdgeIds=[], targetHz=10_000, highestHz=10_000)
+        edges = dict(clear, limitedEdgeIds=[0, 17, 700, 2**53-1], highestHz=9.5)
+        high = dict(clear, highestHz=10_000.000000000002)
+        for reader in self.stress_readers():
+            for issues, mesh in (("", clear), ("spanMeshLimit", edges), ("spanMeshLimit", high),
+                                 ("spanMeshLimit|coarseTimeStep", dict(high, limitedEdgeIds=[1]))):
+                result = reader(issues, dict(meshRefinement=mesh))
+                self.assertEqual(result["mesh_refinement"], mesh)
+                self.assertIs(result["review_required"], bool(issues))
+                legacy = reader(issues, {})
+                self.assertNotIn("mesh_refinement", legacy)
+                self.assertIs(legacy["review_required"], bool(issues))
+            for issues, mesh in (("spanMeshLimit", clear), ("", edges), ("coarseTimeStep", high)):
+                with self.assertRaisesRegex(ValueError, "inconsistent mesh refinement"):
+                    reader(issues, dict(meshRefinement=mesh))
+
+    def test_incomplete_or_invalid_mesh_refinement(self):
+        clear = dict(limitedEdgeIds=[], targetHz=10, highestHz=2)
+        bad = [None, False, [], {}, dict(clear, extra=0), dict(clear, targetHz=10_000.000000000002)]
+        bad.extend({k: v for k, v in clear.items() if k != key} for key in clear)
+        bad.extend(dict(clear, limitedEdgeIds=ids) for ids in
+                   (None, {}, [False], ["1"], [1.5], [-1], [2**53], [2, 2], [3, 2]))
+        bad.extend(dict(clear, **{key: v}) for key in ("targetHz", "highestHz")
+                   for v in (None, False, "1", 0, -1, float("nan"), float("inf")))
+        for reader in self.stress_readers():
+            for mesh in bad:
+                with self.subTest(reader=reader.__name__, mesh=mesh), self.assertRaisesRegex(ValueError, "invalid mesh"):
+                    reader("", dict(meshRefinement=mesh))
+
+    def test_ignored_bends_and_junction_factors_remain_independent_of_mass_and_loads(self):
         # A corner need not be a recorded support, and one junction can have both issues.
+        history, loads, field = self.stress_readers()
         for reader in (history, loads, field):
             clear = reader("", {})
             self.assertFalse(clear["review_required"])

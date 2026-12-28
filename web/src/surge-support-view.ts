@@ -1,3 +1,4 @@
+import { modalDiagnosticsSummary } from "./surge-diagnostics.ts";
 import { massSummary } from "./surge-mass.ts";
 import { offerReceiverClock } from "./receiver-clock-view.ts";
 import { peakIndex, supportHistories, supportHistoryCsv, type LoadSide, type Reaction, type Vector } from "./surge-support.ts";
@@ -108,6 +109,7 @@ export function offerSupportHistory(parent:HTMLElement,payload:unknown,trace:Sur
   const onset=typeof sep?.timeS==="number" && Number.isFinite(sep.timeS) && sep.timeS>=0 ? sep.timeS:undefined;
   const mass=massSummary(h.modalMass);
   const flags=[
+    modalDiagnosticsSummary(h.modalDiagnostics).warning,
     mass.warning ? mass.warning + " · " + mass.text : "",
     data.pass===true?"":"Hydraulic checks failed",
     stressVerified(h)?"":"Stress unverified",

@@ -1,6 +1,10 @@
 //! Audit trail of the output evidence used to configure the diagnostic solve.
-use super::{dot, inference_terms, unit, CaesarOutput, CasePlan, CiiRaw, ReviewLoads};
+use super::{
+    dot, guide_gaps, inference_terms, plan_cases, reducer_ends, unit, CaesarOutput, CasePlan,
+    CiiRaw, ReviewLoads, Trial,
+};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -11,13 +15,20 @@ pub(super) struct ReplayBasis {
     pub bends: BendBasis,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
+enum Axis {
+    X,
+    Y,
+    Z,
+}
+
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct GravityCase {
     case_number: u32,
     restraints: usize,
     resultant_n: [f64; 3],
-    axis: Option<&'static str>,
+    axis: Option<Axis>,
 }
 
 #[derive(Serialize, Default)]
@@ -52,10 +63,11 @@ pub(super) struct BendBasis {
 /// (no bend, rigid, reducer or expansion joint) of their axial elongation over length.
 /// Each case also retains its own sample count and upper median. The pooled
 /// decision is a diagnostic inference, never a reported CAESAR II setting.
-pub(super) fn pressure_stretch(
+fn pressure_stretch(
     raw: &CiiRaw,
     out: &CaesarOutput,
     loads: &ReviewLoads,
+    plan: &CasePlan,
 ) -> Result<PressureStretch, String> {
     let mut evidence = PressureStretch::default();
     let Some(units) = raw.units else {
@@ -64,6 +76,9 @@ pub(super) fn pressure_stretch(
     let metre = 0.0254 / units[0];
     let mut ratios = Vec::new();
     for case in &out.cases {
+        if !case.number.is_some_and(|n| plan.sources.contains_key(&n)) {
+            continue;
+        }
         let Some(slot) = inference_terms(case, loads).and_then(|t| t.pressure) else {
             continue;
         };
@@ -130,11 +145,7 @@ pub(super) fn pressure_stretch(
     Ok(evidence)
 }
 
-pub(super) fn gravity(
-    out: &CaesarOutput,
-    loads: &ReviewLoads,
-) -> Result<(Option<usize>, Vec<GravityCase>), String> {
-    let mut vertical = None;
+fn gravity(out: &CaesarOutput, loads: &ReviewLoads) -> Result<Vec<GravityCase>, String> {
     let mut evidence = Vec::new();
     for case in &out.cases {
         if case.kind != "SUS" || inference_terms(case, loads).is_none() {
@@ -156,15 +167,139 @@ pub(super) fn gravity(
             case_number: case.number.expect("numbered inference case"),
             restraints: case.restraints.len(),
             resultant_n: sum,
-            axis: axis.map(|i| ["X", "Y", "Z"][i]),
+            axis: axis.map(|i| [Axis::X, Axis::Y, Axis::Z][i]),
         });
-        let Some(axis) = axis else { continue };
+    }
+    Ok(evidence)
+}
+
+fn vertical_axis(cases: &[GravityCase]) -> Result<Option<usize>, String> {
+    let mut vertical = None;
+    for axis in cases
+        .iter()
+        .filter_map(|row| row.axis.map(|axis| axis as usize))
+    {
         if vertical.is_some_and(|prior| prior != axis) {
             return Err("Conflicting sustained gravity directions. Check the export axes and restraint report coverage.".into());
         }
         vertical = Some(axis);
     }
-    Ok((vertical, evidence))
+    if vertical == Some(0) {
+        return Err("The load resultant suggests X-up. Confirm the export axes.".into());
+    }
+    Ok(vertical)
+}
+
+pub(super) struct Prepared {
+    pub imported: piping_interop::ImportResult,
+    pub plan: CasePlan,
+    pub gravity: Vec<GravityCase>,
+    pub vertical: Option<usize>,
+    pub y_up: bool,
+    pub pressure_stretch: PressureStretch,
+    pub bilateral_guides: Vec<guide_gaps::Guide>,
+    pub split_transitions: Vec<[usize; 2]>,
+}
+
+pub(super) fn prepare(
+    input: &str,
+    raw: CiiRaw,
+    out: &CaesarOutput,
+    loads: &ReviewLoads,
+    trial: &Trial,
+    reducers: &[reducer_ends::Candidate],
+    notes: &mut Vec<String>,
+) -> Result<Prepared, String> {
+    // Gravity orients the import and the friction check. In turn, pressure
+    // ownership and friction can exclude a sustained case. Only use an axis
+    // supported by the resulting plan. A conflict or X-up in the unfiltered
+    // reports is provisional too: first check ownership without an override.
+    let evidence = gravity(out, loads)?;
+    let mut vertical = vertical_axis(&evidence).ok().flatten();
+    let mut withheld = BTreeMap::new();
+    // A provisional conflict can require a neutral ownership check,
+    // one oriented plan, then a final fallback with rejected sources held.
+    let mut oriented = false;
+    let (imported, plan, gravity, y_up, bilateral_guides, split_transitions) = loop {
+        oriented |= vertical.is_some();
+        let mut attempt = Vec::new();
+        let mut model = raw.clone();
+        let mut coverage = loads.clone();
+        model.z_up = vertical.map(|axis| axis == 2);
+        let y_up = model.is_y_up();
+        let split_transitions = if trial.split_short_transitions {
+            reducer_ends::split_hypotheses(&mut model, reducers, &mut attempt)?
+        } else {
+            Vec::new()
+        };
+        let guides = if trial.bilateral_guides && vertical == Some(1) {
+            let guides = guide_gaps::read(&model)?;
+            piping_interop::caesar_xml::verify_guide_records(
+                input,
+                &guides.iter().map(|g| g.node).collect(),
+            )?;
+            guides
+        } else {
+            Vec::new()
+        };
+        let mut imported = coverage.import(model)?;
+        for guide in &guides {
+            guide.install(&mut imported.network, &mut attempt)?;
+        }
+        let plan = plan_cases(
+            &imported.network,
+            out,
+            &coverage,
+            vertical,
+            trial.frictionless,
+            &withheld,
+        );
+        let gravity = evidence
+            .iter()
+            .filter(|row| plan.sources.contains_key(&row.case_number))
+            .cloned()
+            .collect::<Vec<_>>();
+        let active = vertical_axis(&gravity)?;
+        if vertical == active {
+            if trial.bilateral_guides && vertical != Some(1) {
+                return Err("The bilateral guide trial requires a confirmed Y-up export.".into());
+            }
+            notes.extend(attempt);
+            break (imported, plan, gravity, y_up, guides, split_transitions);
+        }
+        if oriented && active.is_some() {
+            return Err("Cannot establish a consistent gravity direction from the compared cases. Check pressure, friction and restraint reports.".into());
+        }
+        // Losing the only gravity evidence disables friction inference. Do
+        // not silently re-admit a mismatched SUS when both friction keys
+        // revert to their defaults. Only freeze rejected axis sources.
+        // A case without a sum must be evaluated again with input friction.
+        if let Some(axis) = vertical {
+            for row in &evidence {
+                if row.axis.map(|a| a as usize) == Some(axis) {
+                    if let Some(reason) = plan.skipped.get(&row.case_number) {
+                        withheld.insert(row.case_number, reason.clone());
+                    }
+                }
+            }
+        }
+        vertical = active;
+    };
+    if vertical.is_none() {
+        notes.push("No sustained gravity resultant. Check the assumed vertical axis.".into());
+    }
+    // Use the original straight spans, before optional reducer splits.
+    let pressure_stretch = pressure_stretch(&raw, out, loads, &plan)?;
+    Ok(Prepared {
+        imported,
+        plan,
+        gravity,
+        vertical,
+        y_up,
+        pressure_stretch,
+        bilateral_guides,
+        split_transitions,
+    })
 }
 
 // Retain the distinction between an undated table and an explicit 2018
@@ -187,6 +322,9 @@ fn edition(code: &str) -> Result<Option<u16>, String> {
 }
 
 pub(super) fn bend_basis(out: &CaesarOutput, plan: &CasePlan) -> Result<BendBasis, String> {
+    // Conflicting or unsupported codes still veto a replay, even when
+    // only motion is comparable. Only a stress source can select a year.
+    let mut printed = None;
     let mut basis = BendBasis::default();
     for case in &out.cases {
         let Some(n) = case.number else { continue };
@@ -195,6 +333,7 @@ pub(super) fn bend_basis(out: &CaesarOutput, plan: &CasePlan) -> Result<BendBasi
         {
             continue;
         }
+        let contributes = plan.has_stress_source(case, n);
         let mut dated = false;
         let mut undated = case.stress_codes.is_empty();
         for code in &case.stress_codes {
@@ -202,15 +341,19 @@ pub(super) fn bend_basis(out: &CaesarOutput, plan: &CasePlan) -> Result<BendBasi
                 undated = true;
                 continue;
             };
-            if basis.edition.is_some_and(|prior| prior != year) {
+            if printed.is_some_and(|prior| prior != year) {
                 return Err(
                     "Conflicting B31.3 editions in compared stress reports. Check CODE.".into(),
                 );
             }
-            basis.edition = Some(year);
+            printed = Some(year);
             dated = true;
         }
+        if !contributes {
+            continue;
+        }
         if dated {
+            basis.edition = printed;
             basis.declared_cases.push(n);
         }
         if undated {
