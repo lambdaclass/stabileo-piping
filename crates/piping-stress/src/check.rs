@@ -262,7 +262,10 @@ impl SustainedFloors {
             }
             for (k, floor) in per_case.iter_mut().enumerate() {
                 let case = &sol.cases[k.min(sol.cases.len() - 1)];
-                for (key, (sl, ub)) in case_sustained_stress(net, opts, &sol.cond.id, &sol.compiled, case)? {
+                let ends = case_sustained_stress(
+                    net, opts, &sol.cond.id, &sol.compiled, case, case.sus_installed.as_ref(),
+                )?;
+                for (key, (sl, ub)) in ends {
                     floor
                         .entry(key)
                         .and_modify(|(s, u)| {
@@ -313,15 +316,16 @@ fn governing_sustained(held: f64, installed: Option<f64>) -> (f64, Option<Sustai
     }
 }
 
-/// S_L at each member end of one solved case, the larger of the held operating and the
-/// installed support states, computed as in `evaluate_compiled_results`, with its upper bound
-/// from the certified member forces when the case has them.
+/// S_L at each member end of one solved case. Pass the installed solution for the
+/// design envelope, or None to inspect just the operating support state. The upper bound
+/// uses certified member forces when the case has them.
 fn case_sustained_stress(
     net: &PipingNetwork,
     opts: &StressOptions,
     condition_id: &str,
     compiled: &CompiledModel,
     case: &SolvedCases,
+    installed: Option<&AnalysisResults3D>,
 ) -> Result<SustainedFloor, String> {
     let mut sections = HashMap::with_capacity(compiled.edges.len());
     for e in &compiled.edges {
@@ -338,7 +342,7 @@ fn case_sustained_stress(
         r.element_forces.iter().map(|f| (f.element_id, f.clone())).collect()
     };
     let sus = by_id(&case.sus);
-    let inst = case.sus_installed.as_ref().map(by_id);
+    let inst = installed.map(by_id);
     let mut out = HashMap::with_capacity(2 * compiled.elements.len());
     for em in &compiled.elements {
         let id = em.solver_element_id;
@@ -370,6 +374,77 @@ fn case_sustained_stress(
         }
     }
     Ok(out)
+}
+
+/// Diagnostic only. Recover S_L before either the installed-state maximum
+/// or the cross-condition envelope. Rigid spans have no pipe stress.
+#[cfg(any(test, feature = "commercial-review"))]
+pub(crate) fn held_sustained_by_edge(
+    net: &PipingNetwork,
+    opts: &StressOptions,
+    sol: &ConditionSolution,
+) -> Result<HashMap<EdgeId, f64>, String> {
+    let [case] = sol.cases.as_slice() else {
+        return Err("Expected a single friction setting for Alt-SUS".into());
+    };
+    let ends = case_sustained_stress(net, opts, &sol.cond.id, &sol.compiled, case, None)?;
+    let mut peak = HashMap::new();
+    for member in &sol.compiled.elements {
+        for start in [true, false] {
+            if let Some((sl, _)) = ends.get(&(member.solver_element_id, start)) {
+                peak.entry(member.edge_id)
+                    .and_modify(|v: &mut f64| *v = v.max(sl.sl_mpa))
+                    .or_insert(sl.sl_mpa);
+            }
+        }
+    }
+    Ok(peak)
+}
+
+/// XML EXP = OPE - installed SUS. Subtract the exact signed member actions
+/// before taking an end or run maximum. A shared SUS may be attached to a
+/// different OPE condition. Never substitute the held-support envelope.
+#[cfg(any(test, feature = "commercial-review"))]
+pub(crate) fn xml_expansion_by_edge(
+    net: &PipingNetwork,
+    opts: &StressOptions,
+    operating: &ConditionSolution,
+    sustained: &ConditionSolution,
+) -> Option<HashMap<EdgeId, f64>> {
+    let ([a], [b]) = (operating.cases.as_slice(), sustained.cases.as_slice()) else { return None };
+    let (ca, cb) = (&operating.compiled, &sustained.compiled);
+    if !a.converged || !b.converged || member_list(ca) != member_list(cb) {
+        return None;
+    }
+    let mut sections = HashMap::new();
+    let other: HashMap<_, _> = cb.edges.iter().map(|e| (e.edge_id, e)).collect();
+    for e in &ca.edges {
+        let peer = other.get(&e.edge_id)?;
+        if e.pressure_pa != peer.pressure_pa || e.dims.od_m != peer.dims.od_m || e.dims.wall_m != peer.dims.wall_m {
+            return None;
+        }
+        if !net.stress_data.sections.get(&e.edge_id).is_some_and(|s| s.rigid_mass_kg.is_some()) {
+            sections.insert(e.edge_id, (edge_section(net, opts, e).ok()?, e.displacement_scale));
+        }
+    }
+    let installed = b.sus_installed.as_ref().unwrap_or(&b.sus);
+    let ope: HashMap<_, _> = a.ope.element_forces.iter().map(|f| (f.element_id, f)).collect();
+    let sus: HashMap<_, _> = installed.element_forces.iter().map(|f| (f.element_id, f)).collect();
+    let mut peak = HashMap::new();
+    for member in &ca.elements {
+        let Some((sec, scale)) = sections.get(&member.edge_id) else { continue };
+        let id = member.solver_element_id;
+        for start in [true, false] {
+            let u = end_forces(ope.get(&id)?, start);
+            let v = end_forces(sus.get(&id)?, start);
+            let delta = std::array::from_fn(|i| u[i] - v[i]);
+            let sif = ExpansionSifs::at_end(member, start);
+            let se = sec.expansion(delta, &sif, [0.; 4]) * scale;
+            if !se.is_finite() { return None; }
+            peak.entry(member.edge_id).and_modify(|p: &mut f64| *p = p.max(se)).or_insert(se);
+        }
+    }
+    Some(peak)
 }
 
 /// Section properties of one edge for the ASME B31.3 stress formulas: nominal for the

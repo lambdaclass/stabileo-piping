@@ -10,14 +10,15 @@
 //! * A primary case with a temperature, a force or a displacement set (`W+T1+P1+H`,
 //!   `W+P1+H+F1`) becomes one operating condition with exactly those terms; its `ope` state is
 //!   compared with the case. Cases with the same terms share a condition.
+//! * Alt-SUS compares stress only with vertical support status held from the immediately
+//!   preceding numbered OPE. It cannot supply structural actions or enter differences.
 //! * A primary case with weight and pressure only (`W+P1+H`) is the installed sustained state
 //!   (`sus`) of a condition with the same pressure; a `SUS` case of that form is compared with
 //!   that condition's S_L and S_h.
 //! * A primary case without `H` in a model with spring hangers is a condition of its own whose
 //!   operating state carries no hanger preset (`StressCase::without_hanger_preset`).
-//! * `La=Lb-Lc` compares displacement and load differences; its stresses are compared with the
-//!   condition's S_E and S_A when `Lc` is the sustained state of `Lb`'s condition, and with the
-//!   range between two conditions otherwise.
+//! * OPE minus SUS subtracts signed installed actions for the named cases on compatible
+//!   meshes at equal pressure. OPE minus OPE uses the operating range.
 //! * Other terms (`WW`, `HP`, wind, uniform loads) are not modeled and the case is skipped.
 //!
 //! CAESAR II designs the spring hangers it is asked to design; the hangers of its hanger table
@@ -45,6 +46,7 @@
 //! reducers (the XML export has no reducer records; off by default, as in the importer).
 
 mod actions;
+mod reducer_ends;
 mod trial;
 use trial::Trial;
 
@@ -249,6 +251,7 @@ impl Source {
 struct CasePlan {
     /// CAESAR case number -> source.
     sources: BTreeMap<u32, Source>,
+    alternate: BTreeMap<u32, String>,
     /// CAESAR case number -> reason it is not compared.
     skipped: BTreeMap<u32, String>,
     conditions: Vec<OperatingCondition>,
@@ -256,10 +259,58 @@ struct CasePlan {
     notes: Vec<String>,
 }
 
+fn is_alternate(case: &CaesarCase) -> bool {
+    case.kind.eq_ignore_ascii_case("Alt-SUS")
+}
+
+// The export can group reports by quantity. Follow case numbers, never file order
+// or the first condition with the same pressure. Exclude other sustained loads
+// until their membership in the solver's sustained vector is established.
+fn alternate_owner(
+    number: u32,
+    case: &CaesarCase,
+    out: &CaesarOutput,
+    plan: &CasePlan,
+    has_hangers: bool,
+) -> Result<String, String> {
+    let previous = number.checked_sub(1).ok_or("missing previous OPE")?;
+    let ope = out
+        .cases
+        .iter()
+        .find(|c| c.number == Some(previous) && c.kind == "OPE")
+        .ok_or_else(|| format!("Alt-SUS needs OPE at L{previous}"))?;
+    let Some(Source::Ope(id)) = plan.sources.get(&previous) else {
+        return Err(format!("Alt-SUS needs a solved primary OPE at L{previous}"));
+    };
+    let a = parse_terms(&case.definition);
+    let o = parse_terms(&ope.definition);
+    if !a.weight
+        || a.temperature.is_some()
+        || !a.displacements.is_empty()
+        || !a.forces.is_empty()
+        || !a.other.is_empty()
+        || !o.forces.is_empty()
+        || !o.weight
+        || !o.other.is_empty()
+        || a.pressure != o.pressure
+        || a.hanger != o.hanger
+        || (has_hangers && !a.hanger)
+        || [case, ope].iter().any(|c| {
+            ["W", "H"]
+                .iter()
+                .any(|key| c.definition.split('+').filter(|t| t.trim() == *key).count() > 1)
+        })
+    {
+        return Err(format!("Alt-SUS load terms, pressure or hanger preset differ from supported L{previous} sustained loads"));
+    }
+    Ok(id.clone())
+}
+
 fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
     let install = net.install_temperature_c;
     let mut plan = CasePlan {
         sources: BTreeMap::new(),
+        alternate: BTreeMap::new(),
         skipped: BTreeMap::new(),
         conditions: Vec::new(),
         cases: BTreeMap::new(),
@@ -283,7 +334,7 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
     let vertical = vertical_axis_from_output(out);
     for case in &out.cases {
         let Some(number) = case.number else { continue };
-        if parse_difference(&case.definition).is_some() {
+        if is_alternate(case) || parse_difference(&case.definition).is_some() {
             continue;
         }
         let terms = parse_terms(&case.definition);
@@ -457,6 +508,19 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
         }
     }
     for case in &out.cases {
+        if is_alternate(case) {
+            if let Some(number) = case.number {
+                match alternate_owner(number, case, out, &plan, has_hangers) {
+                    Ok(id) => {
+                        plan.alternate.insert(number, id);
+                    }
+                    Err(reason) => {
+                        plan.skipped.insert(number, reason);
+                    }
+                }
+            }
+            continue;
+        }
         let (Some(number), Some((a, b))) = (case.number, parse_difference(&case.definition)) else {
             continue;
         };
@@ -523,6 +587,8 @@ fn frictionless_case(case: &CaesarCase, net: &PipingNetwork, vertical: usize) ->
 // ---------------------------------------------------------------------------
 
 struct Ours<'a> {
+    expansion: HashMap<(String, String), HashMap<usize, f64>>,
+    held: HashMap<String, Result<HashMap<usize, f64>, String>>,
     result: &'a StressResult,
     single: bool,
     y_up: bool,
@@ -992,7 +1058,7 @@ fn bourdon_stretch_ratio(raw: &CiiRaw, out: &CaesarOutput) -> Option<f64> {
     let metre = 0.0254 / units[0];
     let mut ratios = Vec::new();
     for case in &out.cases {
-        if parse_difference(&case.definition).is_some() {
+        if is_alternate(case) || parse_difference(&case.definition).is_some() {
             continue;
         }
         let terms = parse_terms(&case.definition);
@@ -1097,6 +1163,8 @@ struct ModelReport {
 
 #[derive(serde::Serialize, Default)]
 struct CaseReport {
+    #[serde(rename = "reducerEnds", skip_serializing_if = "Vec::is_empty")]
+    reducer_ends: Vec<reducer_ends::End>,
     name: String,
     notes: Vec<String>,
     rows: Vec<Comparison>,
@@ -1257,6 +1325,11 @@ fn compare_text(
     let bourdon_from_output = bourdon_stretch_ratio(&raw, &out);
     let points = displacement_points(&raw);
     let unreported_near = bends_without_near_station(&raw);
+    let reducers = if trial.infer_reducers {
+        reducer_ends::candidates(&raw, &mut notes)
+    } else {
+        Vec::new()
+    };
     let imported = import_cii_raw(raw)?;
     let mut net = imported.network;
     let ids: HashSet<_> = net.nodes.iter().map(|n| n.id).collect();
@@ -1394,9 +1467,41 @@ fn compare_text(
     }
     let mut actions = actions::Actions::default();
     let record = out.cases.iter().any(|case| !case.forces.is_empty());
-    let result = crate::solve_observed(&net, &opts, bilinear, &mut |sol| {
-        if record {
-            actions.collect(&net, sol);
+    let mut held = HashMap::new();
+    let mut expansion = HashMap::new();
+    let result = crate::solve_observed(&net, &opts, bilinear, &mut |sols| {
+        for sol in sols {
+            if plan.alternate.values().any(|id| id == &sol.cond.id) {
+                held.insert(
+                    sol.cond.id.clone(),
+                    crate::check::held_sustained_by_edge(&net, &opts, sol),
+                );
+            }
+            if record {
+                actions.collect(&net, sol);
+            }
+        }
+        let by_id: HashMap<_, _> = sols.iter().map(|s| (&s.cond.id, s)).collect();
+        for case in out
+            .cases
+            .iter()
+            .filter(|c| c.kind == "EXP" && !c.stresses.is_empty())
+        {
+            let Some(Source::Diff(a, b)) = case.number.and_then(|n| plan.sources.get(&n)) else {
+                continue;
+            };
+            let (Source::Ope(left), Source::Sus(right)) = (&**a, &**b) else {
+                continue;
+            };
+            let (Some(ope), Some(sus)) = (by_id.get(left), by_id.get(right)) else {
+                continue;
+            };
+            let key = (left.clone(), right.clone());
+            if let std::collections::hash_map::Entry::Vacant(entry) = expansion.entry(key) {
+                if let Some(rows) = crate::check::xml_expansion_by_edge(&net, &opts, ope, sus) {
+                    entry.insert(rows);
+                }
+            }
         }
     })?;
     #[cfg(test)]
@@ -1423,6 +1528,8 @@ fn compare_text(
         ));
     }
     let ours = Ours {
+        expansion,
+        held,
         result: &result,
         single: net.conditions.len() == 1,
         y_up,
@@ -1503,6 +1610,29 @@ fn compare_text(
             trace!("  {name:<26} skipped: {reason}");
             continue;
         }
+        if let Some(id) = plan.alternate.get(&number) {
+            let stresses = ours
+                .held
+                .get(id)
+                .ok_or("Missing Alt-SUS condition")?
+                .as_ref()
+                .map_err(Clone::clone)?;
+            report.notes.push(format!("Alt-SUS from OPE L{} · stress only. Vertical support status held. Friction and lateral gaps settle again. No structural loads or movement. Diagnostic only.", number - 1));
+            compared += compare_stresses(
+                case,
+                &name,
+                &Source::Ope(id.clone()),
+                &ours,
+                &common,
+                &our_runs,
+                &stations,
+                &opts,
+                &mut report,
+                Some(stresses),
+            );
+            cases.push(report);
+            continue;
+        }
         let Some(source) = plan.sources.get(&number) else {
             report.notes.push("Skipped · no corresponding solve".into());
             cases.push(report);
@@ -1521,6 +1651,7 @@ fn compare_text(
             &mut report,
         );
         actions.compare(&net, &ours, &out, case, source, &mut report);
+        reducer_ends::inspect(&reducers, case, source, &mut report);
         cases.push(report);
     }
     Ok(ModelReport {
@@ -1624,27 +1755,76 @@ fn compare_case(
         }
     }
 
+    print_stat(name, "transl", "mm", 1e3, &translation);
+    print_stat(
+        name,
+        "rotation",
+        "deg",
+        180.0 / std::f64::consts::PI,
+        &rotation,
+    );
+    print_stat(name, "force", "kN", 1e-3, &force);
+    print_stat(name, "moment", "kN m", 1e-3, &moment);
+    if unmatched > 0 {
+        trace!("  {name:<26} {unmatched} CAESAR nodes without a displacement counterpart");
+    }
+    report.unmatched.extend(
+        restraints_unmatched
+            .iter()
+            .map(|n| format!("Restraint N{n}")),
+    );
+    if !restraints_unmatched.is_empty() {
+        trace!(
+            "  {name:<26} restraints not compared (missing node or reaction): {}",
+            restraints_unmatched.join(", ")
+        );
+    }
+    translation.items.len()
+        + force.items.len()
+        + compare_stresses(
+            case, name, source, ours, common, our_runs, stations, opts, report, None,
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compare_stresses(
+    case: &CaesarCase,
+    name: &str,
+    source: &Source,
+    ours: &Ours,
+    common: &HashSet<usize>,
+    our_runs: &BTreeMap<(usize, usize), Vec<usize>>,
+    stations: &Stations,
+    opts: &StressOptions,
+    report: &mut CaseReport,
+    held: Option<&HashMap<usize, f64>>,
+) -> usize {
+    let sustained = case.kind == "SUS" || held.is_some();
     // Stresses per run.
     let mut code = Stat::default();
     let mut allowable = Stat::default();
     let mut sif = Stat::default();
-    let stress_view: Option<(String, Box<dyn Fn(&EdgeStressResult) -> (f64, f64)>)> =
-        match (case.kind.as_str(), source) {
-            // CAESAR II's SUS case is the sustained loads solved on their own: the installed
-            // support state, not our S_L over every support state (§302.3.5(d)).
-            ("SUS", Source::Sus(c)) => Some((
-                c.clone(),
-                Box::new(|e: &EdgeStressResult| (e.sl_installed_mpa.unwrap_or(e.sl_mpa), e.sh_mpa)),
-            )),
-            ("EXP", Source::Diff(a, b)) => match (a.as_ref(), b.as_ref()) {
-                (Source::Ope(ca), Source::Sus(cb)) if ca == cb => Some((
-                    ca.clone(),
-                    Box::new(|e: &EdgeStressResult| (e.se_mpa, e.sa_mpa)),
-                )),
-                _ => None,
-            },
+    let installed_range = match (case.kind.as_str(), source) {
+        ("EXP", Source::Diff(a, b)) => match (&**a, &**b) {
+            (Source::Ope(left), Source::Sus(right)) => {
+                ours.expansion.get(&(left.clone(), right.clone()))
+            }
             _ => None,
-        };
+        },
+        _ => None,
+    };
+    if installed_range.is_some() {
+        report.notes.push("Expansion stress uses signed operating minus installed sustained actions for the named cases. The design envelope can also include held support states.".into());
+    }
+    let stress_view = match (case.kind.as_str(), source) {
+        ("SUS", Source::Sus(c)) => Some(c),
+        (_, Source::Ope(c)) if held.is_some() => Some(c),
+        ("EXP", Source::Diff(a, b)) => match (a.as_ref(), b.as_ref()) {
+            (Source::Ope(ca), Source::Sus(_)) if installed_range.is_some() => Some(ca),
+            _ => None,
+        },
+        _ => None,
+    };
     let range_view = match (case.kind.as_str(), source) {
         ("EXP", Source::Diff(a, b)) => match (a.as_ref(), b.as_ref()) {
             (Source::Ope(ca), Source::Ope(cb)) => ours
@@ -1684,15 +1864,22 @@ fn compare_case(
             common,
         );
         let edge_results: HashMap<usize, (f64, f64, f64)> = match (&stress_view, &range_view) {
-            (Some((c, view)), _) => ours
+            (Some(c), _) => ours
                 .edges(c)
                 .iter()
-                .map(|e| {
-                    let (s, a) = view(e);
+                .filter_map(|e| {
+                    // Never substitute the larger design envelope for either sustained case.
+                    let (s, a) = if let Some(held) = held {
+                        (*held.get(&e.edge_id)?, e.sh_mpa)
+                    } else if sustained {
+                        (e.sl_installed_mpa.unwrap_or(e.sl_mpa), e.sh_mpa)
+                    } else {
+                        (*installed_range?.get(&e.edge_id)?, e.sa_mpa)
+                    };
                     // CAESAR II reports the sustained index of ASME B31.3 §320.2 in a
                     // sustained case, and i itself elsewhere.
                     let i = e.sif_in_plane.max(e.sif_out_plane);
-                    let i = if case.kind == "SUS" {
+                    let i = if sustained {
                         opts.sustained_index(
                             i,
                             matches!(e.sif_source, crate::SifSource::Bend { .. }),
@@ -1700,7 +1887,7 @@ fn compare_case(
                     } else {
                         i
                     };
-                    (e.edge_id, (s, a, i))
+                    Some((e.edge_id, (s, a, i)))
                 })
                 .collect(),
             (None, Some(range)) => {
@@ -1808,7 +1995,7 @@ fn compare_case(
                 );
             }
             report.stress(
-                if case.kind == "SUS" { "S_L" } else { "S_E" },
+                if sustained { "S_L" } else { "S_E" },
                 *key,
                 c_code * 1e-6,
                 o_code * 1e-6,
@@ -1818,7 +2005,7 @@ fn compare_case(
             }
             if c_allow.is_finite() && o_allow.is_finite() {
                 report.stress(
-                    if case.kind == "SUS" { "S_h" } else { "S_A" },
+                    if sustained { "S_h" } else { "S_A" },
                     *key,
                     c_allow * 1e-6,
                     o_allow * 1e-6,
@@ -1853,45 +2040,21 @@ fn compare_case(
         }
     }
 
-    print_stat(name, "transl", "mm", 1e3, &translation);
-    print_stat(
-        name,
-        "rotation",
-        "deg",
-        180.0 / std::f64::consts::PI,
-        &rotation,
-    );
-    print_stat(name, "force", "kN", 1e-3, &force);
-    print_stat(name, "moment", "kN m", 1e-3, &moment);
     if !code.items.is_empty() {
-        let what = if case.kind == "SUS" { "S_L" } else { "S_E" };
-        let allow = if case.kind == "SUS" { "S_h" } else { "S_A" };
+        let what = if sustained { "S_L" } else { "S_E" };
+        let allow = if sustained { "S_h" } else { "S_A" };
         print_stat(name, what, "MPa", 1e-6, &code);
         print_stat(name, allow, "MPa", 1e-6, &allowable);
         print_stat(name, "SIF", "", 1.0, &sif);
-    } else if matches!(case.kind.as_str(), "SUS" | "EXP") {
+    } else if sustained || case.kind == "EXP" {
         report.notes.push("No matching stress view".into());
         trace!("  {name:<26} stresses not compared (no matching S_L/S_E view)");
-    }
-    if unmatched > 0 {
-        trace!("  {name:<26} {unmatched} CAESAR nodes without a displacement counterpart");
-    }
-    report.unmatched.extend(
-        restraints_unmatched
-            .iter()
-            .map(|n| format!("Restraint N{n}")),
-    );
-    if !restraints_unmatched.is_empty() {
-        trace!(
-            "  {name:<26} restraints not compared (missing node or reaction): {}",
-            restraints_unmatched.join(", ")
-        );
     }
     if let Some(note) = stress_note {
         report.notes.push(note.clone());
         trace!("  {name:<26} {note}");
     }
-    translation.items.len() + force.items.len() + code.items.len()
+    code.items.len()
 }
 
 #[test]

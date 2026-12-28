@@ -5,6 +5,9 @@ import demoOutput from "../../docs/examples/commercial-review/DEMO_OUTPUT.XML?ra
 import { printable } from "./commercial-benchmark-print.ts";
 import {
   basis,
+  reducerTable,
+  reducerNotice,
+  reducerBasis,
   difference,
   exportReport,
   scope,
@@ -76,6 +79,8 @@ function render(root: HTMLElement, r: Report, limits: Limits) {
       el(out, "p", "No comparison · " + current.notes.join(" "));
       return;
     }
+    const alternate = current.notes.find(n => n.startsWith("Alt-SUS from OPE "));
+    if (alternate) el(out, "p", alternate).className = "cb-rotation-warning";
     const all = current.rows
       .filter((x) => x.quantity === q)
       .map((row) => ({ row, ...difference(row, limits) }))
@@ -103,6 +108,18 @@ function render(root: HTMLElement, r: Report, limits: Limits) {
         el(track, "i").style.width = (100 * (value ?? 0)) / (max || 1) + "%";
         el(bar, "strong", value === null ? "Unavailable" : fmt(value) + " · " + point);
       }
+    }
+    if (current.reducerEnds?.length && (q === "S_E" || q === "SIF")) {
+      const panel = el(out, "div");
+      panel.className = "cb-reducer";
+      el(panel, "div", reducerNotice).className = "cb-rotation-warning";
+      const [labels, ...cells] = reducerTable(current.reducerEnds);
+      const body = table(panel, labels);
+      for (const row of cells) {
+        const tr = body.insertRow();
+        for (const cell of row) el(tr, "td", cell);
+      }
+      el(panel, "p", reducerBasis + " This table covers the entire case.");
     }
     const search = node.value.trim().replace(/^N/i, "");
     const matches = all.filter(

@@ -2025,6 +2025,41 @@ pub(crate) fn compile_frame(
         let leg_nodes: HashMap<usize, (usize, usize)> =
             pipe_legs.iter().map(|l| (l.id, (l.node_i, l.node_j))).collect();
         for (f, rigid) in fitting_specs.iter().zip(&rigid_lengths) {
+            // The rotation review reports motion only. Its rigid length needs an owner, but the
+            // SIFs do not move. Neither it nor the short branch member is divided.
+            if let (true, Some(rigid_id)) = (turning, *rigid) {
+                let Some(em) = compiled_elements.iter().find(|m| m.solver_element_id == f.element_id).cloned() else {
+                    return Err(format!("Node {}: the short tee branch has no pipe", f.node_id));
+                };
+                if net.stress_data.inline_components.contains_key(&em.edge_id) {
+                    return Err(format!("E{}: branch offset at N{} would shorten a weighted component. Model the branch stub separately.", em.edge_id, f.node_id));
+                }
+                for id in [rigid_id, f.element_id] {
+                    branch_rigid_lengths.push(BranchRigidLength {
+                        rigid_id: id,
+                        branch_id: f.element_id,
+                        at_start: leg_nodes.get(&f.element_id).is_some_and(|&(ni, _)| ni == f.node_id),
+                        length_m: input_length(&ope_input, id),
+                        sif_at_intersection: f.sif_at_intersection,
+                    });
+                }
+                compiled_elements.push(CompiledElementMeta {
+                    solver_element_id: rigid_id,
+                    edge_id: em.edge_id,
+                    i_in: 1.0,
+                    i_out: 1.0,
+                    i_in_start: 1.0,
+                    i_out_start: 1.0,
+                    i_t_start: 1.0,
+                    i_in_end: 1.0,
+                    i_out_end: 1.0,
+                    i_t_end: 1.0,
+                    is_bend: false,
+                    in_plane_start: None,
+                    in_plane_end: None,
+                });
+                continue;
+            }
             let Some(rigid_id) = *rigid else {
                 continue;
             };
@@ -2090,30 +2125,39 @@ pub(crate) fn compile_frame(
         }
     }
 
-    // Rigid links between pipe nodes: zero-length connectors, rigid in the held DOFs.
+    // Rigid links between pipe nodes: zero-length connectors, rigid in the held DOFs. The
+    // finite-rotation frame ties the translations exactly instead (`rotation_links`).
     for link in &net.stress_data.node_links {
-        for (a, b) in [(link.a, link.b), (link.b, link.a)] {
-            if !node_coords.contains_key(&a) {
+        for id in [link.a, link.b] {
+            if !node_coords.contains_key(&id) {
                 return Err(format!(
-                    "Node link {}-{}: node {a} is not a pipe node of the stress model",
+                    "Node link {}-{}: node {id} is not a pipe node of the stress model",
                     link.a, link.b
                 ));
             }
-            let (pa, pb) = (node_coords[&a], node_coords[&b]);
-            if norm3(sub3(pa, pb)) > NODE_LINK_MAX_OFFSET_M {
-                return Err(format!(
-                    "Node link {}-{}: the nodes are {:.3} m apart; a link joins coincident nodes",
-                    link.a,
-                    link.b,
-                    norm3(sub3(pa, pb))
-                ));
-            }
+        }
+        if turning {
+            continue;
+        }
+        let distance = norm3(sub3(node_coords[&link.a], node_coords[&link.b]));
+        if distance > NODE_LINK_MAX_OFFSET_M {
+            return Err(format!(
+                "Node link {}-{}: the nodes are {distance:.3} m apart; a link joins coincident nodes",
+                link.a, link.b
+            ));
         }
         for input in [&mut sus_input, &mut ope_input] {
             let id = input.connectors.values().map(|c| c.id).max().unwrap_or(0) + 1;
             input
                 .connectors
                 .insert(id.to_string(), link_connector(id, link));
+        }
+    }
+    if turning {
+        let ties = rotation_links(&net.stress_data.node_links, &node_coords, &ope_input)
+            .map_err(|why| format!("3D rotation review excludes node links {why}"))?;
+        for input in [&mut sus_input, &mut ope_input] {
+            input.constraints.extend(ties.iter().cloned());
         }
     }
 
@@ -2201,17 +2245,17 @@ pub(crate) fn compile_frame(
     }
 
     if let FrameMode::LargeRotation(count) = mode {
-        // The pinned 3D solver uses linear connector axes even at finite
-        // rotations. Increasing load increments cannot correct those axes.
-        // Tees use a short member here (see `apply_fittings`); node links remain.
+        // A zero-length connector keeps global axes at finite rotations. Tees use a short
+        // member here (see `apply_fittings`) and node links exact ties (see `rotation_links`),
+        // so none may remain.
         if !ope_input.connectors.is_empty() {
-            return Err("3D rotation review excludes node links. Their connector axes do not follow the deformed frame.".into());
+            return Err("3D rotation review excludes zero-length connectors. Their axes do not follow the deformed frame.".into());
         }
         let spans = compiled_elements.iter().filter(|m| !m.is_bend
             && !branch_rigid_lengths.iter().any(|r| r.rigid_id == m.solver_element_id)).count();
         let refined = ope_input.nodes.len() + spans * (count - 1);
-        if refined > 600 {
-            return Err(format!("Rotation review needs {refined} nodes. Reduce divisions or use a smaller frame (600 node limit)."));
+        if refined > crate::rotation::MAX_MESH_NODES {
+            return Err(format!("Rotation review needs {refined} nodes. Reduce divisions or use a smaller frame ({} node limit).",crate::rotation::MAX_MESH_NODES));
         }
     }
     // A pipe clamped at both ends needs a free interior station even in a
@@ -2604,7 +2648,8 @@ impl CompiledModel {
 /// the two share their local axes. Returns, per fitting, the rigid element id.
 ///
 /// With `turning`, for finite rotations, one short member replaces both the rigid length and the
-/// connector. See [`turning_tee`].
+/// connector. See [`turning_tee`]. A first member under 1.5 run diameters keeps part of the
+/// rigid length, whose id is returned. See [`turning_half_length`].
 pub(crate) fn apply_fittings(
     input: &mut SolverInput3D,
     fittings: &[FittingSpec],
@@ -2616,6 +2661,8 @@ pub(crate) fn apply_fittings(
     let mut next_elem_id = input.elements.values().map(|e| e.id).max().unwrap_or(0) + 1;
     let mut next_sec_id = input.sections.values().map(|s| s.id).max().unwrap_or(0) + 1;
     let mut rigid_ids = Vec::with_capacity(fittings.len());
+    // Branch elements that became the tee member itself.
+    let mut stubs = BTreeSet::new();
     for f in fittings {
         rigid_ids.push(None);
         let Some(at) = input.nodes.get(&f.node_id.to_string()).cloned() else {
@@ -2635,9 +2682,42 @@ pub(crate) fn apply_fittings(
         let d = [far_at.x - at.x, far_at.y - at.y, far_at.z - at.z];
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         if turning {
+            let along = d.map(|c| c / len);
+            if stubs.contains(&f.element_id) {
+                return Err(format!("Node {}: 3D rotation review cannot place a second tee on the short first branch member shared with N{far}.", f.node_id));
+            }
+            let half = turning_half_length(f, len)?;
+            let mut base = at.clone();
+            if half < f.surface_offset_m {
+                let ids = (*next_node_id, next_sec_id, next_elem_id);
+                let (node, section, member) = turning_neck(input, f, &elem, &at, along, f.surface_offset_m - half, ids)?;
+                *next_node_id += 1;
+                next_sec_id += 1;
+                next_elem_id += 1;
+                *rigid_ids.last_mut().unwrap() = Some(member.id);
+                copy_member_strain(input, f.element_id, member.id);
+                input.nodes.insert(node.id.to_string(), node.clone());
+                input.sections.insert(section.id.to_string(), section);
+                input.elements.insert(member.id.to_string(), member);
+                base = node;
+            }
+            // The clear pipe is too short to leave any beyond the tee member. The branch element
+            // itself takes that role, up to its far node.
+            if len <= 1.5 * f.surface_offset_m {
+                let (_, section, member) =
+                    turning_tee(input, f, &elem, &base, along, half, (far, next_sec_id, elem.id))?;
+                next_sec_id += 1;
+                stubs.insert(elem.id);
+                let weight = turning_tee_weight(input, &elem, half, [base.id, far]);
+                input.loads.retain(|l| !matches!(l, SolverLoad3D::Distributed(q) if q.element_id == elem.id));
+                input.loads.extend(weight);
+                input.sections.insert(section.id.to_string(), section);
+                input.elements.insert(elem_key, member);
+                continue;
+            }
             let (twin, section_id) = (*next_node_id, next_sec_id);
             let (node, section, member) =
-                turning_tee(input, f, &elem, &at, d.map(|c| c / len), len, (twin, section_id, next_elem_id))?;
+                turning_tee(input, f, &elem, &base, along, half, (twin, section_id, next_elem_id))?;
             *next_node_id += 1;
             next_sec_id += 1;
             next_elem_id += 1;
@@ -2647,7 +2727,9 @@ pub(crate) fn apply_fittings(
             } else {
                 branch.node_j = twin;
             }
-            input.loads.extend(turning_tee_weight(input, f, &elem, twin));
+            input.loads.extend(turning_tee_weight(input, &elem, half, [base.id, twin]));
+            // The finite-length tee replaces part of the branch. Keep its free expansion.
+            copy_member_strain(input, f.element_id, member.id);
             input.nodes.insert(twin.to_string(), node);
             input.sections.insert(section_id.to_string(), section);
             input.elements.insert(member.id.to_string(), member);
@@ -2707,17 +2789,7 @@ pub(crate) fn apply_fittings(
                     ..elem.clone()
                 },
             );
-            let thermal: Vec<SolverLoad3D> = input
-                .loads
-                .iter()
-                .filter_map(|l| match l {
-                    SolverLoad3D::Thermal(t) if t.element_id == f.element_id => {
-                        Some(SolverLoad3D::Thermal(SolverThermalLoad3D { element_id: rigid_id, ..t.clone() }))
-                    }
-                    _ => None,
-                })
-                .collect();
-            input.loads.extend(thermal);
+            copy_member_strain(input, f.element_id, rigid_id);
             *rigid_ids.last_mut().unwrap() = Some(rigid_id);
             base = surface;
         }
@@ -2789,8 +2861,67 @@ fn principal_node(
     id
 }
 
-/// Tee flexibility for a finite-rotation frame: a member one run diameter long, centred on the run
-/// surface, from the intersection point into the branch. `ids` are its far node, section and member.
+/// Shortest clear pipe between the run surface and the end of the first branch member, as a part
+/// of the run radius. Below it the tee member of [`turning_half_length`] is too short to resolve.
+const TURNING_MIN_CLEAR: f64 = 0.1;
+
+/// Half length s of the [`turning_tee`] member, always centred on the run surface. For a run
+/// radius R and a first branch member of length L:
+///
+/// - L ≥ 3R: s = R, from the intersection point.
+/// - 1.5R < L < 3R: s = min(L − R, R) / 2. A [`turning_neck`] fills the inner side and ordinary
+///   pipe the outer side.
+/// - 1.1R ≤ L ≤ 1.5R: s = L − R, so the member ends at the far node.
+///
+/// No piece is then shorter than R/5. Shorter ones are stiff enough for rounding to stop the
+/// finite-rotation solver, which is also why these pieces are not divided further.
+fn turning_half_length(f: &FittingSpec, branch_length: f64) -> Result<f64, String> {
+    let radius = f.surface_offset_m;
+    if radius > 0.0 && branch_length >= 3.0 * radius {
+        return Ok(radius);
+    }
+    let clear = branch_length - radius;
+    if !(radius > 0.0 && clear >= TURNING_MIN_CLEAR * radius) {
+        return Err(format!(
+            "Node {}: the first branch member is {:.1} mm long. 3D rotation review needs at least {:.1} mm, the run radius and {:.0} % of it in clear pipe, to place the tee flexibility on the run surface.",
+            f.node_id,
+            branch_length * 1e3,
+            (1.0 + TURNING_MIN_CLEAR) * radius * 1e3,
+            TURNING_MIN_CLEAR * 100.0
+        ));
+    }
+    Ok(if branch_length <= 1.5 * radius { clear } else { 0.5 * clear.min(radius) })
+}
+
+/// Part of the B31J rigid length between the intersection point and a [`turning_tee`] shorter
+/// than one run diameter, `RIGID_STIFFNESS_FACTOR` times the branch section and no weight, as in
+/// the linear model. `ids` are its far node, section and member.
+fn turning_neck(
+    input: &SolverInput3D,
+    f: &FittingSpec,
+    pipe: &SolverElement3D,
+    at: &SolverNode3D,
+    along: [f64; 3],
+    length: f64,
+    ids: (usize, usize, usize),
+) -> Result<(SolverNode3D, SolverSection3D, SolverElement3D), String> {
+    let (node, _, member) = turning_tee(input, f, pipe, at, along, 0.5 * length, ids)?;
+    let pipe_section = &input.sections[&pipe.section_id.to_string()];
+    let section = SolverSection3D {
+        id: ids.1,
+        name: pipe_section.name.as_ref().map(|n| format!("{n} (B31J rigid length)")),
+        a: pipe_section.a * RIGID_STIFFNESS_FACTOR,
+        iy: pipe_section.iy * RIGID_STIFFNESS_FACTOR,
+        iz: pipe_section.iz * RIGID_STIFFNESS_FACTOR,
+        j: pipe_section.j * RIGID_STIFFNESS_FACTOR,
+        ..pipe_section.clone()
+    };
+    Ok((node, section, member))
+}
+
+/// Tee flexibility for a finite-rotation frame: a member of length `2 * half` centred on the run
+/// surface, from `at` into the branch. With `half` equal to the run radius `at` is the
+/// intersection point. `ids` are its far node, section and member.
 ///
 /// The connector of the linear model cannot be used there. Its axes stay global, and its
 /// translational penalty and the stiffened rigid length put rounding above the solver's force
@@ -2799,26 +2930,17 @@ fn principal_node(
 /// Half of it stands for the rigid length and the other half for branch pipe. Each rotation
 /// therefore takes the B31J joint compliance `1/k` plus that of half its length of pipe, and
 /// the axial stiffness only the latter. Local y is the in-plane bending axis. Only the pipe half
-/// has weight ([`turning_tee_weight`]). Branches no longer than the member are refused.
+/// has weight ([`turning_tee_weight`]).
 fn turning_tee(
     input: &SolverInput3D,
     f: &FittingSpec,
     pipe: &SolverElement3D,
     at: &SolverNode3D,
     along: [f64; 3],
-    branch_length: f64,
+    half: f64,
     (twin, section_id, member_id): (usize, usize, usize),
 ) -> Result<(SolverNode3D, SolverSection3D, SolverElement3D), String> {
-    let half = f.surface_offset_m;
     let length = 2.0 * half;
-    if !(half > 0.0 && branch_length > length) {
-        return Err(format!(
-            "Node {}: the first branch member is {:.1} mm long. 3D rotation review needs more than one run diameter ({:.1} mm) to represent the tee.",
-            f.node_id,
-            branch_length * 1e3,
-            length * 1e3
-        ));
-    }
     let (Some(section), Some(material)) = (
         input.sections.get(&pipe.section_id.to_string()),
         input.materials.get(&pipe.material_id.to_string()),
@@ -2848,7 +2970,7 @@ fn turning_tee(
         },
         SolverElement3D {
             id: member_id,
-            node_i: f.node_id,
+            node_i: at.id,
             node_j: twin,
             section_id,
             release_my_start: false,
@@ -2866,14 +2988,30 @@ fn turning_tee(
     ))
 }
 
-/// Weight of the branch pipe that a [`turning_tee`] replaces, its outer half, as nodal loads with
-/// the same resultant and first moment. Call before moving the branch end: the uniform loads are
+fn input_length(input: &SolverInput3D, member: usize) -> f64 {
+    let e = &input.elements[&member.to_string()];
+    let [a, b] = [e.node_i, e.node_j].map(|n| &input.nodes[&n.to_string()]);
+    dist3([a.x, a.y, a.z], [b.x, b.y, b.z])
+}
+
+fn copy_member_strain(input: &mut SolverInput3D, source: usize, target: usize) {
+    let extra: Vec<_> = input.loads.iter().filter_map(|l| match l {
+        SolverLoad3D::Thermal(t) if t.element_id == source => {
+            Some(SolverLoad3D::Thermal(SolverThermalLoad3D { element_id: target, ..t.clone() }))
+        }
+        _ => None,
+    }).collect();
+    input.loads.extend(extra);
+}
+
+/// Weight of the branch pipe that a [`turning_tee`] replaces, its outer half, as loads on its two
+/// `ends` with the same resultant and first moment. Call before moving the branch end: the uniform loads are
 /// in the local axes of `branch`. `CompiledModel::dead_loads` does not include it.
 fn turning_tee_weight(
     input: &SolverInput3D,
-    f: &FittingSpec,
     branch: &SolverElement3D,
-    twin: usize,
+    half: f64,
+    ends: [usize; 2],
 ) -> Vec<SolverLoad3D> {
     let [a, b] = [branch.node_i, branch.node_j].map(|n| &input.nodes[&n.to_string()]);
     let (x, y, z) = compute_local_axes_3d(a.x, a.y, a.z, b.x, b.y, b.z, None, None, None, None, false);
@@ -2884,10 +3022,10 @@ fn turning_tee_weight(
             continue;
         }
         let force: [f64; 3] = std::array::from_fn(|i| {
-            f.surface_offset_m * (x[i] * q.q_xi + y[i] * q.q_yi + z[i] * q.q_zi)
+            half * (x[i] * q.q_xi + y[i] * q.q_yi + z[i] * q.q_zi)
         });
         // The centre of the outer half is at three quarters of the member.
-        for (node_id, share) in [(f.node_id, 0.25), (twin, 0.75)] {
+        for (node_id, share) in [(ends[0], 0.25), (ends[1], 0.75)] {
             let [fx, fy, fz] = scale3(force, share);
             out.push(SolverLoad3D::Nodal(SolverNodalLoad3D {
                 node_id, fx, fy, fz, mx: 0.0, my: 0.0, mz: 0.0, bw: None,
@@ -2899,6 +3037,83 @@ fn turning_tee_weight(
 
 /// Largest distance between the nodes of a [`piping_ir::NodeLink`] (a link is zero-length).
 const NODE_LINK_MAX_OFFSET_M: f64 = 1e-3;
+
+/// Coincidence tolerance of a node link at finite rotation: rounding of plant coordinates only.
+/// An offset would have to turn with one of the two pipes, and the link does not say which.
+const ROTATION_LINK_MAX_OFFSET_M: f64 = 1e-8;
+
+/// Exact translational ties for the node links of a finite-rotation frame.
+///
+/// Equal translations keep two coincident points coincident at any rotation, and the equal and
+/// opposite forces between them have no lever arm, so the tie is objective. Nothing else a
+/// [`piping_ir::NodeLink`] can hold is: a partial translational link acts along a fixed global
+/// axis between points that separate, and rotation components are not additive at finite
+/// rotation. Those are refused, as is anything the engine cannot combine with a tie.
+///
+/// Links that share nodes form one joint. Every node of a joint follows the one whose support
+/// holds a translation (else the lowest id), so redundant links add no equation and the
+/// reaction stays at the support. The error completes "... excludes node links".
+fn rotation_links(
+    links: &[piping_ir::NodeLink],
+    coords: &HashMap<NodeId, Vec3>,
+    input: &SolverInput3D,
+) -> Result<Vec<Constraint>, String> {
+    let mut joints: Vec<BTreeSet<NodeId>> = Vec::new();
+    for link in links {
+        let name = format!("{}-{}", link.a, link.b);
+        if link.a == link.b {
+            return Err(format!("that join a node to itself ({name})."));
+        }
+        if link.dofs[3..].contains(&true) {
+            return Err(format!("with rotational constraints ({name}). Only links that hold X, Y and Z and leave all rotations free are supported."));
+        }
+        if link.dofs[..3].contains(&false) {
+            return Err(format!("that do not hold all three translations ({name}). A partial link keeps a global axis while its nodes separate."));
+        }
+        let offset = norm3(sub3(coords[&link.a], coords[&link.b]));
+        if !offset.is_finite() || offset > ROTATION_LINK_MAX_OFFSET_M {
+            return Err(format!("with an offset ({name}: {:.6} mm). The nodes must coincide.", offset * 1e3));
+        }
+        let mut joint = BTreeSet::from([link.a, link.b]);
+        joints.retain(|other| {
+            let apart = other.is_disjoint(&joint);
+            if !apart {
+                joint.extend(other);
+            }
+            apart
+        });
+        joints.push(joint);
+    }
+    if joints.is_empty() {
+        return Ok(Vec::new());
+    }
+    let moving = input.supports.values().any(|s| {
+        [s.dx, s.dy, s.dz].into_iter().flatten().any(|v| v != 0.)
+    });
+    let mut ties = Vec::new();
+    for joint in &joints {
+        let mut held = BTreeSet::new();
+        for s in input.supports.values().filter(|s| joint.contains(&s.node_id)) {
+            if s.is_inclined == Some(true) {
+                return Err(format!("on inclined supports (node {}).", s.node_id));
+            }
+            if s.rx || s.ry || s.rz {
+                held.insert(s.node_id);
+            }
+        }
+        if held.len() > 1 {
+            return Err(format!("between restrained nodes {held:?}. The split of the reaction between their supports is indeterminate."));
+        }
+        if moving && !held.is_empty() {
+            return Err(format!("at restrained nodes {held:?} with prescribed movements. A moving frame needs free translations on both sides of each joint."));
+        }
+        let master_node = *held.first().or(joint.first()).expect("a joint has nodes");
+        ties.extend(joint.iter().filter(|&&n| n != master_node).map(|&slave_node| {
+            Constraint::EqualDOF(EqualDOFConstraint { master_node, slave_node, dofs: vec![0, 1, 2] })
+        }));
+    }
+    Ok(ties)
+}
 
 /// Zero-length connector of a [`piping_ir::NodeLink`]: rigid (`1e12` kN/m, kN·m/rad) in the
 /// held DOFs, free in the others. A zero-length connector acts in global axes with local
@@ -3070,7 +3285,7 @@ fn build_solver_input(
     }
 }
 
-fn plain_support(node_id: usize, r: [bool; 6]) -> SolverSupport3D {
+pub(crate) fn plain_support(node_id: usize, r: [bool; 6]) -> SolverSupport3D {
     SolverSupport3D {
         node_id,
         rx: r[0],

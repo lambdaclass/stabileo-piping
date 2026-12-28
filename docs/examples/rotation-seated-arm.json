@@ -1,0 +1,282 @@
+{
+  "network": {
+    "version": 1,
+    "name": "Seated transfer arm · pin, ball, shoe and turning stop",
+    "installTemperatureC": 21,
+    "fluid": {
+      "name": "Water",
+      "densityKgM3": 998,
+      "dynamicViscosityPaS": 0.001,
+      "vaporPressurePa": 2300
+    },
+    "materials": {
+      "a106": {
+        "name": "ASTM A106 Gr. B",
+        "grade": "a106GrB",
+        "eAmbientMpa": 202280,
+        "nu": 0.3,
+        "densityKgM3": 7850,
+        "alphaPerC": 1.21e-05,
+        "scMpa": 138,
+        "shMpa": 138,
+        "syMpa": 241
+      }
+    },
+    "conditions": [
+      {
+        "id": "OPE1",
+        "name": "Receiver movement · synthetic test",
+        "temperatureC": 21,
+        "pressurePa": 0,
+        "cycles": 1
+      }
+    ],
+    "nodes": [
+      {
+        "id": 1,
+        "name": "Base",
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "anchor"
+        },
+        "hydraulic": {
+          "kind": "reservoir",
+          "total_head_m": 20
+        }
+      },
+      {
+        "id": 2,
+        "name": "Pin A",
+        "position": [
+          2,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 3,
+        "name": "Pin B",
+        "position": [
+          2,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "flexible",
+          "k_trans_kn_m": [
+            0,
+            0,
+            0
+          ],
+          "k_rot_knm_rad": [
+            0,
+            0,
+            100
+          ]
+        },
+        "hydraulic": {
+          "kind": "reservoir",
+          "total_head_m": 20
+        }
+      },
+      {
+        "id": 4,
+        "name": "Ball A",
+        "position": [
+          2,
+          1.4,
+          0
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 5,
+        "name": "Ball B",
+        "position": [
+          2,
+          1.4,
+          0
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "reservoir",
+          "total_head_m": 20
+        }
+      },
+      {
+        "id": 6,
+        "name": "Receiver",
+        "position": [
+          3.8,
+          1.4,
+          0
+        ],
+        "support": {
+          "kind": "anchor"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 7,
+        "name": "Arm shoe",
+        "position": [
+          2,
+          0.7,
+          0
+        ],
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": 1,
+        "from": 1,
+        "to": 2,
+        "name": "Fixed side",
+        "kind": {
+          "kind": "pipe",
+          "dn": 100,
+          "schedule": "40",
+          "roughness_m": 4.5e-05,
+          "minor_loss_k": 0,
+          "bend_radius_m": null,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        },
+        "material": "a106"
+      },
+      {
+        "id": 2,
+        "from": 3,
+        "to": 7,
+        "name": "Pin to shoe",
+        "kind": {
+          "kind": "pipe",
+          "dn": 100,
+          "schedule": "40",
+          "roughness_m": 4.5e-05,
+          "minor_loss_k": 0,
+          "bend_radius_m": null,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        },
+        "material": "a106"
+      },
+      {
+        "id": 3,
+        "from": 5,
+        "to": 6,
+        "name": "Moving side",
+        "kind": {
+          "kind": "pipe",
+          "dn": 100,
+          "schedule": "40",
+          "roughness_m": 4.5e-05,
+          "minor_loss_k": 0,
+          "bend_radius_m": null,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        },
+        "material": "a106"
+      },
+      {
+        "id": 4,
+        "from": 7,
+        "to": 4,
+        "name": "Shoe to ball",
+        "kind": {
+          "kind": "pipe",
+          "dn": 100,
+          "schedule": "40",
+          "roughness_m": 4.5e-05,
+          "minor_loss_k": 0,
+          "bend_radius_m": null,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        },
+        "material": "a106"
+      }
+    ],
+    "obstacles": [],
+    "stressData": {
+      "nodeLinks": [
+        {
+          "a": 2,
+          "b": 3,
+          "dofs": [
+            true,
+            true,
+            true,
+            true,
+            true,
+            false
+          ]
+        },
+        {
+          "a": 4,
+          "b": 5,
+          "dofs": [
+            true,
+            true,
+            true,
+            false,
+            false,
+            false
+          ]
+        }
+      ],
+      "cases": {
+        "OPE1": {
+          "movements": {
+            "6": [
+              -0.03,
+              -0.002,
+              -0.004,
+              null,
+              null,
+              null
+            ]
+          }
+        }
+      },
+      "bilinearStops": {
+        "3": [
+          {
+            "dof": 5,
+            "yieldLoad": 0.5,
+            "secondStiffness": 10
+          }
+        ]
+      }
+    }
+  }
+}

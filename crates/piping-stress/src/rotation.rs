@@ -1,4 +1,5 @@
 //! Independent operating-load displacement review for mechanical frames.
+pub(crate) const MAX_MESH_NODES: usize = 600;
 mod endpoint;
 #[cfg(test)]
 mod tests;

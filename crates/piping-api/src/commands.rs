@@ -203,13 +203,29 @@ pub enum Command {
         #[serde(rename = "rackSecondOrder", default, skip_serializing_if = "std::ops::Not::not")]
         rack_second_order: bool,
     },
-    /// 3D corotational versus linear OPE motion for mechanical frames. Requires zero pressure. Includes B31J tees, prescribed translations and grounded bilinear stops with single-axis hinges. Excludes thermal strain, imposed rotations, node links, contact and unloading history. No design verdict.
+    /// Mechanical 3D frame displacement review. Reject extended options explicitly.
     ReviewLargeRotation {
         network: PipingNetwork,
         #[serde(rename = "conditionId")]
         condition_id: String,
         increments: usize,
         divisions: usize,
+        #[serde(default, rename = "enableBourdon")]
+        enable_bourdon: bool,
+        #[serde(default, rename = "enableContact")]
+        enable_contact: bool,
+        #[serde(default, rename = "meshOnly")]
+        mesh_only: bool,
+        #[serde(default, rename = "enableRevolute")]
+        enable_revolute: bool,
+        #[serde(default, rename = "curvedTrial")]
+        curved_trial: bool,
+        #[serde(default, rename = "bendK90degNote3")]
+        bend_k_90deg_note3: bool,
+        #[serde(default, rename = "rotationVectorStops")]
+        rotation_vector_stops: bool,
+        #[serde(default, rename = "pinMidpointToleranceMm")]
+        pin_midpoint_tolerance_mm: Option<f64>,
     },
     /// Check the line against a pipeline code (ASME B31.4 liquids, ASME B31.8 gas).
     CheckPipelineCode {
@@ -1878,7 +1894,7 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "reviewLargeRotation",
-                "description": "3D corotational versus linear OPE motion for mechanical frames. Requires zero pressure. Includes B31J tees, prescribed translations and grounded bilinear stops with single-axis hinges. Excludes thermal strain, imposed rotations, node links, contact and unloading history. No design verdict.",
+                "description": "3D corotational versus linear OPE motion. Supports uniform thermal strain, B31J tees, prescribed translations, grounded bilinear stops and coincident translational links. Closed-end pressure strain and static contact require explicit selection. Excludes thermal gradients, imposed rotations and unloading history. No design verdict.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1886,7 +1902,14 @@ pub fn describe_tools() -> Value {
                         "network": network_schema,
                         "conditionId": { "type": "string" },
                         "increments": { "type": "integer", "minimum": 1, "maximum": 64 },
-                        "divisions": { "type": "integer", "minimum": 2, "maximum": 64 }
+                        "divisions": { "type": "integer", "minimum": 2, "maximum": 64 },
+                        "enableBourdon": { "type": "boolean", "default": false, "description": "Closed-end axial elongation for nonnegative gauge pressure." },
+                        "rotationVectorStops": { "type": "boolean", "default": false, "description": "Sensitivity only. Assume principal rotation vector components as stop travel beyond 0.2 rad, strictly below pi." },
+                        "pinMidpointToleranceMm": { "type": "number", "exclusiveMinimum": 0, "maximum": 0.01, "description": "Sensitivity only. Use the midpoint of offset pin pairs closing a loop in a temporary frame. Requires enableRevolute." },
+                        "curvedTrial": { "type": "boolean", "default": false, "description": "Parabolic intermediate contact trials for straight horizontal arms with rough rests and an RZ pivot. Needs static contact and at least two increments." },
+                        "enableRevolute": { "type": "boolean", "default": false, "description": "Interpret five-DOF links as revolute joints whose axis turns with the pipe. Independent ball joints allowed. Separate pairs only, up to 1200 nodes. Grounded rotational stops may share joint ends. Contact must act at other nodes." },
+                        "meshOnly": { "type": "boolean", "default": false, "description": "Compile and count mesh nodes, frame members, links and contact axes without solving. No displacement or force results." },
+                        "enableContact": { "type": "boolean", "default": false, "description": "Static gap and Coulomb contact at full load, without slip history." }
                     },
                     "required": ["command", "network", "conditionId", "increments", "divisions"],
                     "additionalProperties": false
@@ -3050,7 +3073,12 @@ pub fn execute(cmd: Command) -> CommandResponse {
         Command::ReviewRackCoupling { network, condition_id, study, rack_second_order } => {
             from_result(piping_stress::rack_coupling::review_with(&network, &condition_id, &study, rack_second_order))
         }
-        Command::ReviewLargeRotation { network, condition_id, increments, divisions } => {
+        Command::ReviewLargeRotation { network, condition_id, increments, divisions, enable_bourdon, enable_contact, mesh_only, enable_revolute, curved_trial, rotation_vector_stops, pin_midpoint_tolerance_mm, bend_k_90deg_note3 } => {
+            if enable_bourdon || enable_contact || mesh_only || enable_revolute || curved_trial
+                || rotation_vector_stops || pin_midpoint_tolerance_mm.is_some() || bend_k_90deg_note3
+            {
+                return from_result::<()>(Err("Extended large-rotation options are unavailable for the mechanical frame review.".into()));
+            }
             from_result(piping_stress::rotation::review_large_rotation(&network, &condition_id, increments, divisions))
         }
         Command::CheckPipelineCode {

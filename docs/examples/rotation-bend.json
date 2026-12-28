@@ -1,0 +1,138 @@
+{
+  "network": {
+    "version": 1,
+    "name": "Bend flexibility · 90 degree cantilever",
+    "installTemperatureC": 21,
+    "fluid": {
+      "name": "Water",
+      "densityKgM3": 998,
+      "dynamicViscosityPaS": 0.001,
+      "vaporPressurePa": 2300
+    },
+    "materials": {
+      "a106": {
+        "name": "ASTM A106 Gr. B",
+        "grade": "a106GrB",
+        "eAmbientMpa": 202280,
+        "nu": 0.3,
+        "densityKgM3": 7850,
+        "alphaPerC": 1.21e-05,
+        "scMpa": 138,
+        "shMpa": 138,
+        "syMpa": 241
+      }
+    },
+    "conditions": [
+      {
+        "id": "OPE1",
+        "name": "Mechanical test load",
+        "temperatureC": 21,
+        "pressurePa": 0,
+        "cycles": 1
+      }
+    ],
+    "nodes": [
+      {
+        "id": 1,
+        "name": "Base",
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "anchor"
+        },
+        "hydraulic": {
+          "kind": "reservoir",
+          "total_head_m": 20
+        }
+      },
+      {
+        "id": 2,
+        "name": "Bend",
+        "position": [
+          2,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0.001
+        }
+      },
+      {
+        "id": 3,
+        "name": "Tip",
+        "position": [
+          2,
+          2,
+          0
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0.001
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": 1,
+        "from": 1,
+        "to": 2,
+        "name": "Inlet leg",
+        "kind": {
+          "kind": "pipe",
+          "dn": 100,
+          "schedule": "40",
+          "roughness_m": 4.5e-05,
+          "minor_loss_k": 0,
+          "bend_radius_m": 0.1524,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        },
+        "material": "a106"
+      },
+      {
+        "id": 2,
+        "from": 2,
+        "to": 3,
+        "name": "Outlet leg",
+        "kind": {
+          "kind": "pipe",
+          "dn": 100,
+          "schedule": "40",
+          "roughness_m": 4.5e-05,
+          "minor_loss_k": 0,
+          "bend_radius_m": 0.1524,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        },
+        "material": "a106"
+      }
+    ],
+    "obstacles": [],
+    "stressData": {
+      "cases": {
+        "OPE1": {
+          "loads": {
+            "3": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              8
+            ]
+          }
+        }
+      }
+    }
+  }
+}

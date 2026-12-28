@@ -131,3 +131,56 @@ test("The reference end and the opposite end give distinct signed vectors", asyn
   const [a, b] = from.split(" · ")[0].split(" → ");
   assert.equal((await selected.innerText()).split(" · ")[0], b + " → " + a);
 });
+
+test("alternate sustained stress names its operating case and offers no reaction export", async t => {
+  const p = await open(t), d = await start(p);
+  const { readFile } = await import("node:fs/promises");
+  for (const kind of ["input", "output"]) {
+    const name = "DEMO_" + kind.toUpperCase() + ".XML";
+    const text = await readFile("../docs/examples/commercial-review/" + name, "utf8");
+    await d.locator("[data-" + kind + "]").setInputFiles({
+      name, mimeType: "application/xml",
+      buffer: Buffer.from(text.replaceAll("CASE 2 (SUS)", "CASE 2 (Alt-SUS)")),
+    });
+  }
+  await d.locator("[data-confirm] input").check();
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-current").waitFor();
+  await d.locator("[data-case]").selectOption("1");
+  const warning = d.locator(".cb-results .cb-rotation-warning");
+  assert.match(await warning.innerText(), /Alt-SUS from OPE L1.*stress only/);
+  const quantities = await d.locator("[data-quantity] option").evaluateAll(options => options.map(o => o.value));
+  assert.deepEqual(quantities.sort(), ["SIF", "S_L", "S_h"]);
+  await shot(d, "alternate-sustained");
+  await d.locator("[data-case]").selectOption("0");
+  assert.equal(await warning.count(), 0);
+});
+
+test("Inferred reducer sensitivity stays separate in the app, JSON and print", async t => {
+  const p = await open(t), d = await start(p);
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile("../docs/examples/commercial-review/DEMO_REDUCER_INPUT.XML", "utf8");
+  await d.locator("[data-input]").setInputFiles({
+    name: "DEMO_THIN.XML", mimeType: "application/xml",
+    buffer: Buffer.from(src.replace('WALL_THICK="8.18"', 'WALL_THICK="7"')),
+  });
+  await d.locator("[data-output]").setInputFiles("../docs/examples/commercial-review/DEMO_OUTPUT.XML");
+  await d.locator("[data-mode]").selectOption("infer");
+  await d.locator("[data-confirm] input").check();
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-current").waitFor();
+  await d.locator("[data-case]").selectOption("2");
+  await d.locator("[data-quantity]").selectOption("S_E");
+  const panel = d.locator(".cb-reducer");
+  assert.equal(await panel.locator("tbody tr").count(), 2);
+  assert.match(await panel.innerText(), /Extrapolation only/);
+  await shot(d, "reducer-ends");
+  const report = JSON.parse(await download(p, () => d.locator("[data-json]").click()));
+  assert.equal(report.verdict, null);
+  assert.equal(report.cases[2].reducerEnds.length, 2);
+  const html = await download(p, () => d.locator("[data-html]").click());
+  assert.match(html, /Extrapolation only/);
+  assert.ok(html.includes(report.cases[2].reducerEnds[1].trialActionsMpa.toFixed(3)));
+  await d.locator("[data-case]").selectOption("0");
+  assert.equal(await panel.count(), 0);
+});

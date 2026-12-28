@@ -1,4 +1,4 @@
-import { locationLabel } from "./commercial-benchmark.ts";
+import { locationLabel, reducerTable, reducerNotice, reducerBasis } from "./commercial-benchmark.ts";
 import { describeTrial } from "./commercial-trial.ts";
 import { basis, exportReport, scope, units, type Limits, type Report } from "./commercial-benchmark.ts";
 const esc = (v: string) =>
@@ -49,7 +49,13 @@ export function printable(r: Report, limits: Limits) {
         const count = rows.filter((x) => x.above).length;
         return `<tr><th>${q} · ${units[q]}</th><td>${rows.length}</td><td>${esc(locationLabel(peak))}</td><td>${format(peak.error)}</td><td>${peak.delta.map(format).join(" / ")}</td><td>${limits[q] ?? "Unset"}</td><td${count ? ' class="warn"' : ""}>${limits[q] === undefined ? "—" : count}</td></tr>`;
       }).join("");
-      return `<section><h2>${esc(c.name)}</h2>${grid ? `<table><thead><tr><th>Quantity</th><th>Rows</th><th>Peak at</th><th>Error</th><th>Signed Δ at peak · XYZ or scalar</th><th>Tolerance</th><th>Above</th></tr></thead><tbody>${grid}</tbody></table>` : '<b class="warn">No comparison</b>'}${list(deltas)}${list(c.notes)}${c.unmatched.length ? `<h3>Unmatched · ${c.unmatched.length}</h3>${list(c.unmatched)}` : ""}</section>`;
+      let reducer = "";
+      if (c.reducerEnds?.length) {
+        const [labels, ...cells] = reducerTable(c.reducerEnds);
+        const row = (values: string[]) => "<tr>" + values.map((v) => "<td>" + esc(v) + "</td>").join("") + "</tr>";
+        reducer = `<p class="warn">${reducerNotice}</p><table><thead>${row(labels)}</thead><tbody>${cells.map(row).join("")}</tbody></table><p>${reducerBasis}</p>`;
+      }
+      return `<section><h2>${esc(c.name)}</h2>${grid ? `<table><thead><tr><th>Quantity</th><th>Rows</th><th>Peak at</th><th>Error</th><th>Signed Δ at peak · XYZ or scalar</th><th>Tolerance</th><th>Above</th></tr></thead><tbody>${grid}</tbody></table>` : '<b class="warn">No comparison</b>'}${reducer}${list(deltas)}${list(c.notes)}${c.unmatched.length ? `<h3>Unmatched · ${c.unmatched.length}</h3>${list(c.unmatched)}` : ""}</section>`;
     })
     .join("");
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><meta name="viewport" content="width=device-width,initial-scale=1">

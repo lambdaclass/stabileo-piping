@@ -777,6 +777,11 @@ pub fn reducer_factors(
         return Err(ReducerLimit::WallRatio);
     }
 
+    Ok(reducer_equation(d2, t1, t2, alpha, r2, l2))
+}
+
+// Algebra only. All design calls must go through reducer_factors above.
+fn reducer_equation(d2: f64, t1: f64, t2: f64, alpha: f64, r2: f64, l2: f64) -> ReducerFactors {
     let term = (alpha * t2 / t1).powf(0.8) * (d2 / t2).powf(0.25) * (d2 / r2);
     let short_end = (d2 * t2).sqrt();
     let length_factor = if l2 < short_end {
@@ -786,11 +791,24 @@ pub fn reducer_factors(
     };
     let clamp = |v: f64| (v * length_factor).clamp(1.0, 2.0);
     let i = clamp(0.6 + 0.003 * term);
-    Ok(ReducerFactors {
+    ReducerFactors {
         i_in: i,
         i_out: i,
         i_t: clamp(0.3 + 0.0015 * term),
-    })
+    }
+}
+
+/// Outside-range sensitivity for a paired XML report only. Never feed this
+/// extrapolation back into the compiled model or stress checks.
+#[cfg(any(test, feature = "commercial-review"))]
+pub(crate) fn xml_wall_sensitivity(large: PipeDims, small: PipeDims) -> Option<ReducerFactors> {
+    if reducer_factors(large, small, ReducerGeometry::default()) != Err(ReducerLimit::WallRatio)
+        || large.wall >= small.wall || large.wall <= 0. || 2. * small.wall >= small.od
+    {
+        return None;
+    }
+    let angle = (60. * (large.od / small.od - 1.)).min(60.);
+    Some(reducer_equation(small.od, large.wall, small.wall, angle, 0.1 * large.od, 0.1 * small.od))
 }
 
 /// ASME B31J-2017 Table 1-1 item 3.1 SIFs for either reducer kind. The table has no separate
