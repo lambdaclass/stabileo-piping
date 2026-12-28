@@ -576,10 +576,21 @@ export class PipingEngine {
     );
     // The engine only sets this marker after validating topology and dimensions.
     // Never treat parse/validation errors or a user-supplied evaluation as a valid solve.
-    const details = response.details as { validatedGeometry?: boolean; format?: string } | undefined;
+    const details = response.details as {
+      validatedGeometry?: boolean; format?: string; warnings?: unknown[]; validationErrors?: {kind: string}[];
+    } | undefined;
     const validated = response.status === "error" && details?.validatedGeometry === true;
     const draftFormat = validated && details.format === "json" ? importFormat : details?.format;
     const review = validated && (draftFormat === "stress" || draftFormat === "cii" || draftFormat === "pcf");
+    // A disconnected CII fails hydraulic validation before the solver runs.
+    // Keep the rejection and the current project, but show the affected run.
+    const records = Array.isArray(details?.warnings) ? details.warnings.map(readWarning) : [];
+    const problem = response.status === "error" && details?.format === "cii" &&
+      records.find(w => w.code === "ciiInvalidDimensions" || w.code === "ciiFreeRotation");
+    if (problem && !review && details?.validationErrors?.length === 1 &&
+        details.validationErrors[0].kind === "disconnectedGraph") {
+      throw new Error(warningText(problem) + " Hydraulic analysis requires one connected network.");
+    }
     const raw = review ? details : unwrapResponse(response);
     const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
     const initial = normalizeBundle(raw);
@@ -606,10 +617,10 @@ export class PipingEngine {
     }
     // Import warnings arrive as `{ code, message, line? }` records.
     const rawWarnings = Array.isArray(rec.warnings) ? rec.warnings : [];
-    const records = rawWarnings.map(readWarning);
+    const warningsWithLocation = review ? records : rawWarnings.map(readWarning);
     const reducerCandidates = rawWarnings.find(w => w?.code === "ciiXmlReducerCandidates")?.reducerCandidates;
-    const warnings = records.map(warningText);
-    const warningCodes = records.map((w) => w.code);
+    const warnings = warningsWithLocation.map(warningText);
+    const warningCodes = warningsWithLocation.map((w) => w.code);
     const format = review ? draftFormat : typeof rec.format === "string" ? rec.format : "unknown";
     const summary =
       rec.summary && typeof rec.summary === "object"
@@ -617,10 +628,13 @@ export class PipingEngine {
         : {};
     bundle.importFormat = format;
     bundle.importWarnings = warnings;
-    if (records.length) bundle.importWarningRecords = records;
+    if (warningsWithLocation.length) bundle.importWarningRecords = warningsWithLocation;
     this.lastSolveMs = performance.now() - t0;
+    // Lead with the original CII endpoints. Solver node numbers may include
+    // generated reducer stations or a long list of possible mechanism DOFs.
+    const reason = response.message || "Coupled solve failed";
     return { bundle, format, warnings, warningCodes, summary, solveMs: this.lastSolveMs,
-      reducerCandidates, solveError: review ? response.message || "Coupled solve failed" : undefined };
+      reducerCandidates, solveError: review ? (problem ? warningText(problem) + " " + reason : reason) : undefined };
   }
 
   public async optimizeDiameters(

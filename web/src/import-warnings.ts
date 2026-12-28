@@ -46,7 +46,7 @@ export const warningGroups = {
     codes: ["pcfHangerAsRest", "pcfAssumedFriction", "assumedSupport", "supportOffLine",
       "supportOnBend", "supportsMerged", "ciiFrictionLoss", "ciiGap", "ciiStiffnessLoss",
       "ciiStiffness", "ciiSupportApproximation", "ciiGuideDirection", "ciiHanger", "ciiHangerToSize",
-      "ciiOneWay", "ciiUnrestrainedComponent", "ciiSnubber"],
+      "ciiOneWay", "ciiUnrestrainedComponent", "ciiFreeRotation", "ciiSnubber"],
   },
   Mass: {
     action: "Check component masses and units against the equipment list before using support reactions.",
@@ -56,7 +56,7 @@ export const warningGroups = {
     action: "Compare nominal sizes and wall thicknesses with the line specification.",
     codes: ["pcfComponentBore", "approximatedBore", "assumedSchedule", "pcfScheduleRead",
       "pcfScheduleUnresolved", "pcfAssumedUnits", "ciiUnitsAssumed", "ciiPipeNotExact",
-      "ciiBendRadius", "ciiThinWall", "ciiReducer", "ciiXmlReducerInferred"],
+      "ciiBendRadius", "ciiInvalidDimensions", "ciiThinWall", "ciiReducer", "ciiXmlReducerInferred"],
   },
   Other: {
     action: "Review remaining source assumptions, loads and boundary conditions.",

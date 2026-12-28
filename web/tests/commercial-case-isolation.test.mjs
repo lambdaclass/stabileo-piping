@@ -121,6 +121,38 @@ for (const [name,run] of Object.entries(paths)) {
     }
   });
 
+  test(name+" · dated code labels preserve the supported edition and its numerical results",()=>{
+    for(const [year,date] of [[2018,"Aug 30, 2019"],[2022,"January 31, 2023"]]) {
+      const plain=output.replaceAll('CODE="B31.3"',`CODE="B31.3 -${year}"`);
+      const dated=plain.replaceAll(`-${year}"`,`-${year}, ${date}"`);
+      const r=compare(input,dated);
+      assert.equal(r.replayBasis.bends.edition,year);
+      sameValidCases(compare(input,plain),r);
+      assert.equal(JSON.parse(run(input,dated.replace(date,date+" B31.1"))).status,"error");
+    }
+  });
+
+  test(name+" · mixed report and element codes retain mechanical rows only, in either order",()=>{
+    const baseline=compare(input,output);
+    const mechanical=new Set(["Translation","Rotation","Force","Moment","End force","End moment"]);
+    for(const [label,element,expected] of [
+      ["B31.3 -2018, Aug 30, 2019","B31.3 -2020, June 18, 2021",["B31.3-2020"]],
+      ["B31.3 -2020","B31.3 Chapter IX -2018, Aug 30, 2019",["B31.3 Chapter IX-2018","B31.3-2020"]],
+      ["B31.3 Chapter IX -2018","B31.3-2018",["B31.3 Chapter IX-2018"]],
+    ]) {
+      const xml=output.replace('CODE="B31.3"',`CODE="${label}"`).replace(' STRESS_CNVCON=',` CODE="${element}" STRESS_CNVCON=`);
+      const r=compare(input,xml);
+      assert.equal(r.replayBasis.bends.edition,null);
+      assert.deepEqual(r.replayBasis.bends.mechanicalOnlyCodes,expected);
+      assert.match(r.notes.join(" "),/Stress comparison withheld/);
+      for(const n of [1,2,3]) {
+        const retained=at(baseline,n).rows.filter(row=>mechanical.has(row.quantity));
+        assert.ok(retained.length);
+        assert.deepEqual(at(r,n).rows,retained);
+      }
+    }
+  });
+
   test(name+" · unsupported standards and editions cannot silently select default bends",()=>{
     for(const code of ["B31.1", "B31.3 -2014", "B31.3 -2024", "EN-13480", "B31.3 -2022-2018"]) {
       const xml=output.replace('CODE="B31.3"','CODE="B31.3-2022"').replace('CODE="B31.3"','CODE="'+code+'"');

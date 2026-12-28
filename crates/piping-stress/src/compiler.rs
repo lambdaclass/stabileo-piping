@@ -574,10 +574,14 @@ pub(crate) fn compile_frame(
             None => lookup_pipe(dn, schedule),
         }
         .ok_or_else(|| {
-            format!(
-                "Edge {} has invalid pipe dimensions (DN{} Sch '{}')",
-                edge.id, dn, schedule
-            )
+            if let Some(section) = section {
+                format!(
+                    "Edge {} has invalid pipe dimensions (N{} to N{}, OD {} mm, wall {} mm). Check the source section and units.",
+                    edge.id, edge.from, edge.to, section.od_m * 1000.0, section.wall_m * 1000.0
+                )
+            } else {
+                format!("Edge {} has invalid pipe dimensions (DN{} Sch '{}')", edge.id, dn, schedule)
+            }
         })?;
         let imported_rigid = section.is_some_and(|section| section.rigid_mass_kg.is_some());
         // CAESAR II makes a rigid element ten times the input wall thick, keeping the bore:
