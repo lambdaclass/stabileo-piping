@@ -990,3 +990,36 @@ fn transient_probes_keep_signed_plant_motion_on_the_full_clock() {
     assert_eq!(large.max_displacement_m, original.max_displacement_m);
     assert_eq!(large.governing_ratio, original.governing_ratio);
 }
+
+#[test]
+fn spectral_amplitudes_cannot_be_transferred_as_a_signed_support_case() {
+    use piping_stress::support_loads::{
+        support_load_sheet, OccasionalKind, SheetOccasionalCase, SupportLoadSheetOptions,
+    };
+    let net = cantilever();
+    let opts = StressOptions::default();
+    for combination_rule in [ModalCombinationRule::Cqc, ModalCombinationRule::Srss] {
+        let spec = ResponseSpectrumSpec {
+            points: vec![
+                SpectrumPoint { period_s: 0.0, sa_g: SA_G },
+                SpectrumPoint { period_s: 10.0, sa_g: SA_G },
+            ],
+            direction: [0.0, 1.0, 0.0],
+            damping_ratio: 0.05,
+            combination_rule,
+            scale_factor: 1.0,
+        };
+        let result = solve_response_spectrum_occasional(
+            &net, &net.conditions[0],
+            &ModalOptions { num_modes: 2, ..Default::default() },
+            &spec, &opts, 1.33,
+        ).unwrap().occasional;
+        assert!(result.verified);
+        let sheet = SupportLoadSheetOptions {
+            occasional: vec![SheetOccasionalCase::from_result(OccasionalKind::Seismic, result)],
+            ..Default::default()
+        };
+        let error = support_load_sheet(&net, &net.conditions[0], &opts, &sheet).err();
+        assert!(error.as_deref().is_some_and(|e| e.contains("signed reactions")), "{error:?}");
+    }
+}
