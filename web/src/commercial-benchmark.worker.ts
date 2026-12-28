@@ -19,6 +19,7 @@ type Request = {
   fittings?: Blob;
   bilinear: boolean;
   frictionless: boolean;
+  installationTemperatureC?: number;
   bilateralGuides: boolean;
   mode: string;
   plainSingleJunction: boolean;
@@ -35,6 +36,7 @@ self.onmessage = async ({ data }: { data: Request }) => {
     const settings: TrialSettings = {
       bilinear: data.bilinear,
       frictionless: data.frictionless,
+      installationTemperatureC: data.installationTemperatureC,
       bilateralGuides: data.bilateralGuides,
       plainSingleJunction: data.plainSingleJunction,
       plainJunctions: data.mode === "plain",

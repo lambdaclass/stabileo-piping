@@ -147,6 +147,26 @@ export function bendingDifference(f?: EndFactors | null) {
   return f.bending.some((b, i) => b.toFixed(3) !== f.reported[i]!.toFixed(3));
 }
 
+// Keep both sensitivities separate from the comparison and its screening ratios.
+export function probeText(f?: EndFactors | null) {
+  const section = f?.adjacentSection;
+  if (section)
+    return "Section toward N" + section.toward + " · " + section.odMm.toFixed(3) + " × " +
+      section.wallMm.toFixed(3) + " mm · " + section.stressMpa.toFixed(4) + " MPa";
+  const tee = f?.historicalTee;
+  if (tee)
+    return "Historical tee · i = " + tee.factor.toFixed(6) + " · " + tee.stressMpa.toFixed(4) + " MPa";
+  return "";
+}
+export function probeNotes(c: ComparisonCase): string[] {
+  const notes: string[] = [];
+  if (c.endFactors?.some(f => f.adjacentSection))
+    notes.push("Section trial · short transition outlet with the next pipe’s OD and wall, including its pressure thrust for S_L. End actions and factors stay fixed. Reducer geometry is unconfirmed.");
+  if (c.endFactors?.some(f => f.historicalTee))
+    notes.push("Historical tee trial · unresolved welding tee with two legs. At this end only, raise each bending factor to at least the historical single factor. Keep axial, torsion and end actions fixed. The branch still needs review.");
+  return notes;
+}
+
 export const unitNote =
   "Unit factors · expansion stress with bending, axial and torsion factors set to 1. Same Stabileo end actions, section and flexibility. Diagnostic only. Excludes bends and reducers.";
 
@@ -154,6 +174,8 @@ export const bendingNote =
   "In-plane / out-of-plane bending factors at the same end. Trial replaces only bending with the printed pair. Forces, section, axial and torsion factors stay fixed. Trial requires both factors ≥ 1 and an identified plane for unequal factors.";
 export function endCsv(report: Report, c: ComparisonCase, limits: Limits) {
   const fields = endFields(c);
+  const section = c.endFactors?.some(f => f.adjacentSection);
+  const tee = c.endFactors?.some(f => f.historicalTee);
   const tangent = tangentKeys(c);
   const factors = factorIndex(c);
   const review = new Map(stressReview(c).map((x) => [x.node + "/" + x.to, x]));
@@ -193,6 +215,8 @@ export function endCsv(report: Report, c: ComparisonCase, limits: Limits) {
       "End screen v1 (driver)",
       "Incomplete end reason",
       "Unit factors at fixed actions (MPa)",
+      ...(section ? ["Next pipe toward", "Next OD (mm)", "Next wall (mm)", "Next section trial (MPa)"] : []),
+      ...(tee ? ["Historical tee factor", "Historical tee trial (MPa)"] : []),
     ].join(","),
   ];
   const options = report.trial?.settings;
@@ -250,6 +274,9 @@ export function endCsv(report: Report, c: ComparisonCase, limits: Limits) {
               check?.screen?.driver ?? "",
               check?.reason ?? "",
               factor?.withUnitFactorsMpa ?? "",
+              ...(section ? [factor?.adjacentSection?.toward ?? "", factor?.adjacentSection?.odMm ?? "",
+                factor?.adjacentSection?.wallMm ?? "", factor?.adjacentSection?.stressMpa ?? ""] : []),
+              ...(tee ? [factor?.historicalTee?.factor ?? "", factor?.historicalTee?.stressMpa ?? ""] : []),
             ]
               .map(cell)
               .join(","),

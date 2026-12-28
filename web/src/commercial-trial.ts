@@ -17,6 +17,7 @@ export type TrialSettings = {
   plainJunctions: boolean;
   plainSingleJunction?: boolean;
   frictionless: boolean;
+  installationTemperatureC?: number;
   bilateralGuides: boolean;
   inferReducers: boolean;
   splitShortTransitions?: boolean;
@@ -185,6 +186,7 @@ export function describeTrial(s: TrialSettings) {
     s.bilinear && "Bilinear stops",
     s.bilateralGuides && "XML gaps with two-way vertical restraint",
     s.frictionless && "Zero friction",
+    s.installationTemperatureC !== undefined && "Installation " + s.installationTemperatureC + " °C",
   ]
     .filter(Boolean)
     .join(" · ");

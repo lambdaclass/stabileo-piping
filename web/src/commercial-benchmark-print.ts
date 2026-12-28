@@ -1,5 +1,5 @@
 import { expansionTable, expansionNote } from "./commercial-expansion.ts";
-import { unitNote, bendingDifference, stressReview, members, endCoverage } from "./commercial-ends.ts";
+import { probeNotes, probeText, unitNote, bendingDifference, stressReview, members, endCoverage } from "./commercial-ends.ts";
 import { guideTable, guideBasis, guideNotice, locationLabel, reducerTable, reducerNotice, reducerBasis } from "./commercial-benchmark.ts";
 import { describeTrial } from "./commercial-trial.ts";
 import { replayEvidence, allowableDetails, basis, exportReport, scope, units, type Limits, type Report } from "./commercial-benchmark.ts";
@@ -81,6 +81,11 @@ export function printable(r: Report, limits: Limits) {
           factor?.withUnitFactorsMpa !== undefined && [...factor.bending, factor.axial, factor.torsion].some(v => v !== 1)
             ? ["N" + node + " → N" + to + " · " + format(factor.withUnitFactorsMpa) + " MPa"] : []);
         if (unit.length) factorNote += "<p>" + esc(unitNote) + " Ends with non-unit factors</p>" + list(unit);
+        const probes = reviewed.flatMap(({node, to, factor}) => {
+          const text = probeText(factor);
+          return text ? ["N" + node + " → N" + to + " · " + text] : [];
+        });
+        if (probes.length) factorNote += "<h3>Diagnostics at fixed actions</h3>" + list(probeNotes(c)) + list(probes);
         const checked = reviewed.filter(x => x.fitting);
         if (checked.length)
           factorNote += "<p>Check fittings · " + checked.length + " ends</p>" +

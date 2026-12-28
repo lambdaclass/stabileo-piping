@@ -74,6 +74,8 @@ test("Zero inference needs at least one loaded rest and never overrides a signed
   const full = compare(reports("full"));
   const zero = compare(reports("zero"));
   assert.equal(inferred(zero).length, 2);
+  assert.match(at(zero, 1).notes.join(" "), /2\/2 matched.*\|V\| 1.00000 kN.*H\/V 0.00000/);
+  assert.match(at(full, 1).notes.join(" "), /largest at N(20|30).*does not establish slip/);
   assert.deepEqual(warnings(zero), []);
   assert.ok(Math.abs(f20(zero)[0]) < 1e-9 && Math.abs(f20(zero)[2]) < 1e-9);
   const unloaded = compare(reports("unloaded"));
