@@ -135,8 +135,10 @@ test("printed stresses and factors never calibrate the reducer reconstruction", 
 
 test("missing or ambiguous end actions withhold the entire reducer pair", () => {
   for (const xml of [
-    output.replace(/(<GLOBAL_FORCE_REPORT[^>]*>\s*)<ELEMENT [^\n]+/, "$1"),
-    output.replace(/(<GLOBAL_FORCE_REPORT[^>]*>\s*)(<ELEMENT [^\n]+)/, "$1$2\n$2"),
+    output.replace('<GLOBAL_FORCE_REPORT NUM_ELEMENTS="7"', '<GLOBAL_FORCE_REPORT NUM_ELEMENTS="6"')
+      .replace(/(<GLOBAL_FORCE_REPORT[^>]*>\s*)<ELEMENT [^\n]+/, "$1"),
+    output.replace('<GLOBAL_FORCE_REPORT NUM_ELEMENTS="7"', '<GLOBAL_FORCE_REPORT NUM_ELEMENTS="8"')
+      .replace(/(<GLOBAL_FORCE_REPORT[^>]*>\s*)(<ELEMENT [^\n]+)/, "$1$2\n$2"),
   ]) {
     const c = sensitivity(xml);
     assert.equal(c.reducerEnds, undefined);

@@ -903,6 +903,9 @@ pub struct SurgeStressCheck {
     /// Return XYZ dynamic translations for the hydraulic history nodes.
     #[serde(default)]
     pub record_probe_motion: bool,
+    /// Return midpoint dynamic reactions for explicitly selected support nodes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub record_support_history: bool,
     /// Viscous dampers of the time history. The model's own snubbers act rigidly in it.
     #[serde(default)]
     pub dampers: Vec<piping_stress::dynamics::transient::Damper>,
@@ -966,6 +969,14 @@ fn surge_with_stress(
     if stress.is_some_and(|c| c.record_probe_motion) && transient.is_none() {
         return Err("recordProbeMotion requires structural time history".into());
     }
+    if let Some(check) = stress.filter(|c| c.record_support_history) {
+        if !check.time_history {
+            return Err("recordSupportHistory requires stress.timeHistory to be true".into());
+        }
+        if options.history_nodes.is_empty() {
+            return Err("recordSupportHistory requires explicit options.historyNodes".into());
+        }
+    }
     run_options.record_leg_forces |= compute_dlf || transient.is_some();
     let mut surge = if transient.is_some() {
         piping_hydraulics::surge::analyze_structural_surge(network, &steady, event, &run_options)?
@@ -985,17 +996,19 @@ fn surge_with_stress(
             damping_ratio: check.damping,
             ..Default::default()
         };
-        let probes = if check.record_probe_motion {
-            // Keep hydraulic history intact, with one motion trace per node in request order.
+        let probes = if check.record_probe_motion || check.record_support_history {
+            // Keep hydraulic history intact, with one structural trace per selected node.
             let mut seen = std::collections::HashSet::new();
             surge.history.iter().map(|probe| probe.node_id).filter(|id| seen.insert(*id)).collect::<Vec<_>>()
         } else {
             Vec::new()
         };
-        history = Some(transient::solve_with_probes(
+        history = Some(transient::solve_with_recording(
             network, &select_condition(network, check.condition_index)?,
             &check.options.clone().unwrap_or_default(), &modal,
-            &surge.leg_force_times_s, &legs, &check.dampers, &probes,
+            &surge.leg_force_times_s, &legs, &check.dampers,
+            if check.record_probe_motion { &probes } else { &[] },
+            if check.record_support_history { &probes } else { &[] },
         )?);
     }
     // Per-leg load factors from the force histories at the piping's natural frequencies.
@@ -1743,6 +1756,7 @@ pub fn describe_tools() -> Value {
                                 "dynamicLoadFactor": { "type": "number", "minimum": 0, "description": "Zero skips the static check with timeHistory. DLF on the peak leg forces (default 2, a suddenly applied step)." },
                                 "timeHistory": { "type": "boolean", "description": "Return structuralHistory separately from the static occasional check. Inspect verified and verificationIssues for stress, supportModeCheck for reaction loads and damperModeCheck for viscous devices." },
                                 "recordProbeMotion": { "type": "boolean", "description": "With timeHistory, return dynamic translationM [X,Y,Z] in metres for the hydraulic history nodes on structuralHistory.timesS. A trimmed corner uses its bend midpoint. Omitted with a warning above 250000 node-time samples." },
+                                "recordSupportHistory": { "type": "boolean", "default": false, "description": "Requires timeHistory and explicit options.historyNodes. structuralHistory.supportHistory reports the dynamic reaction of each selected support on the pipe in global XYZ, excluding SUS. Each row has nodeId, timesS at structural interval midpoints, simultaneous forceKn and momentKnm. Free nodes are omitted. Omitted with a warning above 250000 node-time samples." },
                                 "dampers": { "type": "array", "description": "Viscous dampers to ground for timeHistory. The model's snubbers are rigid and always included.", "items": { "type": "object", "required": ["nodeId","axis","dampingNsM"], "properties": {
                                     "nodeId": {"type":"integer","minimum":0},
                                     "axis": {"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},

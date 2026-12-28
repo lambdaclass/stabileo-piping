@@ -9,7 +9,7 @@ use piping_optimize::CoupledEvaluation;
 use piping_stress::api610::{Api610Basis, Api610Face};
 use piping_stress::nozzles::{LocalStressCategory, VesselNozzleReport};
 
-use crate::clauses::{element_checks, write_clause_section, ReportExtras};
+use crate::clauses::{matched_element_checks, write_clause_section, ReportExtras};
 
 /// Render a deterministic, publication-ready Markdown engineering calculation report
 /// from a `PipingNetwork` and its `CoupledEvaluation`.
@@ -25,6 +25,24 @@ pub fn render_markdown_report_with(
     extras: &ReportExtras,
 ) -> String {
     let mut out = String::with_capacity(8192);
+    let ranges_verified = eval.stress.ranges_verified_for(net);
+    // Pairing current loads or dimensions with previous values and certificates
+    // would misrepresent the entire coupled evaluation, including clearance.
+    if !eval.stress.matches_network(net) {
+        let reason = if eval.stress.network_fingerprint.is_none() {
+            "The evaluation has no network fingerprint."
+        } else {
+            "The evaluation belongs to a different network or revision."
+        };
+        let _ = writeln!(out, "# Piping Engineering Calculation Report\n");
+        let _ = writeln!(out, "**Network:** {}  ", net.name);
+        let _ = writeln!(out, "**Design Check:** INCOMPLETE  ");
+        let _ = writeln!(out, "{reason} Recalculate before using the results.");
+        if !eval.feasible && !range_review_only(eval, ranges_verified) && !npsh_review_only(eval) {
+            let _ = writeln!(out, "\n**Previous evaluation:** FAIL");
+        }
+        return out;
+    }
 
     let node_names: BTreeMap<NodeId, String> = net
         .nodes
@@ -41,7 +59,7 @@ pub fn render_markdown_report_with(
     let _ = writeln!(out);
     let _ = writeln!(out, "**Network:** {}  ", net.name);
     let _ = writeln!(out, "**IR Schema Version:** {}  ", net.version);
-    let _ = writeln!(out, "**Design Check:** {}  ", design_check_label(eval));
+    let _ = writeln!(out, "**Design Check:** {}  ", design_check_label(eval, ranges_verified));
     if eval.stress.pump_checks.iter().any(|p| p.passed == Some(true) && p.requires_purchaser_approval) {
         let _ = writeln!(out, "**Pump review:** API 610 Annex F requires purchaser approval. See the pump cases below.  ");
     }
@@ -61,9 +79,9 @@ pub fn render_markdown_report_with(
     write_network_summary(&mut out, net, eval);
     write_hydraulic_section(&mut out, net, eval, &node_names, &edge_names);
     write_thermal_section(&mut out, net, eval, &edge_names);
-    write_stress_section(&mut out, net, eval, extras, &node_names, &edge_names);
+    write_stress_section(&mut out, net, eval, ranges_verified, extras, &node_names, &edge_names);
     write_clearance_section(&mut out, net, eval, &edge_names);
-    write_certificate_section(&mut out, eval);
+    write_certificate_section(&mut out, eval, ranges_verified);
     write_disclaimer(&mut out);
 
     out
@@ -158,9 +176,9 @@ fn certification_gaps(eval: &CoupledEvaluation) -> Vec<CertificationGap> {
 
 // A review hold still blocks optimization. Do not describe it as an overload,
 // or let it hide a separate violation (including a stricter project limit).
-fn range_review_only(eval: &CoupledEvaluation) -> bool {
+fn range_review_only(eval: &CoupledEvaluation, ranges_verified: bool) -> bool {
     let stress = &eval.stress;
-    !stress.ranges_verified()
+    !ranges_verified
         && stress.converged
         && stress.max_ratio <= 1.0
         && stress.bilinear_screens.is_empty()
@@ -173,8 +191,23 @@ fn range_review_only(eval: &CoupledEvaluation) -> bool {
             .eq(eval.violations.iter().map(|v| ("range", v)))
 }
 
-fn check_status(passed: bool, eval: &CoupledEvaluation) -> &'static str {
-    if range_review_only(eval) || (passed && !eval.stress.ranges_verified()) {
+// Missing pump data blocks design review without establishing a negative
+// margin. A separate constraint violation must still take precedence.
+fn npsh_review_only(eval: &CoupledEvaluation) -> bool {
+    let mut blockers = eval.issues.iter().filter(|i| i.severity == piping_optimize::IssueSeverity::Fail);
+    let mut missing = false;
+    for message in &eval.violations {
+        let Some(issue) = blockers.next() else { return false };
+        if &issue.message != message || !matches!(issue.source.as_str(), "range" | "npsh") {
+            return false;
+        }
+        missing |= issue.source == "npsh";
+    }
+    missing && blockers.next().is_none()
+}
+
+fn check_status(passed: bool, eval: &CoupledEvaluation, ranges_verified: bool) -> &'static str {
+    if range_review_only(eval, ranges_verified) || (passed && !ranges_verified) {
         return "INCOMPLETE";
     }
     if !passed {
@@ -186,8 +219,11 @@ fn check_status(passed: bool, eval: &CoupledEvaluation) -> &'static str {
     }
 }
 
-fn design_check_label(eval: &CoupledEvaluation) -> String {
-    if range_review_only(eval) || (eval.feasible && !eval.stress.ranges_verified()) {
+fn design_check_label(eval: &CoupledEvaluation, ranges_verified: bool) -> String {
+    if npsh_review_only(eval) {
+        return "INCOMPLETE (required NPSH margin unavailable, see pump operating points)".into();
+    }
+    if range_review_only(eval, ranges_verified) || (eval.feasible && !ranges_verified) {
         return "INCOMPLETE (operating range requires independent verification)".into();
     }
     let review = eval
@@ -522,6 +558,9 @@ fn write_hydraulic_section(
                 let status = match er.npsh_margin_m {
                     Some(m) if m >= 0.0 => "PASS",
                     Some(_) => "CAVITATION RISK",
+                    None if er.pump.as_ref().is_some_and(|p| p.closed) => "SHUT",
+                    None if er.pump.is_some() && eval.require_npsh_positive => "INCOMPLETE",
+                    None if er.pump.is_some() => "NOT REQUIRED",
                     None => "—",
                 };
                 let _ = writeln!(
@@ -979,6 +1018,7 @@ fn write_stress_section(
     out: &mut String,
     net: &PipingNetwork,
     eval: &CoupledEvaluation,
+    ranges_verified: bool,
     extras: &ReportExtras,
     node_names: &BTreeMap<NodeId, String>,
     edge_names: &BTreeMap<EdgeId, String>,
@@ -996,7 +1036,7 @@ fn write_stress_section(
         } else {
             "NOT CONVERGED"
         },
-        check_status(stress.converged && stress.passed, eval),
+        check_status(stress.converged && stress.passed, eval, ranges_verified),
         if stress.used_nonlinear_contact {
             "Nonlinear gap/friction contact"
         } else {
@@ -1075,7 +1115,6 @@ fn write_stress_section(
 
     let stress_edge_map: BTreeMap<EdgeId, _> =
         stress.edges.iter().map(|e| (e.edge_id, e)).collect();
-    let ranges_verified = stress.ranges_verified();
     for edge in &net.edges {
         let name = edge_names.get(&edge.id).map(String::as_str).unwrap_or("—");
         if let Some(es) = stress_edge_map.get(&edge.id) {
@@ -1108,7 +1147,7 @@ fn write_stress_section(
     }
     let _ = writeln!(out);
 
-    write_clause_section(out, &element_checks(net, eval, extras), extras);
+    write_clause_section(out, &matched_element_checks(net, eval, extras), extras);
 
     // Support Reactions (with Em/Ea scaling per ASME B31.3 §319.5.1)
     let _ = writeln!(
@@ -1382,7 +1421,7 @@ fn write_clearance_section(
     }
 }
 
-fn write_certificate_section(out: &mut String, eval: &CoupledEvaluation) {
+fn write_certificate_section(out: &mut String, eval: &CoupledEvaluation, ranges_verified: bool) {
     let _ = writeln!(out, "## 6. Compliance Summary & Certification");
     let _ = writeln!(out);
     let _ = writeln!(out, "| Check | Status |");
@@ -1399,7 +1438,7 @@ fn write_certificate_section(out: &mut String, eval: &CoupledEvaluation) {
     let _ = writeln!(
         out,
         "| ASME B31.3 Stress & Wall Thickness | {} |",
-        check_status(eval.stress.converged && eval.stress.passed, eval)
+        check_status(eval.stress.converged && eval.stress.passed, eval, ranges_verified)
     );
     let _ = writeln!(
         out,
@@ -1436,7 +1475,7 @@ fn write_certificate_section(out: &mut String, eval: &CoupledEvaluation) {
     let _ = writeln!(
         out,
         "| **Overall Coupled Evaluation** | **{}**, {} |",
-        check_status(eval.feasible, eval),
+        if npsh_review_only(eval) { "INCOMPLETE" } else { check_status(eval.feasible, eval, ranges_verified) },
         if gaps.is_empty() {
             "CERTIFIED"
         } else {
@@ -1632,6 +1671,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::clauses::element_checks;
     use crate::examples::pump_to_vessel_example;
     use piping_optimize::{evaluate_coupled, CoupledConstraints};
 
@@ -1743,6 +1783,96 @@ mod tests {
         assert!(!overall.contains("NOT CERTIFIED"), "{overall}");
     }
 
+    fn assert_unmatched_evaluation(net: &PipingNetwork, eval: &CoupledEvaluation) {
+        let extras = ReportExtras::default();
+        let md = render_markdown_report(net, eval);
+        let html = crate::render_html_report(net, eval, &extras);
+        for report in [&md, &html] {
+            assert!(report.contains("INCOMPLETE") && report.contains("Recalculate"));
+            assert!(!report.contains("PASS") && !report.contains("CERTIFIED"));
+            assert!(!report.contains("Estimated Capital Cost"));
+        }
+        assert!(element_checks(net, eval, &extras).is_empty());
+    }
+
+    #[test]
+    fn reports_require_the_original_network_even_with_identical_ids() {
+        let (net, mut eval) = feasible_eval();
+        assert!(eval.stress.matches_network(&net));
+        assert!(eval.thermal.is_some());
+        assert!(!element_checks(&net, &eval, &ReportExtras::default()).is_empty());
+        let mut edited = net.clone();
+        edited.conditions[0].pressure_pa += 100_000.;
+        assert!(eval.stress.ranges_verified_for(&edited));
+        assert_unmatched_evaluation(&edited, &eval);
+        edited = net.clone();
+        edited.obstacles.push(piping_ir::ObstacleBox {
+            id: "NEW".into(), name: "New box".into(),
+            min: [0.; 3], max: [1.; 3], margin_m: 0.,
+        });
+        assert_unmatched_evaluation(&edited, &eval);
+        eval.stress.network_fingerprint = None;
+        assert_unmatched_evaluation(&net, &eval);
+        assert!(render_markdown_report(&net, &eval).contains("no network fingerprint"));
+        eval.feasible = false;
+        assert!(render_markdown_report(&net, &eval).contains("Previous evaluation:** FAIL"));
+    }
+
+    #[test]
+    fn range_coverage_requires_the_model_conditions_and_runs() {
+        let (mut net, _) = feasible_eval();
+        let extras = ReportExtras::default();
+        let held = |net: &PipingNetwork, eval: &CoupledEvaluation| {
+            let md = render_markdown_report(net, eval);
+            for prefix in [
+                "**Design Check:**", "- **Solver Status:**", "| ASME B31.3 Stress & Wall Thickness |",
+                "| **Overall Coupled Evaluation** |",
+            ] {
+                let line = line_starting(&md, prefix);
+                assert!(line.contains("INCOMPLETE"), "{line}");
+            }
+            assert!(md.contains("INCOMPLETE (range)"));
+            let rows = element_checks(net, eval, &extras);
+            let mut expansion = rows.iter().filter(|row| row.check == crate::clauses::CheckKind::Expansion);
+            assert_eq!(expansion.clone().count(), net.edges.len());
+            assert!(expansion.all(|row| row.pass.is_none() && row.incomplete_reason == Some("range")));
+        };
+        let constraints = CoupledConstraints {
+            enforce_api610: false,
+            stress_options: Some(piping_stress::StressOptions {
+                auto_check_api610: false,
+                use_nonlinear_contact: false,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        net.conditions[0].cycles = 500;
+        let single = evaluate_coupled(&net, &constraints).unwrap();
+        assert!(single.feasible && single.stress.passed);
+        assert!(line_starting(&render_markdown_report(&net, &single), "**Design Check:**").contains("PASS"));
+        for id in ["OTHER", "THIRD"] {
+            let mut next = net.conditions[0].clone();
+            next.id = id.into();
+            net.conditions.push(next);
+        }
+        let complete = evaluate_coupled(&net, &constraints).unwrap();
+        assert!(complete.feasible && complete.stress.passed && complete.stress.ranges_verified(), "{:?}", complete.violations);
+        assert!(line_starting(&render_markdown_report(&net, &complete), "**Design Check:**").contains("PASS"));
+
+        // A valid single-condition result cannot certify the expanded model.
+        assert!(!single.stress.ranges_verified_for(&net));
+        assert_unmatched_evaluation(&net, &single);
+        let mut stale = complete.clone();
+        stale.stress.condition_ranges[0].edges.pop();
+        held(&net, &stale);
+        stale.stress.condition_ranges[0] = stale.stress.condition_ranges[1].clone();
+        held(&net, &stale);
+        assert!(crate::render_html_report(&net, &stale, &extras).contains("INCOMPLETE (range)"));
+        net.conditions[1].id = "REPLACEMENT".into();
+        assert!(!complete.stress.ranges_verified_for(&net));
+        assert_unmatched_evaluation(&net, &complete);
+    }
+
     #[test]
     fn unverified_range_blocks_approval_without_hiding_a_failure() {
         let (mut net, _) = feasible_eval();
@@ -1762,7 +1892,7 @@ mod tests {
         };
         let mut eval = evaluate_coupled(&net, &constraints).unwrap();
         assert!(!eval.feasible && !eval.stress.passed);
-        assert!(range_review_only(&eval), "{:?}", eval.violations);
+        assert!(range_review_only(&eval, eval.stress.ranges_verified_for(&net)), "{:?}", eval.violations);
         for (ratio, expected) in [(0.8, "INCOMPLETE"), (1.2, "FAIL")] {
             eval.stress.max_ratio = ratio;
             let md = render_markdown_report(&net, &eval);
@@ -1788,7 +1918,7 @@ mod tests {
         constraints.max_stress_ratio = 0.5;
         let strict = evaluate_coupled(&net, &constraints).unwrap();
         assert!(strict.stress.max_ratio < 1. && strict.violations.len() > 1);
-        assert!(design_check_label(&strict).starts_with("FAIL"));
+        assert!(design_check_label(&strict, strict.stress.ranges_verified_for(&net)).starts_with("FAIL"));
     }
 
     #[test]
@@ -1811,6 +1941,28 @@ mod tests {
         assert!(line_starting(&failed, "**Design Check:**").contains("FAIL"));
         assert!(line_starting(&failed, "- **Solver Status:**").contains("FAIL"));
         assert!(failed.contains("**Unverified stress intensification factors:**"));
+    }
+
+    #[test]
+    fn missing_npsh_blocks_design_review_but_does_not_hide_a_failure() {
+        let (net, mut eval) = feasible_eval();
+        eval.feasible = false;
+        for (source, expected) in [("npsh", "INCOMPLETE"), ("hydraulics", "FAIL")] {
+            let issue = piping_optimize::EvaluationIssue {
+                severity: piping_optimize::IssueSeverity::Fail,
+                source: source.into(),
+                message: format!("Missing or failed check for {source}"),
+                node_id: None,
+                edge_id: None,
+                stress_limit_check: None,
+                edge_ids: vec![],
+            };
+            eval.violations.push(issue.message.clone());
+            eval.issues.push(issue);
+            let report = render_markdown_report(&net, &eval);
+            assert!(report.contains(&format!("**Design Check:** {expected}")));
+            assert!(report.contains(&format!("| **Overall Coupled Evaluation** | **{expected}**")));
+        }
     }
 
     #[test]

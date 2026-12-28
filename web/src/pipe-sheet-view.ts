@@ -9,7 +9,7 @@ import { exportSchedule, scheduleHead, scheduleRows, scheduleSummary } from "./l
 import { sha256Hex } from "./offline/snapshot.ts";
 import type { PipingNetwork } from "./types.ts";
 
-export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:PipingNetwork)=>void,
+export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:PipingNetwork)=>Promise<boolean>,
   { revision, historyLabel, warnings = [], selected, isolate }: { revision?: string; historyLabel?: string; warnings?: string[];
     selected?: Set<number>; isolate?: (ids:number[], name:string)=>void } = {}) {
   const all=editablePipes(net);
@@ -335,14 +335,14 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
   };
   cancel.onclick=get(".icon-close").onclick=()=>dialog.close();
   dialog.onclose=()=>dialog.remove();
-  commit.onclick=()=>{
+  commit.onclick=async()=>{
     try{
       if(stale()) throw Error("Model changed. Reopen the worksheet.");
       const result=draftNetwork(net,draft,area);
       if(!result.changed.size && !lines.size) throw Error("No changes.");
       const network=structuredClone(withLineChanges(result.network,lines));
-      dialog.close();
-      apply(network);
+      if(await apply(network)) dialog.close();
+      else show();
     }catch(e){show(String(e));}
   };
   document.body.append(dialog);

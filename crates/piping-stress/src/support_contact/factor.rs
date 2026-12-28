@@ -1,6 +1,64 @@
+use std::ops::Range;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Mutex;
+
 /// Columns factored per panel. A panel of pivot rows stays in cache while the trailing
 /// rows are swept once each, instead of the whole trailing matrix once per column.
 const LU_PANEL: usize = 48;
+
+/// Trailing rows below which a sweep stays on the calling thread: starting threads costs
+/// more than a smaller sweep saves.
+const LU_PARALLEL_ROWS: usize = 512;
+
+/// Most threads one factorization uses, the caller's included.
+const LU_THREADS: usize = 4;
+
+/// Rows a thread takes at a time from a shared sweep.
+#[cfg(not(target_arch = "wasm32"))]
+const LU_CHUNK_ROWS: usize = 16;
+
+/// Factor only large native systems in parallel. Small and WebAssembly cases
+/// run the same arithmetic on the calling thread.
+fn lu_threads(n: usize) -> usize {
+    if cfg!(target_arch = "wasm32") || n < LU_PARALLEL_ROWS + LU_PANEL {
+        return 1;
+    }
+    std::thread::available_parallelism().map_or(1, |v| v.get().min(LU_THREADS))
+}
+
+/// `row[p1..] -= m·pivot[p1..]` for each pivot row in `ks`, ascending, with the multipliers
+/// the panel left in `row`; zero multipliers are skipped.
+fn sweep_row(
+    pivots: &[f64],
+    row: &mut [f64],
+    n: usize,
+    ks: Range<usize>,
+    p1: usize,
+    active: &mut Vec<(f64, usize)>,
+) {
+    active.clear();
+    active.extend(ks.map(|k| (row[k], k)).filter(|&(m, _)| m != 0.0));
+    let row = &mut row[p1..n];
+    let pivot = |k: usize| &pivots[k * n + p1..(k + 1) * n];
+    let mut quads = active.chunks_exact(4);
+    for q in &mut quads {
+        let (m0, m1, m2, m3) = (q[0].0, q[1].0, q[2].0, q[3].0);
+        let (r0, r1, r2, r3) = (pivot(q[0].1), pivot(q[1].1), pivot(q[2].1), pivot(q[3].1));
+        for ((((x, p0), p1), p2), p3) in row.iter_mut().zip(r0).zip(r1).zip(r2).zip(r3) {
+            let mut v = *x;
+            v -= m0 * p0;
+            v -= m1 * p1;
+            v -= m2 * p2;
+            v -= m3 * p3;
+            *x = v;
+        }
+    }
+    for &(m, k) in quads.remainder() {
+        for (x, p) in row.iter_mut().zip(pivot(k)) {
+            *x -= m * p;
+        }
+    }
+}
 
 /// Blocked form of the plain right-looking elimination kept as `dense_lu_reference` in the
 /// tests. Every entry still receives `x -= m·p` for the same pivots in the same ascending
@@ -10,6 +68,7 @@ const LU_PANEL: usize = 48;
 /// reads again.
 pub(super) fn dense_lu(a: &mut [f64], b: &mut [f64], n: usize, scale: f64) -> Option<()> {
     let mut active: Vec<(f64, usize)> = Vec::with_capacity(LU_PANEL);
+    let threads = lu_threads(n);
     let mut p0 = 0;
     while p0 < n {
         let p1 = (p0 + LU_PANEL).min(n);
@@ -41,38 +100,45 @@ pub(super) fn dense_lu(a: &mut [f64], b: &mut [f64], n: usize, scale: f64) -> Op
                 *br -= m * bc;
             }
         }
-        // Trailing columns: each row takes the panel pivots in ascending order. Rows are
-        // visited top down, so a pivot row is final before any later row reads it.
+        // Trailing columns: each row takes the panel pivots in ascending order. The panel's
+        // own rows go top down, so a pivot row is final before any later row reads it. The
+        // rows below read only those finished rows and write only themselves, so they can
+        // be swept in any order, or at once, without changing a single operation.
         if p1 < n {
-            for r in p0 + 1..n {
+            for r in p0 + 1..p1 {
                 let (head, tail) = a.split_at_mut(r * n);
-                active.clear();
-                active.extend(
-                    (p0..r.min(p1))
-                        .map(|k| (tail[k], k))
-                        .filter(|&(m, _)| m != 0.0),
-                );
-                let row = &mut tail[p1..n];
-                let pivot = |k: usize| &head[k * n + p1..(k + 1) * n];
-                let mut quads = active.chunks_exact(4);
-                for q in &mut quads {
-                    let (m0, m1, m2, m3) = (q[0].0, q[1].0, q[2].0, q[3].0);
-                    let (r0, r1, r2, r3) =
-                        (pivot(q[0].1), pivot(q[1].1), pivot(q[2].1), pivot(q[3].1));
-                    for ((((x, p0), p1), p2), p3) in row.iter_mut().zip(r0).zip(r1).zip(r2).zip(r3)
-                    {
-                        let mut v = *x;
-                        v -= m0 * p0;
-                        v -= m1 * p1;
-                        v -= m2 * p2;
-                        v -= m3 * p3;
-                        *x = v;
-                    }
+                sweep_row(head, &mut tail[..n], n, p0..r, p1, &mut active);
+            }
+            let (pivots, below) = a.split_at_mut(p1 * n);
+            let pivots = &*pivots;
+            let threads = if n - p1 < LU_PARALLEL_ROWS {
+                1
+            } else {
+                threads
+            };
+            if threads == 1 {
+                for row in below.chunks_exact_mut(n) {
+                    sweep_row(pivots, row, n, p0..p1, p1, &mut active);
                 }
-                for &(m, k) in quads.remainder() {
-                    for (x, p) in row.iter_mut().zip(pivot(k)) {
-                        *x -= m * p;
-                    }
+            } else {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let chunks = Mutex::new(below.chunks_mut(LU_CHUNK_ROWS * n));
+                    let work = |active: &mut Vec<(f64, usize)>| loop {
+                        let next = chunks.lock().unwrap_or_else(|e| e.into_inner()).next();
+                        let Some(rows) = next else { break };
+                        for row in rows.chunks_exact_mut(n) {
+                            sweep_row(pivots, row, n, p0..p1, p1, active);
+                        }
+                    };
+                    std::thread::scope(|s| {
+                        for _ in 1..threads {
+                            // A thread that cannot start leaves its share to the others.
+                            let _ = std::thread::Builder::new()
+                                .spawn_scoped(s, || work(&mut Vec::with_capacity(LU_PANEL)));
+                        }
+                        work(&mut active);
+                    });
                 }
             }
         }
@@ -187,6 +253,13 @@ mod dense_lu_tests {
             (147, 2, 3),
             (300, 9, 10),
             (303, 1, 4),
+            // The first sweep above the native threshold. Include larger
+            // systems in release builds where the cubic reference is cheap.
+            (561, 0, 1),
+            #[cfg(not(debug_assertions))]
+            (750, 1, 4),
+            #[cfg(not(debug_assertions))]
+            (1101, 2, 3),
         ] {
             let (a, b) = tangent(n, n as u64, inactive, period);
             same(a.clone(), b.clone(), n, scale(&a));
@@ -210,5 +283,19 @@ mod dense_lu_tests {
             broken[n / 3] = f64::INFINITY;
             same(broken, b, n, scale(&a));
         }
+    }
+
+    #[test]
+    fn sweep_budget_includes_the_caller_and_is_serial_below_the_threshold() {
+        let threshold = super::LU_PANEL + super::LU_PARALLEL_ROWS;
+        assert_eq!(super::lu_threads(threshold - 1), 1);
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        let expected = if cfg!(target_arch = "wasm32") {
+            1
+        } else {
+            cpus.min(4)
+        };
+        assert_eq!(super::lu_threads(threshold), expected);
+        assert_eq!(super::lu_threads(2 * threshold), expected);
     }
 }

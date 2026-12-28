@@ -1452,6 +1452,8 @@ fn evaluate_compiled_results(
     }
 
     Ok(StressResult {
+        network_fingerprint: None,
+        options_fingerprint: None,
         converged,
         passed: passed && bilinear_screens.is_empty(),
         bilinear_screens,
@@ -2755,6 +2757,8 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> Result<StressRes
         row
     }));
     Ok(StressResult {
+        network_fingerprint: None,
+        options_fingerprint: None,
         converged,
         passed: passed && bilinear_screens.is_empty(),
         bilinear_screens,

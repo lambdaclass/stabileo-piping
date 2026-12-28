@@ -75,7 +75,13 @@ function diagram() {
   </svg>`;
 }
 
-function resultHtml(data: Review) {
+export function reviewPair(input: typeof verticalExample): Review {
+  const reply = JSON.parse(execute_command_json(JSON.stringify({ command: "reviewVerticalPump", input })));
+  if (reply.status !== "ok") throw Error(reply.message);
+  return reply.data;
+}
+
+export function resultHtml(data: Review) {
   const fmt = (v: number) => v.toFixed(3);
   const atLimit = (v: number, limit: number) => {
     const rounded = fmt(v);
@@ -166,14 +172,13 @@ export function openVerticalPump(download: (name: string, content: string, mime:
       discharge: port("Discharge"),
     };
     try {
-      const reply = JSON.parse(execute_command_json(JSON.stringify({ command: "reviewVerticalPump", input })));
-      if (reply.status !== "ok") throw Error(reply.message);
-      out.innerHTML = resultHtml(reply.data);
+      const review = reviewPair(input);
+      out.innerHTML = resultHtml(review);
       save.hidden = false;
       save.onclick = () =>
         download(
           "vertical-pump.json",
-          JSON.stringify({ exampleDerived: example, input, review: reply.data }, null, 2),
+          JSON.stringify({ exampleDerived: example, input, review }, null, 2),
           "application/json",
         );
     } catch (error) {

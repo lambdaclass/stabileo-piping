@@ -1056,6 +1056,30 @@ pub(crate) fn lu_solve(a: &mut [f64], b: &mut [f64], n: usize) -> Option<()> {
     dense_lu(a, b, n, scale)
 }
 
+/// Multiply the row-major compliance by the current contact forces. Interleave independent
+/// rows so the processor can overlap additions. Each row retains the scalar sum's initial
+/// signed zero and column order, including products with zero forces.
+fn compliance_product(c: &[f64], h: &[f64]) -> Vec<f64> {
+    const ROWS: usize = 6;
+    let n = h.len();
+    let mut result = vec![0.0; n];
+    let (blocks, tail) = result.as_chunks_mut::<ROWS>();
+    for (k, block) in blocks.iter_mut().enumerate() {
+        let rows = &c[k * ROWS * n..(k + 1) * ROWS * n];
+        let mut sums = [std::iter::empty::<f64>().sum::<f64>(); ROWS];
+        for (col, &force) in h.iter().enumerate() {
+            for i in 0..ROWS {
+                sums[i] += rows[i * n + col] * force;
+            }
+        }
+        *block = sums;
+    }
+    for (row, value) in (blocks.len() * ROWS..n).zip(tail) {
+        *value = (0..n).map(|col| c[row * n + col] * h[col]).sum();
+    }
+    result
+}
+
 /// The contact problem condensed onto the translations of the gap pipe nodes.
 ///
 /// With every gap replaced by its reference springs `K_g` (normal `k`, friction axes `μk`),
@@ -1111,10 +1135,9 @@ impl Condensed {
                 }
             }
         }
-        let mut r = vec![0.0; n];
+        let mut r = compliance_product(&self.c, &h);
         for row in 0..n {
-            let ch: f64 = (0..n).map(|col| self.c[row * n + col] * h[col]).sum();
-            r[row] = u[row] - lambda * self.u0[row] - ch;
+            r[row] = u[row] - lambda * self.u0[row] - r[row];
         }
         let mut j = Vec::new();
         if with_jacobian {
@@ -3597,6 +3620,52 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "not converged (case, spans): {failed:?}");
+    }
+
+    fn scalar_product(c: &[f64], h: &[f64]) -> Vec<f64> {
+        let n = h.len();
+        (0..n)
+            .map(|row| (0..n).map(|col| c[row * n + col] * h[col]).sum())
+            .collect()
+    }
+
+    #[test]
+    fn compliance_product_keeps_every_bit_of_each_row() {
+        let mut rng = Lcg(12345);
+        for n in [0, 3, 6, 9, 24, 81, 603] {
+            let mut c: Vec<_> = (0..n * n).map(|_| rng.next() - 0.5).collect();
+            let h: Vec<_> = (0..n).map(|_| rng.next() - 0.5).collect();
+            // All negative zero products in the first row exercise the sum's sign.
+            for (v, &force) in c.iter_mut().zip(&h) {
+                *v = 0.0_f64.copysign(-force);
+            }
+            let got = compliance_product(&c, &h);
+            let expected = scalar_product(&c, &h);
+            assert_eq!(got.len(), n);
+            for (x, y) in got.iter().zip(expected) {
+                assert_eq!(x.to_bits(), y.to_bits(), "n = {n}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release microbenchmark"]
+    fn time_compliance_product() {
+        use std::{hint::black_box, time::Instant};
+        let mut rng = Lcg(12345);
+        for n in [546, 1182, 1350] {
+            let c: Vec<_> = (0..n * n).map(|_| rng.next() - 0.5).collect();
+            let h: Vec<_> = (0..n).map(|_| rng.next() - 0.5).collect();
+            let time = |product: fn(&[f64], &[f64]) -> Vec<f64>| {
+                let start = Instant::now();
+                for _ in 0..100 {
+                    black_box(product(black_box(&c), black_box(&h)));
+                }
+                start.elapsed() / 100
+            };
+            assert_eq!(scalar_product(&c, &h), compliance_product(&c, &h));
+            eprintln!("n={n} scalar {:?}, batched {:?}", time(scalar_product), time(compliance_product));
+        }
     }
 
     /// By hand for one sliding rest with a diagonal flexibility: the replay keeps the normal

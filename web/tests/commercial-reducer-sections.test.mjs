@@ -159,8 +159,10 @@ test("controls: other bases, other cases and unreadable pairs stay separate", ()
 
   // A missing or duplicated force record withholds both ends, with a note.
   for (const xml of [
-    output.replace(/(<GLOBAL_FORCE_REPORT[^>]*>\s*)<ELEMENT [^\n]+/, "$1"),
-    output.replace(/(<GLOBAL_FORCE_REPORT[^>]*>\s*)(<ELEMENT [^\n]+)/, "$1$2\n$2"),
+    output.replace('<GLOBAL_FORCE_REPORT NUM_ELEMENTS="7"', '<GLOBAL_FORCE_REPORT NUM_ELEMENTS="6"')
+      .replace(/(<GLOBAL_FORCE_REPORT[^>]*>\s*)<ELEMENT [^\n]+/, "$1"),
+    output.replace('<GLOBAL_FORCE_REPORT NUM_ELEMENTS="7"', '<GLOBAL_FORCE_REPORT NUM_ELEMENTS="8"')
+      .replace(/(<GLOBAL_FORCE_REPORT[^>]*>\s*)(<ELEMENT [^\n]+)/, "$1$2\n$2"),
   ]) {
     const c = run(valid, xml).cases[2];
     assert.equal(c.reducerEnds, undefined);

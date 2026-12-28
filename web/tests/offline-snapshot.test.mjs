@@ -68,6 +68,70 @@ test("snapshot keeps absent and ambiguous results absent instead of zero", () =>
   assert.deepEqual(buildSnapshot(multi, meta).reactions, {}, "several cases never fall back to the governing reactions");
 });
 
+test("missing solver evidence stays distinct from failure and from the reported design", () => {
+  const model = bundle();
+  const { stress, hydraulics } = model.evaluation;
+  model.evaluation.designVerdict = "fail";
+  delete stress.converged;
+  hydraulics.converged = false;
+  hydraulics.certificate = { certified: false };
+  let snap = buildSnapshot(model, meta);
+  assert.equal(snap.verdict.design, "fail");
+  assert.equal(snap.verification.stressConverged, null);
+  assert.equal(snap.verification.hydraulicsConverged, false);
+  assert.equal(snap.verification.stressCertified, null);
+  assert.equal(snap.verification.hydraulicsCertified, false);
+  assert.deepEqual(snap.reactions, {});
+  assert.equal(snap.verification.maxStressRatio, null);
+  stress.converged = "false";
+  assert.deepEqual(buildSnapshot(model, meta).reactions, {});
+
+  stress.converged = true;
+  stress.certificate = { linearCertified: true, note: "private-note", maxRatioUpperBound: 0.501 };
+  hydraulics.certificate = { certified: true, solverBackend: "private-backend" };
+  hydraulics.converged = true;
+  snap = buildSnapshot(model, meta);
+  assert.equal(snap.verdict.design, "fail", "numeric certificates cannot clear a design failure");
+  assert.equal(snap.verification.maxRatioUpperBound, 0.501);
+  assert.doesNotMatch(embedJson(snap), /private-/);
+  for (const bound of [undefined, 0.49, NaN, Infinity]) {
+    stress.certificate.maxRatioUpperBound = bound;
+    assert.equal(buildSnapshot(model, meta).verification.maxRatioUpperBound, null);
+  }
+  stress.certificate = { linearCertified: false, maxRatioUpperBound: 0.501 };
+  assert.equal(buildSnapshot(model, meta).verification.maxRatioUpperBound, null);
+  stress.convergenceReported = false;
+  hydraulics.certificate.reported = false;
+  snap = buildSnapshot(model, meta);
+  assert.equal(snap.verification.stressConverged, null);
+  assert.equal(snap.verification.hydraulicsCertified, null);
+  assert.deepEqual(snap.reactions, {});
+});
+
+test("every pair needs one ordered range, explicit verification and every run", () => {
+  const model = bundle([{ id: "A" }, { id: "B" }, { id: "C" }]);
+  const ab = { fromCondition: "A", toCondition: "B", verified: true, edges: [{ edgeId: 10 }, { edgeId: 11 }] };
+  const ac = { ...ab, toCondition: "C" };
+  const bc = { ...ac, fromCondition: "B" };
+  function summary(...ranges) {
+    model.evaluation.stress.conditionRanges = ranges;
+    return buildSnapshot(model, meta).verification.ranges;
+  }
+  assert.deepEqual(summary(ab, ac, bc), { expected: 3, verified: 3, missing: 0, invalid: 0, gaps: [] });
+  assert.deepEqual(summary(ab, ab, bc), { expected: 3, verified: 1, missing: 1, invalid: 0,
+    gaps: [{ from: 0, to: 1, reason: "duplicate" }] });
+  for (const edges of [[], [{ edgeId: 10 }], [{ edgeId: 10 }, { edgeId: 10 }], [{ edgeId: 10 }, { edgeId: 100 }]])
+    assert.equal(summary({ ...ab, edges }).gaps[0].reason, "incomplete run data");
+  for (const verified of [false, undefined, "true"])
+    assert.equal(summary({ ...ab, verified }).gaps[0].reason, "unverified");
+  const pressure = { ...ab, edges: [{ edgeId: 10, pressureChange: { fromPa: 0, toPa: 123456 } }, { edgeId: 11 }] };
+  const bad = summary(pressure, { ...ac, toCondition: "unexpected-id" }, { ...bc, toCondition: "A" });
+  assert.equal(bad.invalid, 2);
+  assert.equal(bad.missing, 2);
+  assert.equal(bad.gaps[0].reason, "pressure change");
+  assert.doesNotMatch(embedJson(buildSnapshot(model, meta)), /unexpected-id|123456/);
+});
+
 test("embedded JSON and the page shell cannot break out of their elements", () => {
   const snap = buildSnapshot(bundle(), meta);
   const json = embedJson({ a: "</script><!-- \u2028 & >" });
@@ -80,6 +144,10 @@ test("embedded JSON and the page shell cannot break out of their elements", () =
   assert.match(html, /default-src 'none'/);
   const data = JSON.parse(html.match(/<script id="review-data" type="application\/json">([\s\S]*?)<\/script>/)[1]);
   assert.equal(data.nodes[0].name, "</script><b>x");
+  const payload = embedJson(snap);
+  const checksum = createHash("sha256").update(payload).digest("hex");
+  assert.ok(html.includes(`<meta name="review-data-sha256" content="${checksum}">`));
+  assert.equal(data.revision.fingerprint, FP, "the network fingerprint is independent of the package checksum");
 });
 
 test("the JS SHA-256 matches Node for the fingerprint fallback", () => {

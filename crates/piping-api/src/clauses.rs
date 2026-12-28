@@ -262,8 +262,21 @@ fn sl_condition<'a>(eval: &'a CoupledEvaluation, e: &'a EdgeStressResult) -> Opt
     first
 }
 
-/// Every check of every element, in network edge order.
+/// Every check of every element, in network edge order. Returns no checks
+/// if the evaluation cannot be associated with this network.
 pub fn element_checks(
+    net: &PipingNetwork,
+    eval: &CoupledEvaluation,
+    extras: &ReportExtras,
+) -> Vec<ElementCheck> {
+    if !eval.stress.matches_network(net) {
+        return Vec::new();
+    }
+    matched_element_checks(net, eval, extras)
+}
+
+// The report already validated the whole network before emitting its first table.
+pub(crate) fn matched_element_checks(
     net: &PipingNetwork,
     eval: &CoupledEvaluation,
     extras: &ReportExtras,
@@ -276,7 +289,7 @@ pub fn element_checks(
         // solve_stress synthesizes DEFAULT for a network without operating cases.
         .unwrap_or_else(|| "DEFAULT".into());
     let mut rows = Vec::new();
-    let ranges_verified = stress.ranges_verified();
+    let ranges_verified = stress.ranges_verified_for(net);
     for edge in &net.edges {
         let Some(es) = stress.edges.iter().find(|e| e.edge_id == edge.id) else {
             continue;

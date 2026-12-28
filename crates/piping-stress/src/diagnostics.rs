@@ -425,7 +425,8 @@ pub fn frozen_supports(
 
 /// Automatically audits a solved [`PipingNetwork`] + [`crate::StressResult`] pair against
 /// completeness, convergence, wall-thickness, contact stability, and linear certification
-/// requirements, returning an [`EngineeringAuditReport`].
+/// requirements, returning an [`EngineeringAuditReport`]. Pass the same effective
+/// options as the stress solve, including any overrides derived by coupled analysis.
 pub fn audit_stress_result(
     net: &PipingNetwork,
     result: &crate::StressResult,
@@ -433,8 +434,15 @@ pub fn audit_stress_result(
 ) -> EngineeringAuditReport {
     let mut src = IssueSources {
         junctions_out_of_range: result.unverified_sif_nodes.iter().copied().collect(),
+        outdated: result.network_fingerprint.is_some() && !result.matches_network(net),
         ..Default::default()
     };
+    if result.network_fingerprint.is_none() {
+        src.missing_inputs.push("Missing solve network fingerprint. Recalculate the model.".into());
+    }
+    if result.options_fingerprint.is_none() {
+        src.missing_inputs.push("Missing stress options fingerprint. Recalculate the model.".into());
+    }
 
     if net.nodes.is_empty() {
         src.missing_inputs.push("No nodes defined".into());
@@ -466,6 +474,11 @@ pub fn audit_stress_result(
         .filter(|d| d.needs_review())
         .map(crate::SolverDiagnostic::summary)
         .collect();
+    if !result.ranges_verified_for(net)
+        && !result.solver_diagnostics.iter().any(crate::SolverDiagnostic::is_unverified_range)
+    {
+        src.solver_review.push("Missing or inconsistent operating range verification. Recalculate the model.".into());
+    }
     src.uncertified_linear = !result.used_nonlinear_contact
         && opts.certify_linear && !result.certificate.linear_certified;
 
@@ -538,6 +551,13 @@ pub fn audit_stress_result(
     }
 
     let mut issues = piping_issues(&src);
+    if result.options_fingerprint.is_some() && !result.matches_options(opts) {
+        issues.push(PipingIssue {
+            kind: PipingIssueKind::Outdated,
+            items: Vec::new(),
+            message: "The stress options differ from those used in the solve. Recalculate the model.".into(),
+        });
+    }
     // The numerical pass flag is necessary, not sufficient. Displacement certification alone
     // does not bound stress (e.g. OPE without SUS, or a sliding contact state).
     if !src.uncertified_linear && result.converged && result.max_ratio <= 1.0 {
@@ -899,6 +919,108 @@ mod tests {
         result.certificate.max_ratio_upper_bound = None;
         result.edges[0].temperature_within_limits = false;
         result.passed = false;
+        assert_eq!(audit_stress_result(&net, &result, &opts).verdict, PipingVerdict::Fail);
+    }
+
+    #[test]
+    fn a_passing_result_cannot_follow_an_edit_with_unchanged_ids() {
+        let net = sample_network(true);
+        let opts = StressOptions::default();
+        let solved = passing_result(&net, &opts);
+        assert!(audit_stress_result(&net, &solved, &opts).signable);
+        let mut pressure = net.clone();
+        pressure.conditions[0].pressure_pa = 40_000_000.;
+        let mut load = net.clone();
+        load.nodes[1].external_load_kn = Some([0., 0., -300., 0., 0., 0.]);
+        let mut geometry = net.clone();
+        geometry.nodes[1].position[0] = 25.;
+        geometry.nodes[2].position[0] = 50.;
+        for model in [pressure, load, geometry] {
+            assert!(solved.ranges_verified_for(&model)); // IDs alone still match.
+            let stale = audit_stress_result(&model, &solved, &opts);
+            assert!(!stale.signable);
+            assert_eq!(stale.verdict, PipingVerdict::Incomplete);
+            assert!(stale.issues.iter().any(|i| i.kind == PipingIssueKind::Outdated));
+            let fresh = solve_stress(&model, &opts).unwrap();
+            assert!(fresh.matches_network(&model));
+            assert!(fresh.max_ratio > 1.);
+            assert_eq!(audit_stress_result(&model, &fresh, &opts).verdict, PipingVerdict::Fail);
+            assert_eq!(audit_stress_result(&net, &fresh, &opts).verdict, PipingVerdict::Fail);
+        }
+    }
+
+    #[test]
+    fn audit_requires_the_effective_stress_options_even_on_the_same_network() {
+        let net = sample_network(true);
+        let mut opts = StressOptions::default();
+        let mut solved = passing_result(&net, &opts);
+        assert!(solved.matches_options(&opts));
+        opts.edge_pressures_pa.extend([(1, 40_000_000.), (2, 40_000_000.)]);
+        assert!(solved.matches_network(&net));
+        let stale = audit_stress_result(&net, &solved, &opts);
+        assert!(!stale.signable);
+        assert_eq!(stale.verdict, PipingVerdict::Incomplete);
+        assert!(stale.issues.iter().any(|i| i.kind == PipingIssueKind::Outdated));
+        let fresh = solve_stress(&net, &opts).unwrap();
+        assert!(fresh.matches_options(&opts));
+        assert_eq!(audit_stress_result(&net, &fresh, &opts).verdict, PipingVerdict::Fail);
+
+        opts.edge_pressures_pa.clear();
+        opts.span_mesh_hz = Some(10.);
+        assert!(!solved.matches_options(&opts));
+        opts.span_mesh_hz = None;
+        opts.review_geometry.plain.insert(2);
+        assert!(!solved.matches_options(&opts));
+        solved.options_fingerprint = None;
+        assert!(!audit_stress_result(&net, &solved, &StressOptions::default()).signable);
+    }
+
+    #[test]
+    fn network_identity_survives_json_and_legacy_results_need_a_fresh_solve() {
+        let opts = StressOptions::default();
+        let mut net = sample_network(true);
+        let result = passing_result(&net, &opts);
+        let mut json = serde_json::to_value(&result).unwrap();
+        let restored: StressResult = serde_json::from_value(json.clone()).unwrap();
+        assert!(audit_stress_result(&net, &restored, &opts).signable);
+        json.as_object_mut().unwrap().remove("networkFingerprint").unwrap();
+        let legacy = serde_json::from_value(json).unwrap();
+        let audit = audit_stress_result(&net, &legacy, &opts);
+        assert_eq!(audit.verdict, PipingVerdict::Incomplete);
+        assert!(!audit.signable);
+        assert!(audit.issues.iter().any(|i| i.kind == PipingIssueKind::MissingInput));
+
+        let ambient = sample_network(false);
+        assert!(solve_stress(&ambient, &opts).unwrap().matches_network(&ambient));
+        let mut second = net.conditions[0].clone();
+        second.id = "SECOND".into();
+        net.conditions.push(second);
+        net.stress_data.corrosion_allowance_m = Some(0.0001);
+        let multi = solve_stress(&net, &opts).unwrap();
+        let roundtrip = serde_json::from_str(&serde_json::to_string(&net).unwrap()).unwrap();
+        assert!(multi.matches_network(&roundtrip));
+        net.stress_data.corrosion_allowance_m = None;
+        assert!(!multi.matches_network(&net));
+        net = roundtrip;
+        net.conditions[1].pressure_pa += 1.;
+        assert!(!multi.matches_network(&net));
+    }
+
+    #[test]
+    fn a_certified_single_solve_cannot_sign_off_an_added_condition() {
+        let mut net = sample_network(true);
+        let opts = StressOptions::default();
+        let mut result = passing_result(&net, &opts);
+        assert!(audit_stress_result(&net, &result, &opts).signable);
+        let mut added = net.conditions[0].clone();
+        added.id = "SECOND".into();
+        added.pressure_pa += 100_000.;
+        net.conditions.push(added);
+        let audit = audit_stress_result(&net, &result, &opts);
+        assert!(!audit.signable);
+        assert_eq!(audit.verdict, PipingVerdict::Incomplete);
+        assert!(audit.issues.iter().any(|i| i.message.contains("operating range")));
+        result.max_ratio = 1.2;
         assert_eq!(audit_stress_result(&net, &result, &opts).verdict, PipingVerdict::Fail);
     }
 

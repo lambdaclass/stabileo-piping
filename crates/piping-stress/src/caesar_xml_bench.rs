@@ -1335,18 +1335,6 @@ fn compare_text(
     trial: &Trial,
 ) -> Result<ModelReport, String> {
     let (mut raw, out, zero_intersections) = parse_review_pair(input, output_text, options)?;
-    let mut numbers = HashSet::new();
-    if out
-        .cases
-        .iter()
-        .filter_map(|c| c.number)
-        .any(|n| !numbers.insert(n))
-    {
-        return Err("The same case number has more than one definition.".into());
-    }
-    if out.cases.is_empty() || out.cases.len() > 512 {
-        return Err("Expected 1 to 512 output cases.".into());
-    }
     let mut notes = Vec::new();
     let fitting_checks = piping_interop::caesar_xml::fitting_checks(&raw);
     let use_bilinear = trial.bilinear;

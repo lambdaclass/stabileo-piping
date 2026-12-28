@@ -33,6 +33,10 @@ p.warn{margin:6px 0 0;font-size:12px}
 .verdict-value.pass{color:#11683f;border-color:#11683f;background:#e8f6ee}
 .verdict-value.fail{color:#a32121;border-color:#a32121;background:#fbecec}
 .verdict-value.incomplete{color:#8a5200;border-color:#8a5200;background:#fff4e0}
+.verdict .ratio{margin-left:10px;font-variant-numeric:tabular-nums}
+.verdict .sif .link{color:inherit;text-decoration:underline;margin-right:8px}
+.range-review,.evidence dd{overflow-wrap:anywhere}
+.evidence .fail{color:#a32121;font-weight:600}
 .facts{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:0}
 .facts dt{color:#5c6b79}.facts dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
 .reactions{width:100%;border-collapse:collapse;margin-top:8px;font-size:12px}

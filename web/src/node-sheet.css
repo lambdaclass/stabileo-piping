@@ -1,0 +1,46 @@
+#btn-node-sheet { margin-right: auto; }
+#node-sheet { overflow-y: auto; }
+#node-sheet::backdrop { background: rgb(15 23 42 / 34%); }
+#node-sheet [hidden] { display: none; }
+#node-sheet .sheet-scroll { min-height: 116px; }
+#node-sheet .sheet-selection { min-height: 24px; }
+#node-sheet th:first-child, #node-sheet td:first-child { position: sticky; left: 0; z-index: 1; }
+#node-sheet th:first-child { z-index: 2; }
+#node-sheet th:nth-child(2) { width: 21%; }
+#node-sheet th:nth-child(6) { width: 14%; }
+#node-sheet th:not(:is(:first-child,:nth-child(2),:nth-child(6))), #node-sheet [inputmode=decimal] { text-align: right; }
+#node-sheet input::placeholder { color: var(--text-faint); opacity: .7; }
+#node-sheet td input:read-only { cursor: help; color: var(--text-muted); background: var(--bg-hover); }
+#node-sheet td input:read-only[aria-invalid=true] { background: var(--fail-bg); color: var(--fail); }
+#node-sheet .node-help { margin-top: 9px; }
+#node-sheet .node-changes { max-height: min(158px,18vh); overflow: auto; }
+#node-sheet .node-changes button {
+  display: grid;
+  grid-template-columns: 62px 1fr;
+  align-items: baseline;
+  text-align: left;
+  width: 100%;
+  padding: 7px 10px;
+  background: var(--bg-surface);
+  color: var(--active);
+  border: 0;
+  border-top: var(--rule);
+  cursor: pointer;
+  font: 600 12px var(--font-mono);
+}
+#node-sheet .node-changes button:hover { background: var(--bg-hover); }
+#node-sheet .node-changes button > span {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  color: var(--text-muted);
+  font: 12px/1.5 var(--font-sans);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+#node-sheet .node-changes b { color: var(--ok); font: 600 12px var(--font-mono); }
+#node-sheet .node-changes b[data-invalid=true] { color: var(--fail); }
+#node-sheet .node-changes [data-invalid=true] > span:last-child { grid-column: 2; color: var(--fail); }
+#node-sheet .node-pages { display: flex; gap: 8px; justify-content: end; align-items: center; padding: 4px 10px; border-top: var(--rule); }
+#node-sheet footer strong { flex: 1 1 280px; overflow-wrap: anywhere; }

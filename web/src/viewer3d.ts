@@ -4532,7 +4532,7 @@ export class PipingViewer3D {
         else rows.push(["Position", edge.kind.open === false ? "Closed" : "Open"]);
         if (c) {
           if (c.flowCoeff) rows.push(["Rated", "cv" in c.flowCoeff ? `Cv ${c.flowCoeff.cv}` : `Kv ${c.flowCoeff.kv}`]);
-          if (c.opening !== undefined && c.type === "throttle") rows.push(["Opening", `${(c.opening * 100).toFixed(0)} %`]);
+          if (c.opening !== undefined && c.type === "throttle") rows.push(["Opening", `${c.opening * 100} %`]);
           if (c.setpointPa !== undefined) rows.push(["Set pressure", this.pressureFormatter(c.setpointPa)]);
           if (c.setpointM3S !== undefined) rows.push(["Set flow", `${(c.setpointM3S * 3600).toFixed(1)} m³/h`]);
         }

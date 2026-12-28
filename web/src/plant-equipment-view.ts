@@ -1,3 +1,4 @@
+import { openEquipmentSheet } from "./equipment-sheet-view.ts";
 import { equipmentLoadsCsv, renderEquipmentLoads } from "./plant-equipment-loads.ts";
 import type { PipingNetwork, PipingBundle } from "./types.ts";
 import {
@@ -22,7 +23,7 @@ export function openPlantEquipment(
   dialog.setAttribute("aria-labelledby", "pe-title");
   dialog.innerHTML = `<header><h2 id="pe-title">Equipment &amp; nozzles</h2><div class="sub-pills"><button data-register type="button" class="sub-pill active" aria-pressed="true">Register</button>
   <button data-loads type="button" class="sub-pill" aria-pressed="false">Nozzle loads</button></div><button class="btn btn-xs" data-close type="button">Close</button></header>
-  <div data-register-pane><p>Connect a radial or axial nozzle to a pipe terminal. The pipe sets its size, face and outward direction. Use <b>Add nozzle</b> on a row to connect another terminal to the same shell.</p>
+  <div data-register-pane><button class="btn btn-sm" type="button" data-batch>Batch edit</button><p>Connect a radial or axial nozzle to a pipe terminal. The pipe sets its size, face and outward direction. Use <b>Add nozzle</b> on a row to connect another terminal to the same shell.</p>
   <form>
     <div class="pe-inputs">
     <label>Pipe terminal<select name="terminal"></select></label>
@@ -57,6 +58,7 @@ export function openPlantEquipment(
     form = get<HTMLFormElement>("form"),
     info = get<HTMLElement>("output");
   const submit = get("[type=submit]"),
+    batch = get("[data-batch]"),
     apply = get("[data-apply]"),
     cancel = get("[data-cancel]"),
     csv = get("[data-export]"),
@@ -76,6 +78,7 @@ export function openPlantEquipment(
     const invalid = inspectEquipment(network, rows, ports).errors.size > 0;
     for (const action of dialog.querySelectorAll<HTMLButtonElement>("tbody button"))
       action.disabled = stale || pending;
+    batch.disabled = stale || invalid || pending || !ports.size;
     apply.disabled = stale || invalid || !dirty || pending;
     csv.disabled = stale || invalid || dirty || pending || !rows.length;
     showLoads.disabled = csv.disabled || !bundle || bundle.network !== network;
@@ -316,6 +319,16 @@ export function openPlantEquipment(
     rows = next;
     rows[index] = specs[index];
     reset();
+  };
+  batch.onclick = () => {
+    if (!fresh() || batch.disabled) return;
+    const saved = JSON.stringify(rows);
+    try {
+      openEquipmentSheet(network, rows, () => dialog.open && fresh() && !pending && saved === JSON.stringify(rows),
+        next => { rows = next; reset(); });
+    } catch (error) {
+      status.textContent = (error as Error).message;
+    }
   };
   cancel.onclick = () => reset();
   apply.onclick = () => {

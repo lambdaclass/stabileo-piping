@@ -7,6 +7,14 @@ import { seatChange, seatOpening } from "./support-seats.ts";
 import type { TeeComparison } from "./tee-comparison.ts";
 import { Units } from "./units.ts";
 
+// A :has() selector on the whole workbench can force the browser to
+// reconsider every grid cell on an unrelated control change. Keep layout
+// state in sync here, before focus or a viewer resize reads the new geometry.
+export function setReviewVisibility(panel: HTMLElement, visible: boolean) {
+  panel.hidden = !visible;
+  document.getElementById("app")!.classList.toggle(panel.id + "-open", visible);
+}
+
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text = "", cls = "") {
   const item = document.createElement(tag);
   item.textContent = text;
@@ -107,7 +115,7 @@ export class ReviewSide {
     this.updatePrimary = undefined;
     this.marks([]);
     document.getElementById("btn-vectors")!.setAttribute("aria-pressed","false");
-    this.root.hidden = true;
+    setReviewVisibility(this.root, false);
     this.sync = undefined;
     this.root.replaceChildren();
   }
@@ -128,7 +136,7 @@ export class ReviewSide {
     close.setAttribute("aria-label", "Close side review");
     header.append(close);
     this.root.append(header);
-    this.root.hidden = false;
+    setReviewVisibility(this.root, true);
     this.root.scrollTop = 0;
     close.focus({ preventScroll: true });
   }

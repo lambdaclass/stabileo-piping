@@ -123,3 +123,21 @@ test("Water Hammer compares the captured event on demand and keeps its original 
   await p.fill("#surge-tc","0.1");
   assert.equal(await area.count(),0);
 });
+
+test("use the midpoint clock up to first separation and reject a lost support record",async()=>{
+  const run=n=>{
+    const g=grid(n,.42),h=g.structuralHistory;
+    const timesS=h.timesS.slice(1).map((t,i)=>(t+h.timesS[i])/2);
+    const forceKn=timesS.map(t=>[0,-t,0]),momentKnm=timesS.map(t=>[0,0,t-1]);
+    h.supportHistory=[{nodeId:5,timesS,forceKn,momentKnm}];
+    const peak=i=>({nodeId:5,timeS:timesS.at(i),forceKn:forceKn.at(i),momentKnm:momentKnm.at(i)});
+    h.supportPeaks=[peak(-1)];h.supportMomentPeaks=[peak(0)];
+    return g;
+  };
+  const report=await refineTimeGrid(run(4),4,async n=>run(n),()=>true);
+  assert.equal(report.metrics.at(-2).peaks[0].timeS,.375);
+  assert.equal(report.metrics.at(-1).peaks[0].timeS,.125);
+  assert.equal(report.includingCavities.metrics.at(-2).peaks[0].timeS,.875);
+  assert.equal(JSON.stringify(report).includes("reactions"),false);
+  await assert.rejects(refineTimeGrid(run(4),4,async n=>grid(n,.42),()=>true),/missing/);
+});

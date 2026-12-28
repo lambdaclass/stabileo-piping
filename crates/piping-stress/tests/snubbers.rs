@@ -160,12 +160,13 @@ fn snubbers_leave_the_sustained_operating_and_expansion_results_unchanged() {
         let plain = solve_stress(&l_bend(), &opts).unwrap();
         let snubbed = solve_stress(&with_snubbers(l_bend(), &[(12, [1.0, 0.0, 0.0]), (4, [0.0, 0.0, 1.0])]), &opts)
             .unwrap();
-        assert_eq!(
-            serde_json::to_value(&plain).unwrap(),
-            serde_json::to_value(&snubbed).unwrap(),
-            "contact {}",
-            opts.use_nonlinear_contact
-        );
+        // A different input model must be traceable even when its static solution is identical.
+        let mut a = serde_json::to_value(&plain).unwrap();
+        let mut b = serde_json::to_value(&snubbed).unwrap();
+        let first = a.as_object_mut().unwrap().remove("networkFingerprint").unwrap();
+        let second = b.as_object_mut().unwrap().remove("networkFingerprint").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(a, b, "contact {}", opts.use_nonlinear_contact);
     }
 }
 

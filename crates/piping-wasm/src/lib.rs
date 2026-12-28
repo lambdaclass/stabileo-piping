@@ -182,6 +182,8 @@ struct ImportTextOptions {
     reducer_elements: Vec<[usize; 2]>,
     /// Display name for an otherwise anonymous CAESAR II import.
     cii_name: Option<String>,
+    /// Use the project's fluid model and retain calculated loss details in the web editor.
+    workbench_hydraulics: bool,
 }
 
 /// [`import_text_and_solve_json`] with options as JSON (`{"inferB169Reducers": bool}`).
@@ -285,7 +287,17 @@ pub fn import_text_and_solve_with_options_json(content: &str, options_json: &str
         );
     }
 
-    let evaluation = match evaluate_coupled(&network, &CoupledConstraints::default()) {
+    // Choose from the validated network, never from an old evaluation or the
+    // constraints recorded in a saved project. Other clients retain their defaults.
+    let mut constraints = CoupledConstraints::default();
+    if options.workbench_hydraulics {
+        constraints.hydraulic_options = Some(HydraulicOptions {
+            use_fluid_properties: network.fluid.property_model.is_some(),
+            include_loss_details: true,
+            ..HydraulicOptions::default()
+        });
+    }
+    let evaluation = match evaluate_coupled(&network, &constraints) {
         Ok(eval) => eval,
         Err(message) => {
             return err_response(
@@ -303,14 +315,21 @@ pub fn import_text_and_solve_with_options_json(content: &str, options_json: &str
 
     let report = render_markdown_report(&network, &evaluation);
 
-    ok_response(json!({
+    let mut result = json!({
         "format": format,
         "warnings": warnings,
         "summary": summary,
         "network": network,
         "evaluation": evaluation,
         "report": report,
-    }))
+    });
+    if let Some(hydraulics) = constraints.hydraulic_options {
+        result["workbenchHydraulics"] = json!({
+            "useFluidProperties": hydraulics.use_fluid_properties,
+            "includeLossDetails": hydraulics.include_loss_details,
+        });
+    }
+    ok_response(result)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -830,6 +849,38 @@ mod tests {
     }
 
     #[test]
+    fn workbench_import_uses_the_selected_fluid_in_the_first_solve() {
+        let mut project: Value = serde_json::from_str(include_str!(
+            "../../../docs/examples/cooling-water-p101.json"
+        ))
+        .unwrap();
+        project["network"]["conditions"][0]["temperatureC"] = json!(140.0);
+        project["solvedBy"] = json!({"constraints": {"requireNpshPositive": false}});
+        let text = project.to_string();
+        let legacy = parse_ok(&import_text_and_solve_json(&text));
+        assert!(legacy.get("workbenchHydraulics").is_none());
+        let web = parse_ok(&import_text_and_solve_with_options_json(
+            &text,
+            r#"{"workbenchHydraulics":true}"#,
+        ));
+        let options = json!({"useFluidProperties":true, "includeLossDetails":true});
+        assert_eq!(web["workbenchHydraulics"], options);
+        let direct = parse_ok(&evaluate_network_json(
+            &project["network"].to_string(),
+            &json!({"hydraulicOptions":options}).to_string(),
+        ));
+        assert_eq!(web["evaluation"]["feasible"], false);
+        assert_eq!(
+            web["evaluation"]["hydraulics"],
+            direct["evaluation"]["hydraulics"]
+        );
+        assert_ne!(
+            web["evaluation"]["hydraulics"],
+            legacy["evaluation"]["hydraulics"]
+        );
+    }
+
+    #[test]
     fn import_text_and_solve_json_supports_json_bundle_and_pcf() {
         // 1. Direct PipingNetwork JSON
         let net = piping_api::pump_to_vessel_example();
@@ -1015,6 +1066,49 @@ SUPPORT
         let bad: Value = serde_json::from_str(&check_vessel_nozzles_json(&net_json, "{}", "", false)).unwrap();
         assert_eq!(bad["status"], "error");
     }
+}
+
+/// Validated reference rows for the geometry worker. Only the aggregate review
+/// leaves that worker. A repeated restraint table must never double its loads.
+#[wasm_bindgen]
+pub fn caesar_geometry_reference(input: &str, output: &str) -> String {
+    let (result, warnings) = match piping_interop::caesar_xml::geometry_reference(input, output) {
+        Ok(result) => result,
+        Err(message) => return err_response(message, None),
+    };
+    let mut cases = Vec::new();
+    for case in result.cases {
+        let mut motion = Vec::new();
+        for (node, d) in case.displacements {
+            if d.translation_m
+                .iter()
+                .chain(&d.rotation_rad)
+                .any(|x| !x.is_finite())
+            {
+                return err_response("Invalid converted movement.", None);
+            }
+            motion
+                .push(json!([node, {"translation": d.translation_m, "rotation": d.rotation_rad}]));
+        }
+        let mut restraints = Vec::new();
+        for r in case.restraints {
+            if !r.force_n.iter().all(|x| x.is_finite()) {
+                return err_response("Invalid converted restraint force.", None);
+            }
+            restraints.push(json!({
+                "node": r.node, "type": r.restraint_type, "force": r.force_n.map(|x| x * 1e-3)
+            }));
+        }
+        cases.push(json!({
+            "number": case.number, "kind": case.kind, "definition": case.definition,
+            "motion": motion, "restraints": restraints
+        }));
+    }
+    ok_response(json!({
+        "cases": cases,
+        "repeatedCases": result.repeated_cases.len(),
+        "jobUnknown": warnings.iter().any(|w| w.code == "ciiXmlJobUnknown")
+    }))
 }
 
 /// Local diagnostic for a matched pair of CAESAR II XML exports.

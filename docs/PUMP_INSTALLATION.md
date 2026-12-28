@@ -81,3 +81,30 @@ Review any localized loss before relying on that allocation.
 The [browser test](../web/tests/pump-install-ui.test.mjs) builds both
 files through the form and checks Undo. The [solver tests](../web/tests/pump-insert.test.mjs)
 reopen the examples and exercise the variations above.
+
+## Editing a pump curve
+
+Select the pump and open **Hydraulic properties**. A table takes precedence over the parabolic heads shown in Properties. The four columns are flow in m³/h, head in m, efficiency in percent and required NPSH in m. Enter one point per line with a decimal point. Separate all four values with commas or all four with spaces. A missing NPSHr is an incomplete row. An explicit zero is a measured or assumed value that changes the margin. Check its source before applying.
+
+Editing another property preserves the original curve. In a retained table, changing a head at a given row keeps that row's original flow and efficiency if their displayed values are unchanged. Verify the new best efficiency point after editing or reordering points. Choosing a preset replaces the table and operating ratios after confirmation. The editor labels matches to illustrative points. Matching points alone cannot establish a manufacturer's curve or identify its provenance.
+
+When changing speed or impeller diameter, review the previous NPSHr factor. Confirm that it still applies, enter a replacement or leave it blank. Without the factor the solver can withhold the margin. Switching back to the parabolic curve requires explicit confirmation of table removal. Review the displayed shutoff and design data first. Cancel leaves the saved curve unchanged.
+
+The browser tests in `web/tests/pump-editor-ui.test.mjs` use synthetic variants of the public cooling water example. Erasing the last cell in a row used to replace a 50 m requirement with zero and move the margin from −9.41 m to +40.59 m. The editor now identifies that cell and keeps the draft open. A separate control changes only the temperature and checks the full saved network and best efficiency point.
+
+## Required NPSH evidence
+
+For a running pump with a tabulated curve, a scaled operating point without a measured NPSHr factor or a flow beyond the table can leave the required head and margin unavailable. Check the manufacturer's data at that operating point. The **Pumps NPSH** table shows which margin is incomplete, and **Issues** links the finding to the pump. The margin is in metres.
+
+| Condition | Effect on the coupled check with the default requirement |
+| --- | --- |
+| Nonnegative margin | Satisfies this constraint |
+| Negative margin | Fails this constraint and reports cavitation risk |
+| Operating point without a margin | Blocks feasibility and diameter selection. The design check is incomplete when only evidence is missing |
+| Pump shut by backpressure | No running point to check |
+
+An independent failure still takes precedence. A hydraulic balance certificate alone cannot establish the margin. The web and Markdown reports distinguish missing evidence from a negative margin. The API reports missing evidence as a blocking issue with source `npsh` and the edge ID. This leaves the optimizer's ranking of infeasible designs unchanged.
+
+An API caller can still explicitly disable the NPSH constraint with `requireNpshPositive: false`. The evaluation records that choice. A disabled check supplies no evidence of a safe margin. The browser assumes the default requirement when older results lack the flag. It withholds a stale PASS if the tabulated operating point is missing, duplicated or lacks the required values. Recalculate from the network to obtain a current result. The reader does not authenticate the saved flags or independently reproduce the hydraulics.
+
+For the synthetic cooling water tests use `node --test tests/pump-margin.test.mjs tests/pump-editor-ui.test.mjs` from `web/` after building the WASM module and app. The controls cover an explicit waiver, changed speed, flow outside the table, negative and positive margins, damaged older results and a separate failure. Native tests also cover a closed pump and diameter optimization. These fixtures exercise the software contract. Field measurements and pump performance data are separate engineering inputs.

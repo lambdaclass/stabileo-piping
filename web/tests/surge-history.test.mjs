@@ -157,3 +157,18 @@ test("damper summaries retain signed peaks, midpoint time and work in both axis 
   assert.equal(single.forceSensitive, null);
   assert.equal(single.forceDifference, null);
 });
+
+test("a snubber adds a dynamic support history at an otherwise free probe",()=>{
+  const model=structuredClone(network);
+  assert.equal(model.nodes.find(n=>n.id===13).support.kind,"free");
+  const request={command:"analyzeSurge",network:model,event:{kind:"valveClosure",edgeId:11,closureTimeS:.05},
+    options:{minReaches:4,durationS:.2,historyNodes:[13,5,7]},
+    stress:{timeHistory:true,recordProbeMotion:true,recordSupportHistory:true,dynamicLoadFactor:0,modes:8,damping:.03,dampers:[]}};
+  const records=()=>run(request).structuralHistory.supportHistory;
+  assert.deepEqual(records().map(r=>r.nodeId),[5,7]);
+  model.stressData={...model.stressData,snubbers:{13:[{direction:[0,0,1]}]}};
+  const withSnubber=records();
+  assert.deepEqual(withSnubber.map(r=>r.nodeId),[5,7,13]);
+  assert.equal(withSnubber[2].timesS.length,470);
+  assert.ok(withSnubber[2].forceKn.some(v=>v[2]!==0));
+});

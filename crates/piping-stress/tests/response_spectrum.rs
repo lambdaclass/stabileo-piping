@@ -172,7 +172,7 @@ fn cantilever_spectrum_member_forces_and_reactions_match_the_first_mode() {
 /// phi(L) = 2. Integrating the modal restoring load gives the base resultants.
 #[test]
 fn cantilever_transient_tip_step_matches_closed_form() {
-    use piping_stress::dynamics::{solve_modal_piping, transient::{solve, LegHistory}};
+    use piping_stress::dynamics::{solve_modal_piping, transient::{solve_with_recording, LegHistory}};
     let net = cantilever();
     let opts = ModalOptions { num_modes: 2, damping_ratio: 0., ..Default::default() };
     let modal = solve_modal_piping(&net, &opts).unwrap();
@@ -181,13 +181,23 @@ fn cantilever_transient_tip_step_matches_closed_form() {
     let force_n = 1000.;
     let thrusts = vec![[0., force_n]; times.len()];
     let leg = LegHistory { nodes: [1,SEGMENTS+1], axis:[0.,1.,0.], thrusts:&thrusts };
-    let h = solve(&net,&net.conditions[0],&StressOptions::default(),&opts,&times,&[leg],&[]).unwrap();
+    let h = solve_with_recording(
+        &net, &net.conditions[0], &StressOptions::default(), &opts, &times, &[leg], &[], &[], &[1],
+    ).unwrap();
     let (a,b,c) = cantilever_mode_integrals();
     let scale = 4. * force_n / b;
     let support = h.support_peaks.iter().find(|r| r.node_id == 1).unwrap();
     let tol = 0.003;
     record("transient step base shear, kN", -scale*a/1000., support.force_kn[1], tol);
     record("transient step base moment, kN m", -scale*c/1000., support.moment_knm[2], tol);
+    // Check the signed reaction throughout the rise independently of the
+    // recovered peaks. The first-mode step response is proportional to 1−cos(ωt).
+    let root = &h.support_history[0];
+    for (i, &t) in root.times_s.iter().enumerate() {
+        let fraction = (1. - (std::f64::consts::TAU * t / period).cos()) / 2.;
+        assert!((root.force_kn[i][1] / (-scale * a / 1000.) - fraction).abs() < tol);
+        assert!((root.moment_knm[i][2] / (-scale * c / 1000.) - fraction).abs() < tol);
+    }
     let dims = lookup_pipe(150, "40").unwrap();
     let (d,di) = (dims.od_m, dims.od_m-2.*dims.wall_m);
     let z = std::f64::consts::PI*(d.powi(4)-di.powi(4))/(32.*d);
@@ -945,6 +955,49 @@ fn reversing_arms_resolve_synchronous_support_differences() {
         assert!(error < previous && error < 0.001, "{steps} error {error}");
         previous = error;
     }
+}
+
+#[test]
+fn transient_support_history_reverses_an_applied_anchor_load_at_each_midpoint() {
+    use piping_stress::dynamics::transient::{solve_with_recording, LegHistory, MAX_PROBE_SAMPLES};
+    let net = cantilever();
+    let opts = StressOptions::default();
+    let modal = ModalOptions { num_modes: 2, ..Default::default() };
+    let times = [0., 0.0002, 0.00056, 0.0011, 0.0012];
+    let tip = SEGMENTS + 1;
+    // Direct loading of the restrained end excites no motion. Equilibrium
+    // gives the opposite of the average applied force, including reversals.
+    let legs = [LegHistory {
+        nodes: [1, tip],
+        axis: [0., -3., 4.],
+        thrusts: &[[0., 0.], [2000., 0.], [-3000., 0.], [7000., 0.], [-9000., 0.]],
+    }];
+    let record = |ids: &[usize]| {
+        solve_with_recording(&net, &net.conditions[0], &opts, &modal, &times, &legs, &[], &[tip], ids)
+    };
+    let h = record(&[tip, 1]).unwrap();
+    let [root] = &h.support_history[..] else { panic!("Expected only the anchor") };
+    assert_eq!(root.node_id, 1);
+    assert_eq!(root.times_s.len(), times.len() - 1);
+    assert_eq!(root.force_kn.len(), root.times_s.len());
+    assert_eq!(root.moment_knm, [[0.; 3]; 4]);
+    for (i, load_kn) in [1., -0.5, 2., -1.].into_iter().enumerate() {
+        assert_eq!(root.times_s[i], (times[i] + times[i + 1]) / 2.);
+        let [x, y, z] = root.force_kn[i];
+        assert_eq!(x, 0.);
+        assert!((y - 0.6 * load_kn).abs() < 1e-12);
+        assert!((z + 0.8 * load_kn).abs() < 1e-12);
+    }
+    let mut json = serde_json::to_value(&h).unwrap();
+    json.as_object_mut().unwrap().remove("supportHistory").unwrap();
+    assert_eq!(json, serde_json::to_value(record(&[]).unwrap()).unwrap());
+    assert_eq!(json, serde_json::to_value(record(&[tip]).unwrap()).unwrap());
+    assert!(record(&[1, 1]).is_err());
+    let large = record(&(1..=MAX_PROBE_SAMPLES / 4 + 1).collect::<Vec<_>>()).unwrap();
+    assert!(large.support_history.is_empty());
+    assert!(large.warnings.iter().any(|w| w.contains("Support history omitted")));
+    assert_eq!(large.probe_motion[0].translation_m, h.probe_motion[0].translation_m);
+    assert_eq!(large.governing_ratio, h.governing_ratio);
 }
 
 #[test]

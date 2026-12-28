@@ -87,9 +87,11 @@ test("a failed edit stays outside the log and a damaged log cannot prevent input
     const field = document.querySelector("#op-corrosion");
     field.value = "1000";
     field.dispatchEvent(new Event("change"));
+    // Open in the same task so the live solve cannot win a timer race.
+    document.querySelector("#btn-history").click();
   });
+  await p.waitForSelector('#solve-status[title="Open solve error"]');
   await p.waitForSelector('#btn-undo[title*="unsolved"]');
-  await p.click("#btn-history");
   assert.match(await p.innerText("#edit-history"), /Unsolved edit excluded/);
   assert.deepEqual(await stored(p), before);
   before.history.entries[0].snapshot = "damaged";
@@ -160,4 +162,26 @@ test("both revision tools fit the compact and expanded Model strips", async t =>
       }
     }
   }
+});
+
+test("history opened before a live calculation reflects the accepted edit and respects navigation away", async t => {
+  const p=await open(t);
+  const change=async (value,leave)=> {
+    await p.evaluate(({value,leave})=>{
+      const input=document.querySelector("#op-temp");
+      input.value=String(value);
+      input.dispatchEvent(new Event("input"));
+      document.querySelector("#btn-history").click();
+      if (leave) document.querySelector("#tab-button-line").click();
+    },{value,leave});
+    await ready(p);
+  };
+  await change(94,false);
+  assert.ok(await p.isVisible("#edit-history"));
+  assert.doesNotMatch(await p.innerText("#edit-history"),/Unsolved edit excluded/);
+  assert.match(await p.innerText("#edit-history"),/94 °C/);
+  await change(107,true);
+  assert.ok(await p.isVisible("#tab-line"));
+  assert.equal(await p.locator("#edit-history").count(),0);
+  assert.equal((await stored(p)).network.conditions[0].temperatureC,107);
 });

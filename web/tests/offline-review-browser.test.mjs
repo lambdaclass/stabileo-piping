@@ -1,10 +1,11 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { open, download } from "./workbench.mjs";
+import { embedJson, offlinePackageHtml } from "../src/offline/snapshot.ts";
 
 // OFFLINE_SHOTS=<absolute dir> also writes the example HTML and the screenshots there.
 const shots = process.env.OFFLINE_SHOTS;
@@ -28,7 +29,7 @@ async function exportedFile(t) {
 }
 
 /** Open the file with the network disabled. Any request other than the file itself fails the test. */
-async function openOffline(t, file) {
+async function openOffline(t, file, ready = "body[data-ready=true]") {
   offlineBrowser ??= await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
   const context = await offlineBrowser.newContext({ offline: true, viewport: { width: 1600, height: 950 } });
   const requests = [], errors = [];
@@ -46,7 +47,7 @@ async function openOffline(t, file) {
     assert.deepEqual(requests, []);
   });
   await viewer.goto("file://" + file);
-  await viewer.waitForSelector("body[data-ready=true]");
+  await viewer.waitForSelector(ready);
   return viewer;
 }
 
@@ -79,6 +80,101 @@ test("export a solved model as one HTML that opens offline, read-only, with sign
   assert.ok(cells.every(c => c === "—" || c === "0" || /^[+−]\d/.test(c)), cells.join(" "));
   await viewer.waitForTimeout(400);
   if (shots) await viewer.screenshot({ path: join(shots, "02-offline-review-support.png") });
+});
+
+test("the public pressure example retains the incomplete verdict and identifies the affected ranges offline", async t => {
+  const page = await open(t);
+  const buffer = await readFile(new URL("../../docs/examples/pressure-contact.json", import.meta.url));
+  await page.setInputFiles("#file-upload", { name: "pressure.json", mimeType: "application/json", buffer });
+  await page.waitForFunction(name => document.querySelector("#network-title").textContent === name, JSON.parse(buffer).network.name);
+  await page.waitForSelector("#btn-export-offline:enabled", { state: "attached" });
+  const html = await download(page, () => page.evaluate(() => document.querySelector("#btn-export-offline").click()));
+  const file = join(await mkdtemp(join(tmpdir(), "offline-review-")), "pressure.html");
+  await writeFile(file, html);
+  const viewer = await openOffline(t, file);
+  const verdict = await viewer.locator(".verdict").innerText();
+  assert.match(verdict, /INCOMPLETE/);
+  assert.match(verdict, /1 of 3 verified/);
+  assert.match(verdict, /LOW → HIGH · pressure change/);
+  assert.match(verdict, /LOW → LIFT · pressure change/);
+  assert.match(await viewer.locator(".evidence").innerText(), /Final contact state/);
+  await viewer.getByLabel("Operating case").selectOption("LIFT");
+  assert.equal(await viewer.locator(".verdict").innerText(), verdict);
+  if (shots) await viewer.screenshot({ path: join(shots, "07-offline-pressure.png") });
+});
+
+test("a changed, truncated or unchecked offline review cannot display a stale PASS", async t => {
+  const page = await open(t);
+  const { network } = JSON.parse(await readFile(new URL("../../docs/examples/rack-restraints.json", import.meta.url)));
+  await page.setInputFiles("#file-upload", {
+    name: "rack.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ network })),
+  });
+  await page.waitForFunction(name => document.querySelector("#network-title").textContent === name, network.name);
+  const html = await download(page, () => page.evaluate(() => document.querySelector("#btn-export-offline").click()));
+  const dir = await mkdtemp(join(tmpdir(), "offline-review-"));
+  const save = async (name, content) => {
+    const file = join(dir, name + ".html");
+    await writeFile(file, content);
+    return file;
+  };
+  const intact = await openOffline(t, await save("intact", html));
+  assert.equal(await intact.locator(".verdict-value").innerText(), "PASS");
+  assert.match(await intact.locator(".ratio").innerText(), /23\.7 %/);
+  if (shots) await intact.screenshot({ path: join(shots, "08-offline-review-intact.png") });
+  const [block, raw] = html.match(/<script id="review-data" type="application\/json">([\s\S]*?)<\/script>/);
+  const checksum = html.match(/<meta name="review-data-sha256" content="[0-9a-f]{64}">/)[0];
+  const changed = JSON.parse(raw);
+  changed.conditions[0].temperatureC = 350;
+  const staleResults = JSON.parse(raw);
+  staleResults.verification.maxStressRatio = 0;
+  const variants = {
+    edited: html.replace(raw, () => embedJson(changed)),
+    results: html.replace(raw, () => embedJson(staleResults)),
+    truncated: html.replace(raw, () => raw.slice(0, -10)),
+    missing: html.replace(block, ""),
+    repeated: html.replace(block, () => block + block),
+    unchecked: html.replace(checksum, ""),
+    duplicate: html.replace(checksum, checksum + checksum),
+  };
+  for (const [name, content] of Object.entries(variants)) {
+    const viewer = await openOffline(t, await save(name, content), '[role="alert"]');
+    assert.match(await viewer.getByRole("alert").innerText(), /checksum/);
+    assert.doesNotMatch(await viewer.locator("body").innerText(), /PASS/);
+    assert.equal(await viewer.locator(".verdict, .reactions, canvas").count(), 0);
+    if (shots && name === "edited") await viewer.screenshot({ path: join(shots, "08-offline-review-changed.png") });
+  }
+  // If the file ends inside the JSON block, even the viewer script is gone.
+  const cut = await openOffline(t, await save("cut", html.slice(0, html.indexOf(raw) + 100)), "#review-status");
+  assert.match(await cut.locator("body").innerText(), /incomplete/);
+  assert.doesNotMatch(await cut.locator("body").innerText(), /PASS/);
+});
+
+test("older snapshot with missing convergence withholds stale reactions and keeps SIF review visible", async t => {
+  const { html, data } = await exportedFile(t);
+  const legacy = structuredClone(data);
+  legacy.verification = { hydraulicsConverged: false, maxStressRatio: 0.25, unverifiedSifNodes: [5] };
+  legacy.conditions.push({ ...legacy.conditions[0], id: "B" });
+  const file = join(await mkdtemp(join(tmpdir(), "offline-review-")), "legacy.html");
+  // Repackage older v1 fields with a matching checksum to exercise the
+  // compatibility path separately from accidental changes after export.
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  await writeFile(file, offlinePackageHtml(legacy, script));
+  const viewer = await openOffline(t, file);
+  const evidence = await viewer.locator(".evidence").innerText();
+  assert.match(evidence, /Stress solve\s+not reported/);
+  assert.match(evidence, /Hydraulic solve\s+did not converge/);
+  assert.match(evidence, /Hydraulic balance\s+not reported/);
+  assert.match(evidence, /Stress solve certificate\s+not reported/);
+  assert.match(await viewer.locator(".verdict").innerText(), /Max stress ratio · unavailable/);
+  assert.match(await viewer.locator(".verdict").innerText(), /Operating ranges · verification not reported/);
+  await viewer.locator(".sif").getByRole("button", { name: "N5" }).click();
+  const selection = viewer.locator(".selection");
+  assert.match(await selection.innerText(), /Unverified SIF at N5/);
+  assert.match(await selection.innerText(), /Reactions withheld/);
+  assert.equal(await selection.locator(".reactions").count(), 0);
+  await find(viewer, "E" + data.edges.find(e => e.from === 5 || e.to === 5).id);
+  await viewer.getByLabel("Find node, run or tag").press("Enter");
+  assert.match(await selection.innerText(), /Unverified SIF at N5/);
 });
 
 test("find nodes and runs by N/E id and by tag", async t => {

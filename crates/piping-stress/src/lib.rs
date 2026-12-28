@@ -841,6 +841,13 @@ pub struct NozzleLoadSet {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StressResult {
+    /// Identity of the input network, independent of the stress options derived
+    /// by a coupled solve. Older results lack this evidence and need a fresh solve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_fingerprint: Option<String>,
+    /// The effective stress options, including overrides supplied by coupled analysis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options_fingerprint: Option<String>,
     pub converged: bool,
     /// Diagnostic reactions, retained separately for every condition and friction variant.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -910,16 +917,114 @@ pub struct StressResult {
     pub condition_ranges: Vec<ConditionRangeStresses>,
 }
 
+// Stream the typed network in its entirety, including clearance obstacles and
+// structural overrides. Its maps are ordered. This FNV-1a change detector is
+// versioned separately from the narrower occasional-load fingerprint.
+fn solve_input_fingerprint(input: &impl Serialize) -> Option<String> {
+    struct Fingerprint(u64);
+    impl std::io::Write for Fingerprint {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            for &byte in bytes {
+                self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut hash = Fingerprint(0xcbf2_9ce4_8422_2325);
+    serde_json::to_writer(&mut hash, input).ok()?;
+    Some(format!("v1:{:016x}", hash.0))
+}
+
+fn options_fingerprint(opts: &StressOptions) -> Option<String> {
+    // Include the internal fields serde deliberately skips in public requests.
+    let geometry = &opts.review_geometry;
+    solve_input_fingerprint(&(
+        opts, opts.span_mesh_hz, &geometry.reducers, &geometry.run_only,
+        &geometry.plain, &geometry.bilateral_guides,
+    ))
+}
+
 impl StressResult {
-    /// The numerical envelope is retained even when a pair cannot be signed off.
+    /// Exact typed network at solve time, including vector order and labels.
+    /// This detects accidental edits. It does not authenticate results or options.
+    pub fn matches_network(&self, net: &PipingNetwork) -> bool {
+        self.network_fingerprint.is_some() && self.network_fingerprint == solve_input_fingerprint(net)
+    }
+
+    /// Use the effective stress options from the solve. For a coupled evaluation
+    /// these include hydraulic and thermal overrides computed by the caller.
+    pub fn matches_options(&self, opts: &StressOptions) -> bool {
+        self.options_fingerprint.is_some() && self.options_fingerprint == options_fingerprint(opts)
+    }
+
+    /// Check the ranges against the conditions and runs recorded in this result.
+    /// Use [`Self::ranges_verified_for`] when the original model is available.
     pub fn ranges_verified(&self) -> bool {
         let n = self.condition_stresses.len();
         let expected = n.saturating_mul(n.saturating_sub(1)) / 2;
-        self.condition_ranges.len() == expected
-            && !self.solver_diagnostics.iter().any(SolverDiagnostic::is_unverified_range)
-            && self.condition_ranges.iter().all(|r| {
-                r.verified && !r.edges.is_empty() && r.edges.iter().all(|e| e.pressure_change.is_none())
-            })
+        if self.condition_ranges.len() != expected
+            || self.solver_diagnostics.iter().any(SolverDiagnostic::is_unverified_range)
+        {
+            return false;
+        }
+        if n < 2 {
+            // Single-condition and ambient solves omit the per-condition tables.
+            return self.governing_condition_id.is_none()
+                && self.condition_reactions.len() <= 1
+                && self.condition_displacements.len() <= 1;
+        }
+
+        let order: BTreeMap<_, _> = self.condition_stresses.iter().enumerate()
+            .map(|(i, c)| (c.condition_id.as_str(), i))
+            .collect();
+        let runs: BTreeSet<_> = self.edges.iter().map(|e| e.edge_id).collect();
+        if order.len() != n || runs.is_empty() || runs.len() != self.edges.len() {
+            return false;
+        }
+        // The envelope can increase a ratio through equivalent cycles, never
+        // decrease the largest constituent ratio. Reject a stale lower value.
+        let covered = |ratio: f64| ratio.is_finite() && ratio >= 0.0 && ratio <= self.max_ratio;
+        if !self.condition_stresses.iter().all(|c| {
+            c.edges.len() == runs.len()
+                && c.edges.iter().all(|e| covered(e.sl_ratio) && covered(e.se_ratio))
+                && c.edges.iter().map(|e| e.edge_id).collect::<BTreeSet<_>>() == runs
+        }) {
+            return false;
+        }
+
+        // Equal counts alone allow duplicate pairs or runs to hide missing ones.
+        let mut seen = BTreeSet::new();
+        self.condition_ranges.iter().all(|r| {
+            let Some(&a) = order.get(r.from_condition.as_str()) else { return false };
+            let Some(&b) = order.get(r.to_condition.as_str()) else { return false };
+            r.verified
+                && a < b
+                && seen.insert((a, b))
+                && r.edges.len() == runs.len()
+                && r.edges.iter().all(|e| {
+                    e.pressure_change.is_none()
+                        && e.sa_mpa.is_finite() && e.sa_mpa > 0.0
+                        && covered(e.se_ratio) && e.se_ratio == e.se_mpa / e.sa_mpa
+                })
+                && r.edges.iter().map(|e| e.edge_id).collect::<BTreeSet<_>>() == runs
+        })
+    }
+
+    /// A truncated result can be internally consistent but cover a smaller model.
+    pub fn ranges_verified_for(&self, net: &PipingNetwork) -> bool {
+        if net.conditions.len() < 2 {
+            return self.condition_stresses.len() < 2 && self.ranges_verified();
+        }
+        self.condition_stresses.iter().map(|c| &c.condition_id).eq(net.conditions.iter().map(|c| &c.id))
+            && self.edges.len() == net.edges.len()
+            && self.ranges_verified()
+            && self.edges.iter().map(|e| e.edge_id).collect::<BTreeSet<_>>()
+                == net.edges.iter().map(|e| e.id).collect::<BTreeSet<_>>()
     }
 
     /// A failed ratio remains a failure; a passing ratio cannot validate a missing junction SIF.
@@ -946,7 +1051,11 @@ pub fn solve_bilinear_stress(net: &PipingNetwork, opts: &StressOptions) -> Resul
 }
 
 fn solve_static(net: &PipingNetwork, opts: &StressOptions, backbone: bool) -> Result<StressResult, String> {
-    solve_observed(net, opts, backbone, &mut |_| {})
+    // Seal only the completed public result, once for all conditions and friction variants.
+    let mut result = solve_observed(net, opts, backbone, &mut |_| {})?;
+    result.network_fingerprint = solve_input_fingerprint(net);
+    result.options_fingerprint = options_fingerprint(opts);
+    Ok(result)
 }
 
 // The comparison needs the original element actions, before reducing them to stress maxima.

@@ -1,9 +1,12 @@
+import { designSummary } from "./design-check.ts";
 /**
  * CAESAR-style output reports as plain table models, rendered to HTML, CSV or a printable page.
  * Every value comes from the engine result or the input network; units convert display only.
  */
+import { margin, strokeKey, type Stroke } from "./hanger-stroke.ts";
+import { hangerTravel } from "./hanger-travel.ts";
 import { nozzleSchedule } from "./nozzle-schedule.ts";
-import { caseGoverning, type LoadCase, type LoadCaseSet } from "./load-cases.ts";
+import { baseResultWarning, caseGoverning, rangeCaseKey, type LoadCase, type LoadCaseSet } from "./load-cases.ts";
 import type { PipingBundle, PipingNode, StabileoExport, StabileoTarget, SupportKind, SupportLoadEnvelope, SupportLoadSheet } from "./types.ts";
 import type { Units } from "./units.ts";
 import { seatChange, seatOpening, type SeatState } from "./support-seats.ts";
@@ -31,6 +34,7 @@ export interface Cell {
   seatState?: SeatState;
   nozzleNode?: number;
   pressureEdge?: number;
+  pressureCase?: string;
 }
 
 export interface ReportTable {
@@ -242,7 +246,7 @@ function stabileoTargetText(t: StabileoTarget): string {
 function stabileoTargetDistance(t: StabileoTarget): string {
   switch (t.kind) {
     case "node": case "member": return (t.distanceM * 1e3).toFixed(1);
-    case "unmatched": return t.nearestM === undefined ? "—" : `> tol (nearest ${(t.nearestM * 1e3).toFixed(0)})`;
+    case "unmatched": return t.nearestM === undefined ? "—" : `nearest geometry ${(t.nearestM * 1e3).toFixed(1)}`;
     default: return "—";
   }
 }
@@ -268,7 +272,19 @@ function stabileoExportTable(sheet: SupportLoadSheet, e: StabileoExport): Report
   };
 }
 
-export function buildReport(
+export function buildReport(...args: Parameters<typeof reportTables>): ReportTable[] {
+  const tables = reportTables(...args);
+  const evaluation = args[1].evaluation;
+  if (evaluation.unlinkedPreview) {
+    for (const table of tables) {
+      const warning = baseResultWarning(evaluation);
+      if (!table.caption?.includes(warning)) table.caption = [warning, table.caption].filter(Boolean).join(" ");
+    }
+  }
+  return tables;
+}
+
+function reportTables(
   id: ReportId,
   bundle: PipingBundle,
   set: LoadCaseSet,
@@ -276,9 +292,13 @@ export function buildReport(
   caseKeys: readonly string[],
   supportSheets?: SupportSheets,
   vessels: ReadonlyMap<number, string> = new Map(),
+  limits: ReadonlyMap<string, Stroke> = new Map(),
 ): ReportTable[] {
   const { network } = bundle;
   const pending = bundle.evaluation.stress.unverifiedSifNodes;
+  const warning = baseResultWarning(bundle.evaluation);
+  const caseWarning = (lc:LoadCase) => lc.verified === false && lc.type !== "OCC" && lc.type !== "HYD" && warning
+    ? warning + " " : "";
   const nodes = new Map(network.nodes.map((n) => [n.id, n]));
   const edges = new Map(network.edges.map((e) => [e.id, e]));
   const cases = set.cases.filter((lc) => caseKeys.includes(lc.key));
@@ -288,23 +308,39 @@ export function buildReport(
     case "pressureRanges": {
       const pressure = (pa: number) => c(Number(u.value("pressure", pa).toPrecision(8)));
       const deltaUnit = u.label("pressure").replace(/ g$/, "");
+      const names = new Map(set.cases.map(lc => [lc.key, lc.name]));
+      const basis = (state?: string) => state === "operating" ? "Held" : state === "installed" ? "Installed" : "—";
       return (bundle.evaluation.stress.conditionRanges ?? []).flatMap(pair => {
+        const key = rangeCaseKey(pair.fromCondition, pair.toCondition);
+        const name = names.get(key);
         const rows = pair.edges.flatMap(edge => {
           const p = edge.pressureChange;
           if (!p) return [];
           const shared = p.sharedHydraulicPa;
-          return [[c(`E${edge.edgeId}`, { pressureEdge: edge.edgeId }),
+          const credit = edge.saSustained;
+          const source = credit ? credit.conditionId + (credit.supportState ? " · " + basis(credit.supportState) : "") : "—";
+          const over = edge.seRatio > 1 || edge.seMpa > edge.saMpa;
+          return [[c(`E${edge.edgeId}`, { pressureEdge: edge.edgeId, pressureCase: name ? key : undefined }),
             c(shared === undefined ? "Applied" : "Masked", { tone: "warn" }),
             pressure(p.fromPa), pressure(p.toPa), pressure(p.toPa - p.fromPa),
-            shared === undefined ? c("—") : pressure(shared)]];
+            shared === undefined ? c("—") : pressure(shared),
+            c(basis(edge.seSupportState)), c(u.fmt("stress", edge.seMpa)), c(u.fmt("stress", edge.saMpa)),
+            c(pct(edge.seRatio), {ratio:edge.seRatio}),
+            c(over ? "FAIL" : "INCOMPLETE", { tone: over ? "fail" : "warn" }),
+            c(source), c(credit ? u.fmt("stress", credit.slMpa) : "—")]];
         });
         if (!rows.length) return [];
         return [{
           title: `Pressure changes · ${pair.fromCondition} → ${pair.toCondition}`,
-          caption: `${rows.length} of ${pair.edges.length} runs changed. Review the entire range, including unchanged runs. ` +
-            "Applied shows the pressures used in the stress calculation. Masked shows the inputs where both conditions used one shared hydraulic pressure.",
-          columns: ["Run", "Basis", u.head("From", "pressure"), u.head("To", "pressure"), `ΔP (${deltaUnit})`, u.head("Shared", "pressure")],
-          numeric: [2, 3, 4, 5],
+          caption: (warning ? warning + " " : "") + (name ? name + " EXP · " : "") +
+            (pair.evidenceIncomplete ? `${rows.length} recorded changes across ${network.edges.length} runs. Incomplete range data. `
+              : `${rows.length} of ${network.edges.length} runs changed. `) +
+            "Review all runs and the cycle-adjusted envelope. " +
+            "Applied uses the listed pressures. Masked uses Shared for both conditions. ΔP = To − From. " +
+            "SUS shows the governing support basis for S_E. Held uses each operating state. A dash means no separate basis was reported.",
+          columns: ["Run", "Basis", u.head("From", "pressure"), u.head("To", "pressure"), `ΔP (${deltaUnit})`, u.head("Shared", "pressure"),
+            "SUS", u.head("S_E", "stress"), u.head("S_A", "stress"), "Ratio %", "Status", "S_L source", u.head("S_L", "stress")],
+          numeric: [2, 3, 4, 5, 7, 8, 9, 12],
           rows,
         }];
       });
@@ -327,9 +363,9 @@ export function buildReport(
       });
       return [{
         title: "Stress summary",
-        caption: `Highest code stress of each load case. Element stresses are the larger end of each element. ${sifReview(pending)}`.trim(),
+        caption: `${designSummary(bundle.evaluation).text} ${warning ? warning + " " : ""}Case status applies to the highest code stress in that load case only. Element stresses are the larger end of each element. ${sifReview(pending)}`.trim(),
         columns: ["Case", "Load combination", "Type", "Code check", u.head("Max code stress", "stress"),
-          u.head("Allowable", "stress"), "Ratio %", "Element (from–to)", "Status"],
+          u.head("Allowable", "stress"), "Ratio %", "Element (from–to)", "Case status"],
         numeric: [4, 5, 6],
         rows,
         empty: "No load cases.",
@@ -340,7 +376,7 @@ export function buildReport(
         const list = lc.stresses ?? [];
         return {
           title: `Element stresses — ${caseTitle(lc)}`,
-          caption: lc.stresses ? lc.codeCheck : lc.stressNA,
+          caption: lc.stresses ? caseWarning(lc) + lc.codeCheck : lc.stressNA,
           columns: ["Element", "From", "To", u.head("Code stress", "stress"), u.head("Allowable", "stress"),
             "Ratio %", "SIF in", "SIF out", "Note"],
           numeric: [3, 4, 5, 6, 7],
@@ -364,7 +400,7 @@ export function buildReport(
       return cases.map((lc) => ({
         title: `Restraint loads — ${caseTitle(lc)}`,
         caption: lc.reactions
-          ? (lc.verified === false ? "Unverified load case. Review the solver warnings before using these reactions. " : "")
+          ? caseWarning(lc) + (lc.verified === false ? "Unverified load case. Review the solver warnings before using these reactions. " : "")
             + "Global axes, Z up. Load exerted by the support on the pipe."
             + (lc.type === "OPE" ? " Operating reactions per §319.5.1 (Em/Ea, cold spring) as the engine reports them." : "")
           : lc.reactionsNA,
@@ -378,7 +414,7 @@ export function buildReport(
             ...r.forceKn.map((v) => c(u.fmt("force", v))), ...r.momentKnm.map((v) => c(u.fmt("moment", v))),
           ];
         }),
-        empty: lc.reactionsNA ?? "No restraints.",
+        empty: "No reaction readings.",
       }));
     }
     case "supportLoads": {
@@ -411,7 +447,8 @@ export function buildReport(
       return cases.map((lc) => ({
         title: `Displacements — ${caseTitle(lc, lc.displacementCombo)}`,
         caption: lc.displacements
-          ? "Global axes, Z up. Bends are reported at their near, mid and far points."
+          ? caseWarning(lc) + (lc.displacementCombo && lc.verified === false ? "Unverified operating range. " : "") +
+            "Global axes, Z up. Bends are reported at their near, mid and far points."
           : lc.displacementsNA,
         columns: ["Node", "Point", u.head("DX", "displacement"), u.head("DY", "displacement"), u.head("DZ", "displacement"),
           u.head("RX", "rotation"), u.head("RY", "rotation"), u.head("RZ", "rotation")],
@@ -421,43 +458,56 @@ export function buildReport(
           ...d.disp.translationM.map((v) => c(u.fmt("displacement", v))),
           ...d.disp.rotationRad.map((v) => c(u.fmt("rotation", v))),
         ]),
-        empty: lc.displacementsNA ?? "No displacements.",
+        empty: "No displacement readings.",
       }));
     case "hangers": {
-      const springs = network.nodes.filter((n) => n.support.kind === "spring");
-      const rows: Cell[][] = [];
-      for (const node of springs) {
-        if (node.support.kind !== "spring") continue;
-        const spring = node.support;
-        for (const ope of set.cases.filter((lc) => lc.type === "OPE" && lc.conditionId)) {
-          const sus = set.cases.find((lc) => lc.key === `sus:${ope.conditionId}`);
-          const fz = (lc?: LoadCase) => lc?.reactions?.find((r) => r.nodeId === node.id)?.forceKn[2];
-          const dz = (lc?: LoadCase) => lc?.displacements?.find((d) => d.nodeId === node.id && !d.bendPoint)?.disp.translationM[2];
-          const hot = fz(ope);
-          const travel = dz(ope);
-          const susDz = dz(sus);
-          rows.push([
-            c(nodeName(node, node.id)), c(ope.name),
-            c(u.fmt("stiffness", spring.rateKnM)),
-            c(u.fmt("force", spring.coldLoadKn)),
-            c(u.fmt("force", fz(sus))),
-            c(u.fmt("force", hot)),
-            c(u.fmt("displacement", travel)),
-            c(u.fmt("displacement", travel !== undefined && susDz !== undefined ? travel - susDz : undefined)),
-          ]);
-        }
-      }
+      const travel = hangerTravel(bundle, set);
+      const rows = travel.map(r => {
+        const notes = [
+          r.warning,
+          r.opeWithoutPreset && "Preset omitted in OPE",
+          !r.warning && (r.susFzKn === undefined || r.opeFzKn === undefined) && "FZ unavailable",
+        ].filter(Boolean);
+        return [
+          c(nodeName(nodes.get(r.nodeId), r.nodeId)), c(r.conditionId), c(r.susCase), c(r.opeCase),
+          c(u.fmt("stiffness", r.rateKnM)), c(u.fmt("force", r.presetKn)),
+          c(u.fmt("force", r.susFzKn)), c(u.fmt("force", r.opeFzKn)),
+          c(u.fmt("displacement", r.susDzM)), c(u.fmt("displacement", r.opeDzM)),
+          c(u.fmt("displacement", r.travelM)),
+          c(notes.join(" · ") || "—", notes.length ? { tone: "warn" } : {}),
+        ];
+      });
       return [{
         title: "Hanger table",
-        caption: "Variable spring hangers as modelled (rate and preset are inputs). Loads are the vertical support reactions; "
-          + "travel is the vertical displacement from the installed geometry. Run Optimize › Design Spring Hangers to size them.",
-        columns: ["Node", "OPE case", u.head("Spring rate", "stiffness"), u.head("Preset (cold) load", "force"),
-          u.head("SUS FZ", "force"), u.head("OPE (hot) FZ", "force"), u.head("OPE travel DZ", "displacement"),
-          u.head("EXP DZ", "displacement")],
-        numeric: [2, 3, 4, 5, 6, 7],
+        caption: "Fixed spring seat, Z up. DZ is measured from model geometry. Travel is OPE DZ minus installed SUS DZ "
+          + "for the same condition. Preset is the input at zero DZ. FZ is the reported force on the pipe, including "
+          + "operating reaction adjustments. A dash denotes unavailable data.",
+        columns: ["Node", "Condition", "SUS", "OPE", u.head("Rate", "stiffness"), u.head("Preset", "force"),
+          u.head("SUS FZ", "force"), u.head("OPE FZ", "force"), u.head("SUS DZ", "displacement"),
+          u.head("OPE DZ", "displacement"), u.head("Travel", "displacement"), "Notes"],
+        numeric: [4, 5, 6, 7, 8, 9, 10],
         rows,
         empty: "No spring hangers in this model.",
-      }];
+      }, ...(rows.length ? [{
+        title: "Remaining spring stroke",
+        caption: "Distances from installed SUS. Up remaining = up limit − travel. Down remaining = down limit + travel. "
+          + "Negative means exceeded. User-supplied limits apply to the listed condition only. Static endpoints only.",
+        columns: ["Node", "Condition", ...["Travel","Up limit","Down limit","Up remaining","Down remaining"]
+          .map(name => u.head(name, "displacement")), "Review", "Source"],
+        numeric: [2,3,4,5,6],
+        rows: travel.map(r => {
+          const limit = limits.get(strokeKey(r));
+          const check = margin(r,limit);
+          // Keep small exceedances visible even where standard report rounding shows zero.
+          const distance = (v?:number) => c(v === undefined ? "—" : String(Number(u.value("displacement",v).toPrecision(8))));
+          return [
+            c(nodeName(nodes.get(r.nodeId),r.nodeId)),c(r.conditionId),distance(r.travelM),
+            distance(limit?.upM),distance(limit?.downM),
+            distance(check.upM),distance(check.downM),
+            c(check.status,{tone:check.tone}),c(limit?.source ?? "—"),
+          ];
+        }),
+      }] : [])];
     }
     case "input": {
       const conds = network.conditions;
@@ -572,7 +622,7 @@ export function tableToHtml(t: ReportTable, ratioColor: (r: number) => string, h
           ? `<span class="ratio-value"><span class="swatch" style="background:${ratioColor(cell.ratio)}"></span>${escapeHtml(cell.text)}</span>`
           : escapeHtml(cell.text);
         if (headingTag === "h3" && cell.pressureEdge !== undefined) {
-          content = `<button type="button" class="seat-target" data-pressure-edge="${cell.pressureEdge}" title="Locate E${cell.pressureEdge} in 3D">${content}</button>`;
+          content = `<button type="button" class="seat-target" data-pressure-edge="${cell.pressureEdge}"${cell.pressureCase ? ` data-pressure-case="${escapeHtml(cell.pressureCase)}"` : ""} title="Show E${cell.pressureEdge} in this expansion case">${content}</button>`;
         } else if (headingTag === "h3" && cell.nozzleNode !== undefined) {
           content = `<button type="button" class="seat-target" data-nozzle-node="${cell.nozzleNode}" title="Locate N${cell.nozzleNode} in 3D">${content}</button>`;
         } else if (headingTag === "h3" && cell.supportTarget) {

@@ -2,6 +2,8 @@
 
 Open the [cooling water review project](examples/cooling-water-review.json) in the workbench. Choose **Deliverables → Line sheets**. The project contains two numbered lines, a pump, a vessel and an exchanger. The project class deliberately flags the discharge pressure. All dimensions and rules in this example are illustrative.
 
+For CAD coordination, [export the selected 3D axes](LINE_DXF.md) at 1:1 in mm. The DXF includes every page of the selection in plant coordinates.
+
 ## Trace the discharge
 
 1. Choose **CW-102**. The drawing starts at the P-101 discharge, N20, and ends at N18 on HX-201. Each callout gives a run ID and the node-to-node distance in millimetres. The table gives the terminal elevation in metres, measured on the pipe centreline.

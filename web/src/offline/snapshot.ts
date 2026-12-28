@@ -21,6 +21,13 @@ export interface SnapshotReaction {
   susMomentKnm: Vec3 | null;
 }
 
+interface RangeGap {
+  /** Indices into the snapshot conditions, never arbitrary labels from a result. */
+  from: number;
+  to: number;
+  reason: "duplicate" | "pressure change" | "incomplete run data" | "unverified";
+}
+
 export interface ReviewSnapshot {
   format: typeof SNAPSHOT_FORMAT;
   formatVersion: typeof SNAPSHOT_VERSION;
@@ -33,11 +40,16 @@ export interface ReviewSnapshot {
   verdict: { design: string; overallPass: boolean };
   /** Diagnostics: solver state and review signals. Not a verdict. */
   verification: {
-    stressConverged: boolean;
-    hydraulicsConverged: boolean;
-    usedNonlinearContact: boolean;
+    stressConverged: boolean | null;
+    hydraulicsConverged: boolean | null;
+    usedNonlinearContact: boolean | null;
     unverifiedSifNodes: number[];
     maxStressRatio: number | null;
+    /** Additive fields. Older v1 snapshots did not record these checks. */
+    stressCertified?: boolean | null;
+    hydraulicsCertified?: boolean | null;
+    maxRatioUpperBound?: number | null;
+    ranges?: { expected: number; verified: number; missing: number; invalid: number; gaps: RangeGap[] };
   };
   violations: string[];
   warnings: string[];
@@ -58,6 +70,37 @@ function vec(v: unknown): Vec3 | null {
 
 function finite(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+function flag(v: unknown, reported?: boolean): boolean | null {
+  return reported !== false && typeof v === "boolean" ? v : null;
+}
+
+/** Summarize the recorded range checks without copying pressure or per-run results. */
+function rangeEvidence({ network, evaluation }: PipingBundle) {
+  const n = network.conditions.length;
+  const expected = n * (n - 1) / 2;
+  const order = new Map(network.conditions.map((c, i) => [c.id, i]));
+  const runs = new Set(network.edges.map(e => e.id));
+  const pairs = new Map<string, RangeGap | null>();
+  let invalid = 0;
+  for (const row of evaluation.stress.conditionRanges ?? []) {
+    const from = order.get(row.fromCondition), to = order.get(row.toCondition);
+    if (order.size !== n || from === undefined || to === undefined || from >= to) {
+      invalid++;
+      continue;
+    }
+    const key = from + ":" + to;
+    const edges = row.edges ?? [];
+    const reason = pairs.has(key) ? "duplicate"
+      : edges.some(e => e.pressureChange != null) ? "pressure change"
+      : !edges.length || edges.length !== runs.size || edges.some(e => !runs.has(e.edgeId))
+          || new Set(edges.map(e => e.edgeId)).size !== runs.size ? "incomplete run data"
+      : row.verified === true ? null : "unverified";
+    pairs.set(key, reason ? { from, to, reason } : null);
+  }
+  const gaps = [...pairs.values()].filter(gap => gap !== null);
+  return { expected, verified: pairs.size - gaps.length, missing: expected - pairs.size, invalid, gaps };
 }
 
 function reactionRows(list: SupportReactionResult[]): SnapshotReaction[] {
@@ -121,9 +164,13 @@ export function buildSnapshot(
 ): ReviewSnapshot {
   const { network, evaluation } = bundle;
   const { stress, hydraulics } = evaluation;
+  const stressConverged = flag(stress.converged, stress.convergenceReported);
+  const stressCertified = flag(stress.certificate?.linearCertified ?? stress.certificate?.certified, stress.certificate?.reported);
+  const maxStressRatio = stressConverged ? finite(stress.maxRatio) : null;
+  const bound = finite(stress.certificate?.maxRatioUpperBound);
   const reactions = new Map<string, SnapshotReaction[]>();
   const ambiguous = new Set<string>();
-  if (stress.converged && network.conditions.length > 1) {
+  if (stressConverged && network.conditions.length > 1) {
     for (const entry of stress.conditionReactions ?? []) {
       // An ambiguous case is left out rather than guessed.
       if (reactions.has(entry.conditionId) || ambiguous.has(entry.conditionId)) {
@@ -133,9 +180,9 @@ export function buildSnapshot(
       }
       reactions.set(entry.conditionId, reactionRows(entry.reactions));
     }
-  } else if (stress.converged && network.conditions.length === 1) {
+  } else if (stressConverged && network.conditions.length === 1) {
     const id = stress.conditionId ?? network.conditions[0]?.id;
-    if (id === network.conditions[0].id) reactions.set(id, reactionRows(stress.reactions));
+    if (id === network.conditions[0].id && stress.reactions) reactions.set(id, reactionRows(stress.reactions));
   }
   const titleBlock = Object.fromEntries(Object.entries(meta.titleBlock ?? {}).filter(([, v]) => typeof v === "string" && v.trim()));
   return {
@@ -151,11 +198,15 @@ export function buildSnapshot(
     })),
     verdict: { design: evaluation.designVerdict, overallPass: evaluation.overallPass },
     verification: {
-      stressConverged: stress.converged,
-      hydraulicsConverged: hydraulics.converged,
-      usedNonlinearContact: !!stress.usedNonlinearContact,
+      stressConverged,
+      hydraulicsConverged: flag(hydraulics.converged, hydraulics.convergenceReported),
+      usedNonlinearContact: flag(stress.usedNonlinearContact),
       unverifiedSifNodes: [...(stress.unverifiedSifNodes ?? [])],
-      maxStressRatio: stress.converged ? finite(stress.maxRatio) : null,
+      maxStressRatio,
+      stressCertified,
+      hydraulicsCertified: flag(hydraulics.certificate?.certified, hydraulics.certificate?.reported),
+      maxRatioUpperBound: stressCertified && maxStressRatio !== null && bound !== null && bound >= maxStressRatio ? bound : null,
+      ranges: rangeEvidence(bundle),
     },
     violations: [...(evaluation.violations ?? [])],
     warnings: [...new Set([...(stress.warnings ?? []), ...(hydraulics.warnings ?? [])])],
@@ -189,15 +240,21 @@ function escapeHtml(text: string) {
 /** One self-contained page: the snapshot as inert JSON and the bundled viewer inline. */
 export function offlinePackageHtml(snapshot: ReviewSnapshot, viewerScript: string) {
   const script = viewerScript.replace(/\n\/\/# sourceMappingURL=\S*\s*$/, "\n").replace(/<\/(script)/gi, "<\\/$1").replace(/<!--/g, "<\\!--");
+  // The network fingerprint identifies the revision for comments. This separate
+  // checksum covers the exact escaped JSON, including the frozen results.
+  const json = embedJson(snapshot);
+  const checksum = sha256Hex(new TextEncoder().encode(json));
   const title = `Offline review · ${snapshot.project.name}`;
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="review-data-sha256" content="${checksum}">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:">
 <title>${escapeHtml(title)}</title>
 </head><body>
 <noscript>This offline review needs JavaScript to draw the model.</noscript>
-<script id="review-data" type="application/json">${embedJson(snapshot)}</script>
+<p id="review-status" role="status" style="font:16px system-ui;margin:2rem">Checking offline review data. If the model does not appear, this file may be incomplete. Request a fresh export.</p>
+<script id="review-data" type="application/json">${json}</script>
 <script>${script}</script>
 </body></html>
 `;
