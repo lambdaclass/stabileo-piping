@@ -706,12 +706,13 @@ pub enum ReducerKind {
     Eccentric,
 }
 
-/// Non-serializable overrides belonging only to the XML comparison.
+/// Non-serializable overrides for explicit XML and rotation reviews.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ReviewGeometry {
     pub(crate) reducers: BTreeMap<usize, ReducerGeometry>,
     pub(crate) run_only: BTreeMap<usize, LegFactors>,
     pub(crate) plain: std::collections::BTreeSet<usize>,
+    pub(crate) bilateral_guides: Vec<usize>,
 }
 
 /// Optional geometric overrides for an ASME B16.9 concentric reducer (item 3.1).
@@ -764,7 +765,10 @@ pub fn reducer_factors(
     let r2 = given.knuckle.unwrap_or(0.1 * d1);
     let l2 = given.small_end_length.unwrap_or(0.1 * d2);
 
-    if !(alpha > 5.0 && alpha < 60.0 + 1e-9) {
+    // B31J-2017 Table 1-1, Note (11)(a) and (e) give open intervals.
+    // The default estimator can reach its cap. This does not extend
+    // applicability of the equation to the cap or to equal matching walls.
+    if !(alpha > 5.0 && alpha < 60.0) {
         return Err(ReducerLimit::ConeAngle);
     }
     if !(d2 / t2 > 5.0 && d2 / t2 < 80.0) {
@@ -773,7 +777,7 @@ pub fn reducer_factors(
     if !(r2 / d2 > 0.08 && r2 / d2 < 0.7) {
         return Err(ReducerLimit::KnuckleRadius);
     }
-    if !(t1 / t2 >= 1.0 - 1e-9 && t1 / t2 < 2.12) {
+    if !(t1 / t2 > 1.0 && t1 / t2 < 2.12) {
         return Err(ReducerLimit::WallRatio);
     }
 
@@ -809,6 +813,24 @@ pub(crate) fn xml_wall_sensitivity(large: PipeDims, small: PipeDims) -> Option<R
     }
     let angle = (60. * (large.od / small.od - 1.)).min(60.);
     Some(reducer_equation(small.od, large.wall, small.wall, angle, 0.1 * large.od, 0.1 * small.od))
+}
+
+/// Isolated XML sensitivity for a thick small end. The ordinary factor
+/// function returns the first failed limit, so also check every later limit.
+#[cfg(any(test, feature = "commercial-review"))]
+pub(crate) fn xml_thick_end_sensitivity(large: PipeDims, small: PipeDims) -> Option<ReducerFactors> {
+    let r2 = 0.1 * large.od;
+    let t = large.wall / small.wall;
+    if reducer_factors(large, small, ReducerGeometry::default()) != Err(ReducerLimit::SmallEndSlenderness)
+        || !(small.od > 2. * small.wall && small.od / small.wall <= 5.)
+        || !(r2 / small.od > 0.08 && r2 / small.od < 0.7)
+        || !(t > 1.0 && t < 2.12)
+        || !(large.od > 2. * large.wall && small.wall > 0.)
+    {
+        return None;
+    }
+    let angle = (60. * (large.od / small.od - 1.)).min(60.);
+    Some(reducer_equation(small.od, large.wall, small.wall, angle, r2, 0.1 * small.od))
 }
 
 /// ASME B31J-2017 Table 1-1 item 3.1 SIFs for either reducer kind. The table has no separate
@@ -1920,6 +1942,45 @@ mod tests {
         assert!(close_flanged.i_in < close.i_in);
         let wide_flanged = miter_bend_factors(0.6096, 0.00953, 22.5, None, 2, 0.0, 0.0).unwrap();
         assert_eq!(wide_flanged, wide);
+    }
+
+    #[test]
+    fn reducer_uses_open_limits_including_default_angle() {
+        let large = PipeDims { od: 0.2, wall: 0.010 };
+        let small = PipeDims { od: 0.15, wall: 0.008 };
+        let explicit = |a| ReducerGeometry { cone_deg: Some(a), ..Default::default() };
+        for a in [5., 60., 60.0000000005] {
+            assert_eq!(reducer_factors(large, small, explicit(a)), Err(ReducerLimit::ConeAngle));
+        }
+        for a in [5.001, 59.999] {
+            assert!(reducer_factors(large, small, explicit(a)).is_ok());
+        }
+        for od in [0.3, 0.31] {
+            let body = PipeDims { od, ..large };
+            assert_eq!(reducer_factors(body, small, Default::default()), Err(ReducerLimit::ConeAngle));
+            // An actual supported angle supersedes the estimate.
+            assert!(reducer_factors(body, small, explicit(45.)).is_ok());
+        }
+        for ratio in [1. - 5e-10, 1., 2.12] {
+            let body = PipeDims { wall: ratio * small.wall, ..large };
+            assert_eq!(reducer_factors(body, small, Default::default()), Err(ReducerLimit::WallRatio));
+        }
+        for ratio in [1.001, 2.119] {
+            let body = PipeDims { wall: ratio * small.wall, ..large };
+            assert!(reducer_factors(body, small, Default::default()).is_ok());
+        }
+    }
+
+    #[test]
+    fn thick_end_review_cannot_bypass_another_reducer_limit() {
+        let small = PipeDims { od: 0.15, wall: 0.035 };
+        let large = PipeDims { od: 0.2, wall: 0.04 };
+        assert_eq!(reducer_factors(large, small, Default::default()), Err(ReducerLimit::SmallEndSlenderness));
+        assert!(xml_thick_end_sensitivity(large, small).is_some());
+        let equal = PipeDims { wall: small.wall, ..large };
+        assert!(xml_thick_end_sensitivity(equal, small).is_none());
+        assert!(xml_wall_sensitivity(equal, small).is_none());
+        assert!(xml_thick_end_sensitivity(PipeDims { od: 0.30, ..large }, small).is_none());
     }
 
     #[test]

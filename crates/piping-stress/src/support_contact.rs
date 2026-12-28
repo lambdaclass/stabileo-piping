@@ -46,10 +46,17 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+mod blocks;
+mod factor;
+mod probes;
+use factor::dense_lu;
+mod rotations;
+
 use dedaliano_engine::certify::forces::{force_bounds_3d, ForceBound3D};
 use dedaliano_engine::certify::{certify_linear_3d, Certificate};
 use dedaliano_engine::linalg::sparse::CscMatrix;
 use dedaliano_engine::linalg::sparse_chol::{numeric_cholesky, sparse_cholesky_solve, symbolic_cholesky, SymbolicCholesky};
+use dedaliano_engine::load_session::LoadSession3D;
 use dedaliano_engine::solver::assembly::assemble_sparse_3d;
 use dedaliano_engine::solver::dof::DofNumbering;
 use dedaliano_engine::solver::linear::solve_3d;
@@ -444,6 +451,73 @@ fn solve_state(
     Ok((result, spring_nodes))
 }
 
+/// Full solves of one spring state under different sliding loads, as the condensation probes
+/// need: the structure is the same in every one and only the loads differ.
+///
+/// A tied model without curved beams goes through the engine's load session, which builds the
+/// constrained structure (assembly, reduced stiffness, stability classification and
+/// factorization) once and repeats only the load-dependent part of `solve_3d`, with the same
+/// arithmetic for each solve. Any other model, and any solve the session refuses, takes
+/// [`solve_state`], so errors and the tee retry are exactly those of a separate solve.
+struct ProbeSolves<'a> {
+    prep: &'a Prepared,
+    gaps: &'a [GapElement],
+    springs: &'a [Spring],
+    session: Option<LoadSession3D>,
+}
+
+impl<'a> ProbeSolves<'a> {
+    fn new(prep: &'a Prepared, gaps: &'a [GapElement], springs: &'a [Spring]) -> Self {
+        let shares = !prep.base.constraints.is_empty() && prep.base.curved_beams.is_empty();
+        #[cfg(test)]
+        let shares = shares && !tests::NO_PROBE_SESSION.get();
+        let session = shares
+            .then(|| LoadSession3D::from_input(state_model(prep, gaps, springs, &[]).0).ok())
+            .flatten();
+        ProbeSolves { prep, gaps, springs, session }
+    }
+
+    fn solve(&self, slides: &[SlideLoad]) -> Result<AnalysisResults3D, String> {
+        if let Some(session) = &self.session {
+            // The loads of this state alone: the springs add none.
+            let loads = state_model_loads(self.prep, slides);
+            #[cfg(test)]
+            tests::SHARED_PROBES.set(tests::SHARED_PROBES.get() + 1);
+            if let Ok(result) = session.solve_loads(&loads) {
+                return Ok(result);
+            }
+        }
+        #[cfg(test)]
+        tests::SEPARATE_PROBES.set(tests::SEPARATE_PROBES.get() + 1);
+        Ok(solve_state(self.prep, self.gaps, self.springs, slides)?.0)
+    }
+}
+
+/// The loads of [`state_model`]: the base model's, then every nonzero sliding load.
+fn state_model_loads(prep: &Prepared, slides: &[SlideLoad]) -> Vec<SolverLoad3D> {
+    let mut loads = prep.base.loads.clone();
+    push_slide_loads(&mut loads, slides);
+    loads
+}
+
+fn push_slide_loads(loads: &mut Vec<SolverLoad3D>, slides: &[SlideLoad]) {
+    for l in slides {
+        if l.f.iter().all(|c| *c == 0.0) {
+            continue;
+        }
+        loads.push(SolverLoad3D::Nodal(SolverNodalLoad3D {
+            node_id: l.pipe,
+            fx: l.f[0],
+            fy: l.f[1],
+            fz: l.f[2],
+            mx: 0.0,
+            my: 0.0,
+            mz: 0.0,
+            bw: None,
+        }));
+    }
+}
+
 /// The prepared model in one contact state: a fixed node, a support with the spring's
 /// reference offset and an axial connector per spring, plus the sliding loads. Returns the
 /// model and, per spring, its fixed node.
@@ -500,21 +574,7 @@ fn state_model(
         );
         spring_nodes.push(fixed);
     }
-    for l in slides {
-        if l.f.iter().all(|c| *c == 0.0) {
-            continue;
-        }
-        model.loads.push(SolverLoad3D::Nodal(SolverNodalLoad3D {
-            node_id: l.pipe,
-            fx: l.f[0],
-            fy: l.f[1],
-            fz: l.f[2],
-            mx: 0.0,
-            my: 0.0,
-            mz: 0.0,
-            bw: None,
-        }));
-    }
+    push_slide_loads(&mut model.loads, slides);
     (model, spring_nodes)
 }
 
@@ -523,9 +583,9 @@ fn state_model(
 /// refactors on the same sparsity pattern. The iteration only needs the pipe translations;
 /// the reported results always come from a full `solve_3d` of the final state.
 ///
-/// Built only for models it reproduces exactly: disjoint free EqualDOF pairs, no inclined supports, no
-/// curved beams. Returns `None` from [`FastBase::solve`] when the factorization fails, and the
-/// caller then falls back to the full solve.
+/// Handles disjoint free EqualDOF pairs and complete principal-axis rotation ties.
+/// Inclined supports, curved beams, unrecognized constraints and factorization failures
+/// take the full solve path. The projection can change the last bits of a probe.
 struct FastBase {
     nf: usize,
     base_values: Vec<f64>,
@@ -580,13 +640,13 @@ impl FastBase {
         } else {
             vec![0.0; nf]
         };
-        // Project the free system once for independent pair constraints. Each
-        // slave shares its master's unknown. Keep prescribed components in
-        // their original order after the reduced free block. More general
-        // constraints still use a full engine solve for each probe.
+        // First merge equal free DOFs. Project auxiliary rotations separately
+        // below and keep prescribed components in their original order after
+        // the reduced free block.
         let mut master: Vec<usize> = (0..nf).collect();
         let mut used = vec![false; nf];
         for constraint in &base.constraints {
+            if matches!(constraint, dedaliano_engine::types::Constraint::LinearMPC(_)) { continue; }
             let dedaliano_engine::types::Constraint::EqualDOF(tie) = constraint else { return None };
             if tie.dofs.is_empty() { return None; }
             for &axis in &tie.dofs {
@@ -600,16 +660,28 @@ impl FastBase {
                 master[j] = i;
             }
         }
+        let mut rotated = rotations::principal_rows(&base.constraints, &dof, &used)?;
         let mut independent = 0;
         let slots: Vec<_> = master.iter().enumerate().map(|(i, &m)| {
             let slot = independent;
-            independent += usize::from(i == m);
+            independent += usize::from(i == m && !rotated.contains_key(&i));
             slot
         }).collect();
         let index = |i: usize| if i < nf { slots[master[i]] } else { independent + (i - nf) };
+        // Form Pᵀ(f − Kfr·ur) and PᵀKffP. Only the auxiliary rotations can
+        // expand into several independent variables. Pipe translations still
+        // have one index for every spring, sliding load and flexibility probe.
+        for weights in rotated.values_mut() {
+            for (i, _) in weights { *i = index(*i); }
+        }
         let mut rhs0 = vec![0.; independent];
         for i in 0..nf {
-            rhs0[index(i)] += asm.f[i] - kfr_ur[i];
+            let load = asm.f[i] - kfr_ur[i];
+            if let Some(weights) = rotated.get(&i) {
+                for &(k, w) in weights { rhs0[k] += w * load; }
+            } else {
+                rhs0[index(i)] += load;
+            }
         }
         let nf = independent;
 
@@ -621,6 +693,25 @@ impl FastBase {
         for j in 0..k.n {
             for p in k.col_ptr[j]..k.col_ptr[j + 1] {
                 let i = k.row_idx[p];
+                if !rotated.is_empty() && (rotated.contains_key(&i) || rotated.contains_key(&j)) {
+                    let one_i = [(index(i), 1.)];
+                    let one_j = [(index(j), 1.)];
+                    let ri = rotated.get(&i).map_or(one_i.as_slice(), Vec::as_slice);
+                    let rj = rotated.get(&j).map_or(one_j.as_slice(), Vec::as_slice);
+                    for &(r, x) in ri {
+                        for &(c, y) in rj {
+                            // A diagonal contributes one triangle of an outer
+                            // product. Off-diagonal entries have a symmetric
+                            // counterpart, counted twice on a reduced diagonal.
+                            if i == j && r < c { continue; }
+                            rows.push(r);
+                            cols.push(c);
+                            let v = x * k.values[p] * y;
+                            vals.push(if i != j && r == c { 2. * v } else { v });
+                        }
+                    }
+                    continue;
+                }
                 let (r, c) = (index(i), index(j));
                 rows.push(r);
                 cols.push(c);
@@ -780,17 +871,21 @@ impl FastBase {
         let n = dofs.len();
         let u0: Vec<f64> = dofs.iter().map(|&g| self.value(&x, g)).collect();
         let mut c = vec![0.0; n * n];
-        let mut e = vec![0.0; self.nf];
-        for (col, &g) in dofs.iter().enumerate() {
-            if g >= self.nf {
-                continue;
-            }
-            e[g] = 1.0;
-            let y = sparse_cholesky_solve(&num, &e);
-            e[g] = 0.0;
-            for (row, &h) in dofs.iter().enumerate() {
-                if h < self.nf {
-                    c[row * n + col] = y[h];
+        if n >= 96 {
+            probes::fill(&num, &dofs, &mut c);
+        } else {
+            let mut e = vec![0.0; self.nf];
+            for (col, &g) in dofs.iter().enumerate() {
+                if g >= self.nf {
+                    continue;
+                }
+                e[g] = 1.0;
+                let y = sparse_cholesky_solve(&num, &e);
+                e[g] = 0.0;
+                for (row, &h) in dofs.iter().enumerate() {
+                    if h < self.nf {
+                        c[row * n + col] = y[h];
+                    }
                 }
             }
         }
@@ -958,37 +1053,7 @@ pub(crate) fn lu_solve(a: &mut [f64], b: &mut [f64], n: usize) -> Option<()> {
     if !(scale.is_finite() && scale > 0.0) {
         return None;
     }
-    for col in 0..n {
-        let piv = (col..n).max_by(|&i, &j| a[i * n + col].abs().total_cmp(&a[j * n + col].abs()))?;
-        if a[piv * n + col].abs() <= 1e-13 * scale {
-            return None;
-        }
-        if piv != col {
-            for c in 0..n {
-                a.swap(piv * n + c, col * n + c);
-            }
-            b.swap(piv, col);
-        }
-        let d = a[col * n + col];
-        for r in col + 1..n {
-            let m = a[r * n + col] / d;
-            if m == 0.0 {
-                continue;
-            }
-            for c in col..n {
-                a[r * n + c] -= m * a[col * n + c];
-            }
-            b[r] -= m * b[col];
-        }
-    }
-    for col in (0..n).rev() {
-        let mut v = b[col];
-        for c in col + 1..n {
-            v -= a[col * n + c] * b[c];
-        }
-        b[col] = v / a[col * n + col];
-    }
-    b.iter().all(|v| v.is_finite()).then_some(())
+    dense_lu(a, b, n, scale)
 }
 
 /// The contact problem condensed onto the translations of the gap pipe nodes.
@@ -1000,6 +1065,10 @@ pub(crate) fn lu_solve(a: &mut [f64], b: &mut [f64], n: usize) -> Option<()> {
 /// (`λ` scales every load and imposed displacement for load stepping).
 #[derive(Clone)]
 struct Condensed {
+    blocks: blocks::Blocks,
+    // A large independent component can have hundreds of contact transitions
+    // before a useful step. Compare the admissible step lengths in that case.
+    compare_steps: bool,
     n: usize,
     u0: Vec<f64>,
     c: Vec<f64>,
@@ -1183,7 +1252,7 @@ fn polish(
 ) {
     for _ in 0..4 {
         let mut step: Vec<f64> = r.iter().map(|x| -x).collect();
-        if lu_solve(&mut j, &mut step, sys.n).is_none() {
+        if sys.blocks.solve(&mut j, &mut step).is_none() {
             return;
         }
         let trial: Vec<f64> = u.iter().zip(&step).map(|(x, s)| x + s).collect();
@@ -1216,12 +1285,11 @@ fn newton(
     max_iter: usize,
     tol: f64,
 ) -> (bool, usize) {
-    let n = sys.n;
     let mut iters = 0;
     if let Some(seed) = seed {
         let (r, mut j, _) = sys.eval(gaps, u, lambda, offsets, seed, true);
         let mut step: Vec<f64> = r.iter().map(|x| -x).collect();
-        if lu_solve(&mut j, &mut step, n).is_some() {
+        if sys.blocks.solve(&mut j, &mut step).is_some() {
             for (x, s) in u.iter_mut().zip(&step) {
                 *x += s;
             }
@@ -1241,7 +1309,7 @@ fn newton(
         }
         iters += 1;
         let mut step: Vec<f64> = r.iter().map(|x| -x).collect();
-        if lu_solve(&mut j, &mut step, n).is_none() {
+        if sys.blocks.solve(&mut j, &mut step).is_none() {
             // A status with a mechanism: step with the reference springs instead (J = I).
             step = r.iter().map(|x| -x).collect();
         }
@@ -1272,8 +1340,16 @@ fn newton(
         for alpha in candidates {
             let (p, trial) = at(alpha);
             if p <= (1.0 - 1e-4 * alpha) * phi {
-                accepted = Some(trial);
-                break;
+                if !sys.compare_steps || p <= 0.9 * phi {
+                    accepted = Some(trial);
+                    break;
+                }
+                // A first breakpoint close to zero can satisfy Armijo while
+                // barely reducing the residual. Keep looking for a better step.
+                if p < least.0 {
+                    least = (p, trial);
+                }
+                continue;
             }
             if p < least.0 {
                 least = (p, trial);
@@ -1675,14 +1751,15 @@ fn solve_with_holds(
             let flat = |m: &HashMap<usize, [f64; 3]>| -> Vec<f64> {
                 nodes.iter().flat_map(|p| m.get(p).copied().unwrap_or([0.0; 3])).collect()
             };
-            let u0 = flat(&read_u(&solve_state(&prep, gaps, &ref_springs, &[])?.0));
+            let probes = ProbeSolves::new(&prep, gaps, &ref_springs);
+            let u0 = flat(&read_u(&probes.solve(&[])?));
             let n = u0.len();
             let mut c = vec![0.0; n * n];
             for col in 0..n {
                 let mut f = [0.0; 3];
                 f[col % 3] = PROBE_KN;
                 let probe = [SlideLoad { gap_index: 0, pipe: nodes[col / 3], f }];
-                let up = flat(&read_u(&solve_state(&prep, gaps, &ref_springs, &probe)?.0));
+                let up = flat(&read_u(&probes.solve(&probe)?));
                 for row in 0..n {
                     c[row * n + col] = (up[row] - u0[row]) / PROBE_KN;
                 }
@@ -1691,6 +1768,8 @@ fn solve_with_holds(
         }
     };
     let mut sys = Condensed {
+        compare_steps: false,
+        blocks: blocks::Blocks::from_compliance(&c, u0.len()),
         n: u0.len(),
         u0,
         c,
@@ -1728,8 +1807,17 @@ fn solve_with_holds(
 
     // Direct solve: the whole load at once, friction measured from the initial reference.
     let mut u = sys.u0.clone();
-    let (mut solved, mut iterations) =
-        newton(&sys, gaps, &mut u, 1.0, &offsets0, &held, Some(&initial), max_iter, newton_tol);
+    let isolated = if previous.is_none() && max_iter > 1 {
+        sys.independent_start(gaps, &offsets0, &held, &initial, max_iter, newton_tol)
+    } else {
+        None
+    };
+    let (mut solved, mut iterations) = if let Some((start, it)) = isolated {
+        u = start;
+        (true, it)
+    } else {
+        newton(&sys, gaps, &mut u, 1.0, &offsets0, &held, Some(&initial), max_iter, newton_tol)
+    };
     let mut offsets = offsets0.clone();
     let mut steps_used = 1;
     if let Some(previous) = previous.filter(|_| !solved) {
@@ -2083,7 +2171,7 @@ fn solve_with_holds(
     let stiffest = gaps.iter().map(|g| g.stiffness * (1. + g.mu().unwrap_or(0.))).fold(0., f64::max);
     let force_error = |u: &[f64]| -> f64 {
         let (mut r, mut j, _) = sys.eval(gaps, u, 1., &offsets, &held, true);
-        lu_solve(&mut j, &mut r, sys.n).map_or(f64::INFINITY, |()| stiffest * norm_inf(&r))
+        sys.blocks.solve(&mut j, &mut r).map_or(f64::INFINITY, |()| stiffest * norm_inf(&r))
     };
     let widest = |a: &[[f64; 3]], b: &[[f64; 3]]| -> (usize, f64, f64) {
         let mut out = (0, 0., 1.);
@@ -2522,6 +2610,11 @@ mod tests {
         /// Error (m) added to the condensed equations of this thread's solves. It stands in for
         /// the rounding between the condensed and full solves, which no small model reproduces.
         pub(super) static U0_DEFECT: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+        /// Condensation probes this thread solved through a load session, and separately.
+        pub(super) static SHARED_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static SEPARATE_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Makes this thread's probes separate full solves, as a reference for the session.
+        pub(super) static NO_PROBE_SESSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     fn solve_with_defect(input: &ContactInput3D, defect: f64) -> ContactResult3D {
@@ -2899,6 +2992,75 @@ mod tests {
         );
     }
 
+    fn principal_constraints(a: usize, b: usize) -> Vec<dedaliano_engine::types::Constraint> {
+        use dedaliano_engine::types::{Constraint, EqualDOFConstraint, LinearMPCConstraint, MPCTerm};
+        let mut links = vec![Constraint::EqualDOF(EqualDOFConstraint {
+            master_node: a, slave_node: b, dofs: vec![0, 1, 2],
+        })];
+        for (i, row) in [[0.6, 0.8, 0.], [-0.48, 0.36, 0.8], [0.64, -0.48, 0.6]].into_iter().enumerate() {
+            let mut terms = Vec::new();
+            for (j, x) in row.into_iter().enumerate() {
+                if x != 0. {
+                    terms.push(MPCTerm { node_id: a, dof: j + 3, coefficient: x });
+                }
+            }
+            terms.push(MPCTerm { node_id: b, dof: i + 3, coefficient: -1. });
+            links.push(Constraint::LinearMPC(LinearMPCConstraint { terms }));
+        }
+        links
+    }
+
+    #[test]
+    fn principal_rotation_condensation_matches_full_constrained_loads() {
+        for (a, b) in [(3, 4), (4, 3), (2, 3), (3, 2)] {
+            let mut input = l_frame_input(0.003, 5., -2., 0.3);
+            input.solver.constraints = principal_constraints(a, b);
+            let prep = prepare(&input).unwrap();
+            let gaps = &input.gap_elements;
+            let springs = [
+                Spring { gap_index: 0, pipe: 3, v: [0., 0.6, 0.8], k: K_GAP, offset: -0.001 },
+                Spring { gap_index: 1, pipe: 4, v: [0., 0., 1.], k: K_GAP, offset: 0. },
+            ];
+            let mut fast = FastBase::build(&prep, gaps).unwrap();
+            let (u, c) = fast.condense(&prep, gaps, &springs, &[3, 4]).unwrap();
+            for col in 0..=6 {
+                let mut f = [0.; 3];
+                if col < 6 { f[col % 3] = 100.; }
+                let idx = usize::from((3..6).contains(&col));
+                let load = SlideLoad { gap_index: idx, pipe: 3 + idx, f };
+                let (full, _) = solve_state(&prep, gaps, &springs, &[load]).unwrap();
+                for id in [3, 4] {
+                    let d = full.displacements.iter().find(|d| d.node_id == id).unwrap();
+                    for (axis, value) in [d.ux, d.uy, d.uz].into_iter().enumerate() {
+                        let row = 3 * (id - 3) + axis;
+                        let predicted = u[row] + if col < 6 { 100. * c[row * 6 + col] } else { 0. };
+                        assert!((predicted - value).abs() < 1e-10, "{a} {b} {row} {col}: {predicted} vs {value}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn incomplete_or_nonorthogonal_rotation_rows_stay_on_full_probes() {
+        use dedaliano_engine::types::Constraint;
+        for edit in 0..5 {
+            let mut input = l_frame_input(0., 5., -2., 0.3);
+            let mut ties = principal_constraints(3, 4);
+            let Constraint::LinearMPC(eq) = &mut ties[1] else { unreachable!() };
+            match edit {
+                0 => { ties.pop(); }
+                1 => { ties.remove(0); }
+                2 => eq.terms[0].coefficient = -0.6,
+                3 => eq.terms[0].dof = 0,
+                _ => eq.terms[0].coefficient = 0.51,
+            }
+            input.solver.constraints = ties;
+            let prep = prepare(&input).unwrap();
+            assert!(FastBase::build(&prep, &input.gap_elements).is_none());
+        }
+    }
+
     #[test]
     fn joint_condensation_matches_full_probes() {
         use dedaliano_engine::types::{Constraint, EqualDOFConstraint};
@@ -3023,6 +3185,38 @@ mod tests {
                 assert!((a - b).abs() <= 1e-9 * b.abs().max(1e-6), "node {}: fast {a} vs full {b}", d.node_id);
             }
         }
+    }
+
+    /// A tie the fast path does not take sends the condensation to full probes. They share one
+    /// constrained structure, and the result keeps every bit of separate solves.
+    #[test]
+    fn tied_condensation_probes_share_one_structure_and_keep_every_bit() {
+        let mut input = l_frame_input(0.004, 12.0, 3.0, 0.3);
+        let term = |node_id, coefficient| dedaliano_engine::types::MPCTerm { node_id, dof: 4, coefficient };
+        input.solver.constraints.push(dedaliano_engine::types::Constraint::LinearMPC(
+            dedaliano_engine::types::LinearMPCConstraint { terms: vec![term(3, 1.), term(4, -1.)] },
+        ));
+        input.certify = true;
+        let prep = prepare(&input).unwrap();
+        assert!(FastBase::build(&prep, &input.gap_elements).is_none(), "the tie must reach the probes");
+
+        let run = |separate: bool| {
+            NO_PROBE_SESSION.set(separate);
+            SHARED_PROBES.set(0);
+            SEPARATE_PROBES.set(0);
+            let out = solve_contact_3d(&input);
+            NO_PROBE_SESSION.set(false);
+            let out = out.expect("contact solve");
+            assert!(out.converged, "{:?}", out.diagnostics);
+            // Debug prints every float to its shortest exact form.
+            (format!("{out:?}"), SHARED_PROBES.get(), SEPARATE_PROBES.get())
+        };
+        let (reference, shared, separate) = run(true);
+        // Two pipe nodes: the loaded solve and one probe per translation.
+        assert_eq!((shared, separate), (0, 7));
+        let (session, shared, separate) = run(false);
+        assert_eq!((shared, separate), (7, 0));
+        assert_eq!(session, reference);
     }
 
     /// An L-shaped line: anchor 1 at the origin, a 3 m riser to node 2, then a 6 m run along
@@ -3411,6 +3605,8 @@ mod tests {
     fn condensed_defect_removes_only_the_springs_the_replay_lacks() {
         let (mu, c) = (0.3, 2e-7);
         let sys = Condensed {
+            compare_steps: false,
+            blocks: blocks::Blocks::default(),
             n: 3,
             u0: vec![0.0; 3],
             c: vec![c, 0.0, 0.0, 0.0, c, 0.0, 0.0, 0.0, c],

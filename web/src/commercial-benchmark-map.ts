@@ -1,4 +1,4 @@
-import { isEndAction } from "./commercial-benchmark.ts";
+import { isEndpoint } from "./commercial-benchmark.ts";
 import type { Report, Row } from "./commercial-benchmark.ts";
 export function modelView(
   root: HTMLElement,
@@ -51,7 +51,7 @@ export function modelView(
     line(p[0], p[1], q[0], q[1], size + 3, "#122f42");
     line(p[0], p[1], q[0], q[1], size, "#7eb3c8");
   }
-  if (isEndAction(selected) && selected.to !== null) {
+  if (isEndpoint(selected) && selected.to !== null) {
     const a = points.get(selected.node),
       b = points.get(selected.to);
     if (
@@ -68,7 +68,7 @@ export function modelView(
     const p = points.get(id);
     if (
       !p ||
-      (!active && (marked.has(id) || id === selected.node || (!isEndAction(selected) && id === selected.to)))
+      (!active && (marked.has(id) || id === selected.node || (!isEndpoint(selected) && id === selected.to)))
     )
       return;
     marked.add(id);
@@ -103,11 +103,11 @@ export function modelView(
   }
   for (const row of rows) {
     mark(row.node, row, false);
-    if (!isEndAction(row) && row.to !== null) mark(row.to, row, false);
+    if (!isEndpoint(row) && row.to !== null) mark(row.to, row, false);
   }
   mark(selected.node, selected, true);
   if (selected.to !== null) {
-    if (!isEndAction(selected)) mark(selected.to, selected, true);
+    if (!isEndpoint(selected)) mark(selected.to, selected, true);
     else {
       const opposite = rows.find((r) => r.node === selected.to && r.to === selected.node);
       if (opposite) mark(selected.to, opposite, false);

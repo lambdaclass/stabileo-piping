@@ -38,6 +38,7 @@ use crate::cii::{
 use crate::{ImportResult, ImportWarning};
 
 mod intersections;
+pub use intersections::fitting_checks;
 mod review;
 
 // ---------------------------------------------------------------------------
@@ -854,6 +855,19 @@ fn same_od_mm(a: f64, b: f64) -> bool {
     (a - b).abs() <= rounding
 }
 
+/// Nominal length for a size pair in the XML importer. This lookup does not
+/// establish that an element is a reducer. The importer also checks connectivity,
+/// direction, length and offset before allowing a split.
+pub fn reducer_table_length_mm(d1: f64, d2: f64) -> Option<f64> {
+    if !d1.is_finite() || !d2.is_finite() || same_od_mm(d1, d2) {
+        return None;
+    }
+    let &(_, smallest, h) = B169_REDUCERS
+        .iter()
+        .find(|&&(large, _, _)| same_od_mm(d1.max(d2), large))?;
+    (d1.min(d2) >= smallest - 0.06).then_some(h)
+}
+
 /// The XML export carries no reducer records (no `REDUCER` element and no reducer count in
 /// `PIPINGMODEL`), so a reducer arrives as a plain element followed by a smaller pipe. An
 /// element is taken for an ASME B16.9 reducer, and given the neutral file's reducer record
@@ -897,15 +911,9 @@ fn apply_reducer_choices(
         };
         let (d1, d2) = (mm(e.od, 20), mm(next.od, 20));
         let (large_od, small_od) = (d1.max(d2), d1.min(d2));
-        let Some(&(_, smallest, h)) = B169_REDUCERS
-            .iter()
-            .find(|&&(large, _, _)| same_od_mm(large_od, large))
-        else {
+        let Some(h) = reducer_table_length_mm(d1, d2) else {
             continue;
         };
-        if same_od_mm(d1, d2) || small_od < smallest - 0.06 {
-            continue;
-        }
         let delta = e.delta.map(|v| mm(v, 0));
         let axis_len = next.delta.iter().map(|v| v * v).sum::<f64>().sqrt();
         if axis_len == 0.0 {
@@ -1136,6 +1144,40 @@ fn pair(el: &XmlElement, child: &str, factor: f64) -> [f64; 2] {
 /// per load case and the hanger table), converted to SI.
 pub fn parse_caesar_output_xml(text: &str) -> Result<CaesarOutput, String> {
     read_output(&parse_xml(text)?, false)
+}
+
+/// The guide replay cannot treat a missing or malformed restraint field as a zero.
+/// Verify only the selected groups, before using the ordinary importer's defaults.
+/// Explicit CAESAR blank markers are valid zeros for optional fields.
+pub fn verify_guide_records(
+    input: &str,
+    nodes: &std::collections::BTreeSet<usize>,
+) -> Result<(), String> {
+    let source = parse_xml(input)?;
+    let model = source.child("PIPINGMODEL").ok_or("Missing PIPINGMODEL")?;
+    let mut counts = std::collections::BTreeMap::<usize, usize>::new();
+    for row in model.children_named("PIPINGELEMENT").flat_map(|e| e.children_named("RESTRAINT")) {
+        let node = node_number(row, "NODE");
+        if !nodes.contains(&node) {
+            continue;
+        }
+        *counts.entry(node).or_default() += 1;
+        let valid = |name: &str| row.num(name).is_some()
+            && row.attrs.iter().filter(|(k, _)| k == name).count() == 1;
+        if !["NODE", "TYPE", "GAP", "FRIC_COEF", "STIFFNESS", "CNODE", "XCOSINE", "YCOSINE", "ZCOSINE"]
+            .into_iter().all(valid)
+            || row.num("NODE") != Some(node as f64)
+            || !matches!(row.num("TYPE"), Some(2.0 | 7.0 | 10.0))
+            || given(row,"CNODE").is_some_and(|v| v != 0.0)
+            || (row.num("TYPE") == Some(2.0) && given(row, "FRIC_COEF").is_none())
+        {
+            return Err(format!("Incomplete or ambiguous XML restraint at bilateral guide N{node}."));
+        }
+    }
+    if nodes.iter().any(|n| counts.get(n) != Some(&3)) {
+        return Err("Expected exactly three XML restraints per bilateral guide.".into());
+    }
+    Ok(())
 }
 
 /// Check the job identifiers before matching individual result records. File names
@@ -1710,6 +1752,12 @@ mod tests {
         ];
         let alone = import_caesar_input_xml(&with_sif(run_xml(&straight))).unwrap();
         assert!(alone.network.stress_data.branches.is_empty());
+        let saved = serde_json::to_string(&alone.network).unwrap();
+        let loaded: piping_ir::PipingNetwork = serde_json::from_str(&saved).unwrap();
+        assert_eq!(
+            loaded.stress_data.pending_branch_sifs.get(&20),
+            Some(&piping_ir::BranchType::WeldedOnFitting)
+        );
         let warning = alone
             .warnings
             .iter()

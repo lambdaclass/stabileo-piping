@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { open, download, save } from "./workbench.mjs";
@@ -35,7 +36,7 @@ test("Synthetic benchmark locates nodes, shows signed components, separates tole
   assert.match(await d.locator(".cb-results").innerText(), /Skipped/);
   const report = JSON.parse(await download(p, () => d.locator("[data-json]").click()));
   assert.deepEqual(report.limits, { Translation: 0.5, S_E: 10 });
-  assert.equal(report.coverage.rows, 186);
+  assert.equal(report.coverage.rows, 214);
   assert.equal(report.coverage.skipped, 1);
   assert.equal(report.verdict, null);
   assert.equal(report.synthetic, true);
@@ -183,4 +184,233 @@ test("Inferred reducer sensitivity stays separate in the app, JSON and print", a
   assert.ok(html.includes(report.cases[2].reducerEnds[1].trialActionsMpa.toFixed(3)));
   await d.locator("[data-case]").selectOption("0");
   assert.equal(await panel.count(), 0);
+});
+
+async function loadGappedGuide(d) {
+const file=name=>readFileSync("../docs/examples/commercial-review/DEMO_"+name+".XML","utf8");
+const directions=[[2,0,1,0,-1.0101,0.3],[7,0,0,1,4,0],[10,1,0,0,3,0]];
+const inputXml=file("INPUT").replace('</PIPINGELEMENT>',directions.map(([type,x,y,z,gap,mu],i)=>`<RESTRAINT NUM="${i+2}" NODE="20" TYPE="${type}" STIFFNESS="-1.010100" GAP="${gap}" FRIC_COEF="${mu}" CNODE="-1.010100" XCOSINE="${x}" YCOSINE="${y}" ZCOSINE="${z}"/>`).join("\n")+'</PIPINGELEMENT>');
+const outputXml=file("OUTPUT").replace('NUM_RESTRAINTS="2"','NUM_RESTRAINTS="5"').replace('</RESTRAINT_REPORT>',["Rigid Y","Rigid GUI w/gap","Rigid LIM w/gap"].map((type,i)=>`<RESTRAINT NODE="20" TYPE="${type}"><FORCES UNITS="N." FX="0" FY="${i?0:1000}" FZ="0" CNVCON="4.448222"/><MOMENTS MX="0" MY="0" MZ="0" CNVCON="0.112985"/></RESTRAINT>`).join("\n")+'</RESTRAINT_REPORT>');
+
+  for(const [name,xml] of [["input",inputXml],["output",outputXml]])
+    await d.locator("[data-"+name+"]").setInputFiles({name:name+".xml",buffer:Buffer.from(xml),mimeType:"text/xml"});
+}
+
+test("Bilateral guide replay shows both XML gaps, exports them and discards stale results", async t => {
+  const p = await open(t), before = await save(p), d = await start(p);
+  await loadGappedGuide(d);
+  await d.locator("[data-guide-trial]").check();
+  await d.locator("[data-confirm] input").check();
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-current").waitFor();
+  await d.locator("[data-quantity]").selectOption("Translation");
+  const table = d.locator(".cb-guide");
+  assert.match(await table.innerText(), /Guide\s+4.0000\s+-0.5000/);
+  assert.match(await table.innerText(), /Axial stop\s+3.0000\s+1.8000/);
+  const report = JSON.parse(await download(p, () => d.locator("[data-json]").click()));
+  assert.equal(report.trial.settings.bilateralGuides, true);
+  assert.equal(report.status, "hold");
+  assert.equal(report.verdict, null);
+  assert.equal(report.bilateralGuides[0].friction, 0.3);
+  const html = await download(p, () => d.locator("[data-html]").click());
+  assert.match(html, /Trial margin mm/);
+  assert.match(html, /XML clearances/);
+  await d.locator("[data-guide-trial]").uncheck();
+  assert.ok(await d.locator("[data-json]").isHidden());
+  assert.equal(await table.count(), 0);
+  await d.getByLabel("Close benchmark").click();
+  assert.deepEqual(await save(p), before);
+});
+
+test("Both ends keeps directed stresses and exports all runs of the selected case", async t => {
+  const p = await open(t), before = await save(p), d = await start(p);
+  await d.locator("[data-demo]").click();
+  await d.locator(".cb-current").waitFor();
+  await d.locator("[data-case]").selectOption("1");
+  await d.locator("[data-quantity]").selectOption("End S_L");
+  await d.locator("[data-node]").fill("10");
+  const selected = await d.locator("h4").innerText();
+  await d.getByText(/Inspect opposite end/).click();
+  assert.notEqual(await d.locator("h4").innerText(),selected);
+  await d.locator("[data-display]").selectOption("ends");
+  const run = d.locator("[data-member]");
+  assert.equal(await run.locator("option").count(),1);
+  assert.match(await d.locator(".ce-detail table").innerText(),/S_L · MPa/);
+  assert.equal(await d.locator(".ce-missing").count(),0);
+  const csv = await download(p,()=>d.getByText("Case ends CSV").click());
+  assert.equal(csv.trim().split(/\r?\n/).length,99);
+  assert.match(csv, /,10,20,"End S_L","MPa"/);
+  assert.match(csv, /,20,10,"End S_L","MPa"/);
+  assert.doesNotMatch(csv,/End S_E/);
+  const displayed = await d.locator(".ce-detail tbody:last-child td").allTextContents();
+  const stressRows = csv.split(/\r?\n/).filter(line => /,(10,20|20,10),"End S_L"/.test(line));
+  assert.equal(stressRows.length, 2);
+  const exported = stressRows.flatMap(line => line.split(",").slice(6, 9).map(Number));
+  assert.deepEqual(displayed.slice(1).map(Number), exported.map(value => Number(value.toFixed(3))));
+  await d.locator("[data-node]").fill("99999");
+  assert.equal(await d.locator(".ce-detail table").count(),0);
+  assert.ok(await run.isDisabled());
+  await d.locator("[data-case]").selectOption("2");
+  await d.getByLabel("Next run").click();
+  assert.match(await run.locator("option:checked").innerText(),/N20 — N30/);
+  assert.match(await d.locator(".ce-detail table").innerText(),/S_E · MPa/);
+  assert.match(await d.locator(".ce-detail").innerText(),/L1 minus L2/);
+  await d.locator("[data-case]").selectOption("3");
+  assert.ok(await d.locator("[data-display]").isDisabled());
+  assert.equal(await d.locator(".ce-detail").count(),0);
+  await d.getByLabel("Close benchmark").click();
+  assert.deepEqual(await save(p),before);
+});
+
+test("Stress review ranks signed section differences and drills down to the selected end",async t=>{
+  const p=await open(t), d=await start(p);
+  await d.locator("[data-demo]").click();
+  await d.locator(".cb-current").waitFor();
+  const view=d.locator("[data-display]"),cases=d.locator("[data-case]");
+  assert.ok(await view.locator('option[value="stress"]').isDisabled());
+  const screen = d.locator(".cb-screen");
+  assert.match(await screen.locator("summary").innerText(), /28 \/ 28 matched/);
+  await screen.locator("summary").click();
+  await screen.locator('button[data-drill="screen"]').last().click();
+  assert.equal(await cases.inputValue(), "2");
+  assert.equal(await view.inputValue(), "stress");
+  assert.equal(await d.locator('[data-stress-filter="screen"]').getAttribute("aria-pressed"), "true");
+  const rows=d.locator(".cs-scroll tbody tr");
+  assert.equal(await rows.count(),14);
+  await d.locator('[data-stress-filter="factors"]').click();
+  assert.equal(await rows.count(),0);
+  await d.locator('[data-stress-filter="large"]').click();
+  assert.equal(await rows.count(),10);
+  assert.match(await rows.first().innerText(),/N80 → N70.*-37\.705/);
+  await d.locator('[data-stress-filter="focused"]').click();
+  assert.equal(await rows.count(),0);
+  await d.locator('[data-stress-filter="all"]').click();
+  await d.locator('[data-node]').fill("N80");
+  assert.equal(await rows.count(),2);
+  await rows.first().locator("button").click();
+  assert.equal(await view.inputValue(),"ends");
+  assert.match(await d.locator(".ce-factors").innerText(),/Printed .*Applied .*Trial/s);
+  assert.match(await d.locator(".ce-detail table").innerText(),/-37\.705/);
+  await view.selectOption("stress");
+  await cases.selectOption("1");
+  assert.equal(await rows.count(),14);
+  await cases.selectOption("0");
+  assert.equal(await view.inputValue(),"quantity");
+});
+
+test("A length outside the table offers a labelled end hypothesis without splitting the body", async t => {
+  const p = await open(t), d = await start(p);
+  const source = readFileSync("../docs/examples/commercial-review/DEMO_REDUCER_INPUT.XML","utf8")
+    .replace('DELTA_X="152"', 'DELTA_X="210"');
+  await d.locator("[data-input]").setInputFiles({
+    name:"DEMO_OFF_TABLE.XML", mimeType:"application/xml", buffer:Buffer.from(source),
+  });
+  await d.locator("[data-output]").setInputFiles("../docs/examples/commercial-review/DEMO_OUTPUT.XML");
+  await d.locator("[data-mode]").selectOption("infer");
+  await d.locator("[data-confirm] input").check();
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-current").waitFor();
+  await d.locator("[data-case]").selectOption("2");
+  await d.locator("[data-quantity]").selectOption("End S_E");
+  const panel = d.locator(".cb-reducer");
+  assert.equal(await panel.locator("tbody tr").count(), 2);
+  assert.match(await panel.innerText(), /Off-table length/);
+  assert.match(await panel.innerText(), /unconfirmed · L\/H/);
+  assert.match(await download(p, () => d.locator("[data-html]").click()), /Off-table length/);
+  const report = JSON.parse(await download(p, () => d.locator("[data-json]").click()));
+  assert.equal(report.verdict, null);
+  assert.ok(report.cases[2].endFactors.every(f => !f.reducer));
+  assert.ok(report.cases[2].reducerEnds.every(e => e.basis === "unconfirmedLength"));
+  await shot(d, "off-table-transition");
+});
+
+test("Short transitions compare against the identical intact trial and expose fitting checks", async t => {
+  const p = await open(t), d = await start(p);
+  const source = readFileSync("../docs/examples/commercial-review/DEMO_REDUCER_INPUT.XML", "utf8")
+    .replace('DELTA_X="152"', 'DELTA_X="210"');
+  await d.locator("[data-input]").setInputFiles({
+    name: "DEMO_SHORT.XML", mimeType: "application/xml", buffer: Buffer.from(source),
+  });
+  await d.locator("[data-output]").setInputFiles("../docs/examples/commercial-review/DEMO_OUTPUT.XML");
+  await d.locator("[data-mode]").selectOption("short");
+  await d.locator("[data-confirm] input").check();
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-current").waitFor();
+  await d.locator("[data-case]").selectOption("2");
+  await d.locator("[data-quantity]").selectOption("End S_E");
+  assert.match(await d.locator("[data-split-warning]").innerText(), /1 split and re-solved/);
+  assert.match(await d.locator(".cb-trial").innerText(), /Intact/);
+  assert.match(await d.locator(".cb-reducer").innerText(), /trial split/);
+  const report = JSON.parse(await download(p, () => d.locator("[data-json]").click()));
+  assert.equal(report.verdict, null);
+  assert.deepEqual(report.splitTransitions, [[10, 20]]);
+  assert.equal(report.trial.settings.splitShortTransitions, true);
+  assert.deepEqual(report.trial.baselineSettings, { ...report.trial.settings, splitShortTransitions: false });
+  const html = await download(p, () => d.locator("[data-html]").click());
+  assert.match(html, /Baseline with the same settings/);
+  assert.match(html, /Check fittings/);
+  await shot(d, "short-transition-solve");
+  await d.locator("[data-display]").selectOption("stress");
+  await d.locator('[data-stress-filter="fittings"]').click();
+  const rows = d.locator(".cs-scroll tbody tr");
+  assert.equal(await rows.count(), 3);
+  assert.equal(await rows.filter({hasText:"trial split"}).count(), 2);
+  await shot(d, "short-transition-fittings");
+  await d.locator("[data-mode]").selectOption("infer");
+  assert.equal(await d.locator("[data-json]").isVisible(), false);
+  assert.equal(await d.locator("[data-split-warning]").count(), 0);
+});
+
+test("A single plain junction keeps the inferred geometry and separates thick-end extrapolation", async t => {
+  const p = await open(t), d = await start(p);
+  const { input, output } = await import("./commercial-junction-fixture.mjs");
+  const source = input.replace('WALL_THICK="8.18"', 'WALL_THICK="39"')
+    .replaceAll('WALL_THICK="7.11"', 'WALL_THICK="36"')
+    .replace('DELTA_X="152" DELTA_Y="0"', 'DELTA_X="152" DELTA_Y="0.3"');
+  for (const [file, text] of [["input", source], ["output", output]]) {
+    await d.locator("[data-" + file + "]").setInputFiles({
+      name: "SYNTHETIC_" + file + ".XML", mimeType: "application/xml", buffer: Buffer.from(text),
+    });
+  }
+  const single = d.locator("[data-single-junction]");
+  await d.locator("[data-mode]").selectOption("infer");
+  await single.check();
+  await d.locator("[data-confirm] input").check();
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-current, [role=alert]:not(:empty)").first().waitFor({ timeout: 5000 });
+  assert.equal(await d.locator("[role=alert]").innerText(), "");
+  await d.locator("[data-case]").selectOption("2");
+  await d.locator("[data-quantity]").selectOption("End S_E");
+  const panel = d.locator(".cb-expansion");
+  assert.match(await panel.innerText(), /Original junction/);
+  assert.match(await panel.innerText(), /Plain junction/);
+  assert.match(await panel.innerText(), /extrapolation on 2 ends/);
+  const report = JSON.parse(await download(p, () => d.locator("[data-json]").click()));
+  assert.equal(report.verdict, null);
+  assert.equal(report.plainSingleJunction, 30);
+  assert.deepEqual(report.trial.baselineSettings, { ...report.trial.settings, plainSingleJunction: false });
+  assert.equal(report.trial.settings.inferReducers, true);
+  const review = report.trial.expansion;
+  assert.equal(review.signOff, false);
+  assert.equal(review.substituted, 2);
+  assert.equal(review.baseline.ends, review.trial.ends);
+  assert.equal(review.extrapolated.ends, review.trial.ends);
+  const html = await download(p, () => d.locator("[data-html]").click());
+  assert.match(html, /Baseline retains the original junction/);
+  assert.match(html, /extrapolation on 2 ends/);
+  assert.doesNotMatch(html, /off-table bodies intact/);
+  await shot(d, "single-junction-review");
+  await d.locator("[data-case]").selectOption("1");
+  await d.locator("[data-display]").selectOption("stress");
+  await d.locator('[data-stress-filter="fittings"]').click();
+  assert.match(await d.locator(".cs-scroll").innerText(), /Small-end D\/t outside B31J range/);
+  if (process.env.BENCH_SHOTS) {
+    await p.setViewportSize({ width: 1500, height: 1720 });
+    await shot(d.locator(".cs-review"), "sustained-limits");
+  }
+  await d.locator("[data-mode]").selectOption("plain");
+  assert.equal(await single.isChecked(), false);
+  assert.equal(await single.isDisabled(), true);
+  assert.equal(await panel.count(), 0);
+  assert.equal(await d.locator("[data-json]").isVisible(), false);
 });

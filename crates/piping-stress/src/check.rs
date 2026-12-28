@@ -298,7 +298,7 @@ pub(crate) fn member_list(c: &CompiledModel) -> Vec<(usize, EdgeId)> {
     m
 }
 
-fn end_forces(f: &ElementForces3D, start: bool) -> [f64; 4] {
+pub(crate) fn end_forces(f: &ElementForces3D, start: bool) -> [f64; 4] {
     if start {
         [f.n_start, f.mx_start, f.my_start, f.mz_start]
     } else {
@@ -534,17 +534,17 @@ fn external_pressure_check(
     })
 }
 
-struct ExpansionSifs {
-    i_in: f64,
-    i_out: f64,
-    i_t: f64,
-    i_a: f64,
-    in_plane: Option<[f64; 2]>,
-    is_bend: bool,
+pub(crate) struct ExpansionSifs {
+    pub(crate) i_in: f64,
+    pub(crate) i_out: f64,
+    pub(crate) i_t: f64,
+    pub(crate) i_a: f64,
+    pub(crate) in_plane: Option<[f64; 2]>,
+    pub(crate) is_bend: bool,
 }
 
 impl ExpansionSifs {
-    fn at_end(element: &CompiledElementMeta, start: bool) -> Self {
+    pub(crate) fn at_end(element: &CompiledElementMeta, start: bool) -> Self {
         let (i_in, i_out, i_t, in_plane) = if start {
             (
                 element.i_in_start,
@@ -572,7 +572,7 @@ impl ExpansionSifs {
         }
     }
 
-    fn envelope(&self, other: &Self) -> Self {
+    pub(crate) fn envelope(&self, other: &Self) -> Self {
         Self {
             i_in: self.i_in.max(other.i_in),
             i_out: self.i_out.max(other.i_out),
@@ -652,7 +652,7 @@ impl EdgeSection {
     }
 
     /// B31.3 eqs. (17) and (18), MPa. A nonzero `error` encloses each force range.
-    fn expansion(&self, [n, mt, my, mz]: [f64; 4], sif: &ExpansionSifs, error: [f64; 4]) -> f64 {
+    pub(crate) fn expansion(&self, [n, mt, my, mz]: [f64; 4], sif: &ExpansionSifs, error: [f64; 4]) -> f64 {
         let (mi, mo) = match sif.in_plane {
             Some([ny, nz]) => {
                 let len = ny.hypot(nz);

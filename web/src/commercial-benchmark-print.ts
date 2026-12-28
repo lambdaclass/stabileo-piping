@@ -1,4 +1,6 @@
-import { locationLabel, reducerTable, reducerNotice, reducerBasis } from "./commercial-benchmark.ts";
+import { expansionTable, expansionNote } from "./commercial-expansion.ts";
+import { bendingDifference, stressReview, members, endCoverage } from "./commercial-ends.ts";
+import { guideTable, guideBasis, guideNotice, locationLabel, reducerTable, reducerNotice, reducerBasis } from "./commercial-benchmark.ts";
 import { describeTrial } from "./commercial-trial.ts";
 import { basis, exportReport, scope, units, type Limits, type Report } from "./commercial-benchmark.ts";
 const esc = (v: string) =>
@@ -11,7 +13,16 @@ const list = (lines: string[]) =>
   lines.length ? "<ul>" + lines.map((n) => "<li>" + esc(n) + "</li>").join("") + "</ul>" : "";
 const format = (v: number) => Number(v.toPrecision(5)).toString();
 export function printable(r: Report, limits: Limits) {
-  const { cases, coverage } = exportReport(r, limits);
+  const { cases, coverage, endScreen } = exportReport(r, limits);
+  const t = endScreen.totals;
+  let review = "";
+  const expansion = r.trial?.expansion;
+  if (expansion) {
+    const [head, ...body] = expansionTable(expansion);
+    const cells = (tag: "td" | "th", values: string[]) =>
+      "<tr>" + values.map(v => "<" + tag + ">" + esc(v) + "</" + tag + ">").join("") + "</tr>";
+    review = `<table><thead>${cells("th", head)}</thead><tbody>${body.map(row => cells("td", row)).join("")}</tbody></table><p class="warn">${esc(expansionNote(expansion, r.plainSingleJunction))}</p>`;
+  }
   const sheets = cases
     .map((c, index) => {
       const changes = r.trial?.cases[index]?.changes ?? [];
@@ -49,13 +60,33 @@ export function printable(r: Report, limits: Limits) {
         const count = rows.filter((x) => x.above).length;
         return `<tr><th>${q} · ${units[q]}</th><td>${rows.length}</td><td>${esc(locationLabel(peak))}</td><td>${format(peak.error)}</td><td>${peak.delta.map(format).join(" / ")}</td><td>${limits[q] ?? "Unset"}</td><td${count ? ' class="warn"' : ""}>${limits[q] === undefined ? "—" : count}</td></tr>`;
       }).join("");
+      const sample = endScreen.cases.find((x) => x.index === index);
+      const check = sample?.counts;
+      const endNote = sample && check ? `<p><b>${sample.basis} · Directed ends</b> · Matched ${check.complete}/${check.ends} · Above screen ${check.flagged} · Missing on rigid items ${check.rigid} · Other incomplete ${check.otherMissing} · Unverified branch ends ${check.pending}</p>` : "";
+      const pairs=members(c);
+      const coverageNote=pairs.length ? "<p>Both ends matched · "+endCoverage(c,pairs).map(x=>
+        x.quantity+" · "+x.both+" of "+pairs.length+" runs"+(x.rms===null?"":" · RMS on "+x.count+" matched ends "+format(x.rms)+" "+units[x.quantity])).join(" / ")+"</p>" : "";
+      let factorNote = "";
+      if (c.endFactors?.length) {
+        const reviewed = stressReview(c);
+        const factors = reviewed.filter(x=>bendingDifference(x.factor)!==null);
+        const mismatched=factors.filter(x=>bendingDifference(x.factor));
+        factorNote = "<p>Bending pairs differing at three decimals · " + mismatched.length + " of " + factors.length + " comparable ends. See the end CSV for the bending-only trial.</p>";
+        const checked = reviewed.filter(x => x.fitting);
+        if (checked.length)
+          factorNote += "<p>Check fittings · " + checked.length + " ends</p>" +
+            list(checked.map(x => "N" + x.node + " → N" + x.to + " · " + x.fitting));
+      }
+      const [headers, ...travel] = guideTable(r,c);
+      const guideRow = (values: string[]) => "<tr>" + values.map(v => "<td>" + esc(v) + "</td>").join("") + "</tr>";
+      const guide = headers ? `<p class="warn">${guideNotice}</p><table><thead>${guideRow(headers)}</thead><tbody>${travel.map(guideRow).join("")}</tbody></table><p>${guideBasis}</p>` : "";
       let reducer = "";
       if (c.reducerEnds?.length) {
         const [labels, ...cells] = reducerTable(c.reducerEnds);
         const row = (values: string[]) => "<tr>" + values.map((v) => "<td>" + esc(v) + "</td>").join("") + "</tr>";
-        reducer = `<p class="warn">${reducerNotice}</p><table><thead>${row(labels)}</thead><tbody>${cells.map(row).join("")}</tbody></table><p>${reducerBasis}</p>`;
+        reducer = `<p class="warn">${reducerNotice(c.reducerEnds)}</p><table><thead>${row(labels)}</thead><tbody>${cells.map(row).join("")}</tbody></table><p>${reducerBasis}</p>`;
       }
-      return `<section><h2>${esc(c.name)}</h2>${grid ? `<table><thead><tr><th>Quantity</th><th>Rows</th><th>Peak at</th><th>Error</th><th>Signed Δ at peak · XYZ or scalar</th><th>Tolerance</th><th>Above</th></tr></thead><tbody>${grid}</tbody></table>` : '<b class="warn">No comparison</b>'}${reducer}${list(deltas)}${list(c.notes)}${c.unmatched.length ? `<h3>Unmatched · ${c.unmatched.length}</h3>${list(c.unmatched)}` : ""}</section>`;
+      return `<section><h2>${esc(c.name)}</h2>${grid ? `<table><thead><tr><th>Quantity</th><th>Rows</th><th>Peak at</th><th>Error</th><th>Signed Δ at peak · XYZ or scalar</th><th>Tolerance</th><th>Above</th></tr></thead><tbody>${grid}</tbody></table>` : '<b class="warn">No comparison</b>'}${coverageNote}${endNote}${factorNote}${guide}${reducer}${list(deltas)}${list(c.notes)}${c.unmatched.length ? `<h3>Unmatched · ${c.unmatched.length}</h3>${list(c.unmatched)}` : ""}</section>`;
     })
     .join("");
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -67,8 +98,10 @@ export function printable(r: Report, limits: Limits) {
  @page{size:A4 landscape;margin:14mm}@media print{body{font-size:10pt;padding:0;margin:0}table{font-size:9pt}section{break-inside:avoid}}
  </style><body><header><b>STABILEO PIPING &nbsp; / &nbsp; CAESAR II</b>
  <h1>Load case comparison</h1><strong class="warn">ON HOLD · ${r.synthetic ? "Synthetic example · Invented reference values" : "Local XML exports"}</strong> · ${r.trial ? "Trial · " + esc(describeTrial(r.trial.settings)) : "Base model"} · ${r.vertical} up
- <p>${scope}</p><div class="warn">${list(r.notes.filter((n) => n.startsWith("Large rotation ·")))}</div>${r.trial?.baselineError ? list(["Base withheld · " + r.trial.baselineError]) : ""}</header><aside>Comparisons ${coverage.rows} &nbsp; · &nbsp; Skipped cases ${coverage.skipped} &nbsp; · &nbsp; Unmatched entries ${coverage.unmatched}</aside>
+ <p>${scope}</p>${r.plainSingleJunction ? `<p class="warn">Single junction trial · N${r.plainSingleJunction}. Baseline retains the original junction and all other trial settings. Short transitions split in both models · ${r.splitTransitions?.length ?? 0}.</p>` : r.trial?.baselineSettings ? `<p class="warn">Unconfirmed short transitions · ${r.splitTransitions?.length ?? 0} split and re-solved. Baseline with the same settings and off-table bodies intact · ${esc(describeTrial(r.trial.baselineSettings))}</p>` : ""}<div class="warn">${list(r.notes.filter((n) => n.startsWith("Large rotation ·")))}</div>${r.trial?.baselineError ? list(["Base withheld · " + r.trial.baselineError]) : ""}</header><aside>Comparisons ${coverage.rows} &nbsp; · &nbsp; Skipped cases ${coverage.skipped} &nbsp; · &nbsp; Unmatched entries ${coverage.unmatched}</aside>
  <p>${basis} Each row identifies the largest error in that quantity. See the JSON export for individual locations.</p>
+ ${t.ends?`<aside>SUS / EXP · ${t.complete} of ${t.ends} recorded ends matched · ${t.flagged} above screen · ${t.rigid} rigid without stress · ${t.otherMissing} other incomplete</aside><p>${endScreen.rule}</p>`:""}
+ ${review}
  ${sheets}<h2>Import warnings and replay settings</h2>${list(r.notes)}
  <footer>piping-wasm ${esc(r.version)}<br>Input SHA-256 ${esc(r.inputSha256)}<br>Output SHA-256 ${esc(r.outputSha256)}${r.trial?.reportSha256 ? "<br>Fitting report SHA-256 " + esc(r.trial.reportSha256) : ""}</footer></body></html>`;
 }

@@ -98,3 +98,40 @@ test('Stress Audit cannot sign off a cold cantilever even when stresses are low'
     }
   }
 });
+
+test('Reducer bounds withhold a design pass at low stress through save, report and CSV', async t => {
+  const page = await open(t);
+  const base = (await save(page)).network;
+  const load = async (name, odM, wallM) => {
+    const network = junction(base, 0, 25);
+    network.name = name;
+    network.nodes.pop();
+    network.edges.pop();
+    network.stressData = { sections: {
+      1: { odM, wallM, fluidDensityKgM3: 1000 },
+      2: { odM: 0.1143, wallM: 0.00602, fluidDensityKgM3: 1000 },
+    } };
+    await page.locator('input[type=file]').first().setInputFiles({ name: 'transition.json', mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({ network })) });
+    await page.waitForFunction(value => document.querySelector('#network-title').textContent === value, name);
+    return save(page);
+  };
+  for (const [name, od, wall, reason] of [
+    ['Equal walls', 0.1683, 0.00602, 'WallRatio'],
+    ['Capped angle', 0.2286, 0.00818, 'ConeAngle'],
+  ]) {
+    const { evaluation, report } = await load(name, od, wall);
+    assert.equal(evaluation.feasible, true);
+    assert.deepEqual(evaluation.stress.unverifiedSifNodes, [2]);
+    assert.equal(evaluation.overallPass, false);
+    assert.equal(evaluation.designVerdict, 'incomplete');
+    assert.match(report, /Design Check:\*\* INCOMPLETE/);
+    assert.match(report, new RegExp(reason));
+    const csv = await download(page, () => page.evaluate(() => document.querySelector('#btn-report-csv-all').click()));
+    assert.match(csv, /Unverified SIFs at N2/);
+    assert.match(csv, /INCOMPLETE/);
+  }
+  const { evaluation } = await load('Applicable geometry', 0.1683, 0.00818);
+  assert.deepEqual(evaluation.stress.unverifiedSifNodes, []);
+  assert.equal(evaluation.designVerdict, 'pass');
+});

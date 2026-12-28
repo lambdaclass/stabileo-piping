@@ -44,8 +44,15 @@ export function elements(output, report, loadCase) {
         });
       }
     } else {
-      if (h.STRESS_UNITS?.trim() !== "KPa") throw Error("Unsupported units");
-      for (const m of body.matchAll(/<(\w+) FROM="([^"]*)" TO="([^"]*)"/g)) row[m[1]] = [Number(m[2]), Number(m[3])];
+      const units = h.STRESS_UNITS?.trim();
+      if (units !== "KPa" && units !== "N./sq.mm.") throw Error("Unsupported units");
+      for (const m of body.matchAll(/<(\w+) FROM="([^"]*)" TO="([^"]*)"/g)) {
+        // Keep the audit's kPa convention. Factors and ratios are dimensionless.
+        const stress = /(?:_STRESS|_ALLOW)$/.test(m[1]) ||
+          ["SLP", "SL", "F_A", "MAX_STRESS_INTENSITY", "HOOP_IN_PLANE", "HOOP_OUT_PLANE", "RING_BEND", "ROPING"].includes(m[1]);
+        const factor = stress && units === "N./sq.mm." ? 1000 : 1;
+        row[m[1]] = [Number(m[2]) * factor, Number(m[3]) * factor];
+      }
     }
     rows.set(key, row);
   }

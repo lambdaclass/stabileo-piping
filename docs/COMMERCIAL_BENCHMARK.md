@@ -15,17 +15,41 @@ Where present, the XML job names must agree after removing directories, case dif
 
 Geometry uses plant coordinates in metres, Z up. The drawing projects node-to-node lines and highlights run endpoints. It does not reconstruct bend surfaces or every intermediate reporting station. Vector components use the original export axes with the inferred vertical shown above the component table. Translation is in mm, rotation in degrees, pipe loads on supports in kN and kN·m. Restraint rows at one node are summed. Stress comparisons use run maxima, minimum positive allowables and maximum reported SIF. The notes identify reconstructed near-tangent stresses.
 
+### Inspect end coverage
+
+Open **End coverage · SUS / EXP** and choose a count to see the associated directions. **Above screen** sorts ends by the worst normalized force, moment or stress difference. The [screen definition and replay counts](CAESAR_END_COVERAGE.md#end-screen-v1) include the absolute floors and the fixed relative weight. A missing or duplicated component makes the end incomplete. The screen leaves reviewer tolerances and the hold status unchanged. JSON carries the summary in `endScreen`, and the case CSV includes the stress basis, ratio, controlling quantity and omission reason.
+
+### Compare both ends of a run
+
+Select **Both ends**, then choose a run or step between runs with the arrows. The two ends are separate sections. N10 → N20 is the section at N10. Its opposite is the section at N20. Use the node filter to narrow the list. **Case ends CSV** includes the entire selected case, including missing or ambiguous matches, the active trial settings and source hashes. Signed differences are Stabileo minus CAESAR II. The tolerance applies to the norm of the difference vector. The case summary and printable report count matched ends and runs with two matched ends separately.
+
+**End S_L** normally uses the installed sustained actions at that section. A case labelled SUS with explicit `W+Tn+Pm` and optional hanger term uses the signed actions of its named primary solution, including thermal effects. Both input slots must cover every imported edge, with no other terms. This diagnostic keeps pressure thrust and sustained indices. It is marked **Heated primary SUS** in the interface and exports and `primarySustained` in JSON. It cannot stand in for the installed design result. **End S_E** subtracts signed actions at the same section before computing stress. For a difference of two operating minus installed ranges, the comparison first forms both signed force and moment vectors and then subtracts them. A direct operating minus operating difference can differ from the design range on a run. Neither end uses the run peak as a substitute. Unsupported combinations, incompatible section data, missing bend tangencies and ambiguous routes can leave blanks. Alternate sustained results do not have these end stresses.
+
+The comparison checks intermediate stations present only in the reference for unmatched loads when global reports are available. It allows 5 N and 5 N·m per component for print rounding. A larger imbalance withholds both ends. Numbering alone cannot establish that two sections have identical coordinates. Check the source model and [coverage by case](CAESAR_END_COVERAGE.md) before interpreting differences.
+
+### Investigate stress differences
+
+Select a sustained or expansion case and choose **Stress review**. Select **Incomplete** to see omissions or **Small action differences** to isolate stress differences above 10 MPa with force and moment differences below 1 kN and 1 kN·m on the same end. These filters leave reviewer tolerances unchanged. Select a direction to inspect both ends. A **Far tangent** label identifies a [checked bend station](CAESAR_STATIONS.md). The map marks the nominal node. The member CSV includes a Station column.
+
+Use **Check fittings** in **Stress review** for directed ends with a missing junction type, unresolved or blank SIF declaration, or change of section. The flags come from the input even when the stress difference is small. A blank SIF on a straight run may be intentional. Section conflicts are supplementary comparisons with printed bending and torsion. The selected case CSV, JSON and print summary retain the checks. See [input coverage](CAESAR_FITTING_COVERAGE.md) and [section evidence](CAESAR_SECTION_EVIDENCE.md).
+
+For a difference of two operating minus installed ranges, pressure must agree within each range. Between ranges the same bend may have different bending factors. The comparison uses the larger value in each plane with both source pairs retained. The [current coverage table](CAESAR_END_COVERAGE.md) supersedes earlier replay counts below.
+
 ### Inspect one end of a run
 
-Choose **End force** (kN) or **End moment** (kN·m). The selected node acts on the member toward the other node, in the original report axes. At a terminal anchor these actions oppose the pipe loads on the restraint. **Inspect opposite end** switches ends when both are matched. The comparison keeps the sign of each component, including for differences such as L2 minus L8. It uses the global report for the selected case when available and otherwise reconstructs an explicit two-case subtraction if both global reports exist. SUS uses the installed support state.
+Choose **End force** (kN) or **End moment** (kN·m). The selected node acts on the member toward the other node, in the original report axes. At a terminal anchor these actions oppose the pipe loads on the restraint. **Inspect opposite end** switches ends when both are matched. The comparison keeps the sign of each component, including for differences such as L2 minus L8. It uses the global report for the selected case when available and otherwise reconstructs signed differences, including nested differences, when all component reports exist. SUS uses the installed support state.
 
 A displaced reporting station, ambiguous path or missing end cannot establish a match. Check **Unmatched** before interpreting a peak. See [model F and the signed comparison](CAESAR_END_ACTIONS.md#paired-end-actions).
 
 ## Limits of a replay
 
+See [contact solver performance](CAESAR_CONTACT_PERFORMANCE.md) for timings and unresolved cases on the separate neutral CII imports.
+
 The browser uses the same [case reconstruction](../crates/piping-stress/src/caesar_xml_bench.rs) as the local comparison harness. It reads load combinations and may infer the vertical axis, hanger settings, pressure elongation and bend settings from the output. The replay is diagnostic. It cannot certify solver accuracy or approve a design.
 
 The base run uses the initial stop stiffness. **Bilinear stops** tries a static two-slope backbone where defined. It omits unloading history and large rotations. If the solver cannot settle contact, the entire model is withheld. The original fitting choices remain in place unless you explicitly select a different fitting model. See [trial controls, a public reducer example and C–F results](CAESAR_TRIALS.md). The separate [import review](IMPORT_WORKFLOW.md) and [intersection diagnostics](CAESAR_IMPORT_REVIEW.md) help check the model before rerunning the source application.
+
+**XML gaps · two-way vertical** restores eligible guide and limit-stop clearances in a separate run. See [the support assumptions and paired replay](CAESAR_GUIDE_GAPS.md) to isolate the effect with the same stop law.
 
 Missing required result components, invalid conversion factors, duplicate displacement nodes and conflicting case numbers stop the comparison. Repeated blocks for the same report type and case label retain the first block and raise a warning. Unsupported combinations remain visible. Counts cover matched quantities and explicitly unmatched records, not every field of a commercial output report. A skipped case contributes no rows. A case with motion results can still lack comparable stresses.
 
@@ -41,7 +65,15 @@ The 24 December replay added 572 expansion stress rows and their allowable and f
 | F L10 | 192 | 28.679 | 20.651 |
 | F L11 | 192 | 7.110 | 7.139 |
 
-For the [reducer end diagnostic](CAESAR_END_ACTIONS.md#inferred-reducer-end-sensitivity), choose **Infer B16.9 reducers** and a supported expansion case. Select **S_E** or **SIF**. The supplemental table stays separate from the run maxima, counts and tolerances in the interface, JSON and print report.
+For the [reducer end diagnostic](CAESAR_REDUCER_AUDIT.md), choose **Infer B16.9 reducers** and a supported expansion case. Select **S_E** or **SIF**. The trial applies available in-range factors at both ends of the split body. The separate table labels extrapolations, unconfirmed lengths and conflicts with the two available sections. These supplemental estimates never enter trial maxima, counts or tolerances.
+
+In **Stress review → Check fittings**, inferred reducers carry the first failed equation limit at both directed ends, regardless of load size. The case JSON exposes `reducerLimits` as triples of node, opposite node and limit. A sustained row can also carry `expansionSectionConflicts` for a matching ordered pair when the printed expansion components imply a section outside both candidates. Confirm the wall from the fitting record. This warning has no effect on the sustained calculation. See [equation limits and sustained stress](CAESAR_PEAK_GROUP.md#equation-limits-and-sustained-stress).
+
+**Infer reducers + split short transitions** runs a separate [stiffness sensitivity](CAESAR_PEAK_GROUP.md#re-solving-short-transitions). The chart compares it with inferred catalogue reducers under the same stop, guide and friction settings. The JSON retains `trial.baselineSettings`, `splitTransitions` and the `splitTrial` flag on affected supplemental rows. When no short body qualifies, the trial returns a reason. No fitting is confirmed by this comparison.
+
+**Single untyped tee · plain joint** isolates [one junction](CAESAR_PEAK_GROUP.md#isolating-the-remaining-32-expansion-differences) in the stress comparison. The original and plain solves share the same stops, clearances, friction and reducer choices, including optional short splits. Exactly one untyped three-leg junction must exist. Every expansion case must report unit bending factors in both planes once on each original leg at the junction. A missing, repeated or ambiguous end, an entered fitting value or a reported fitting table blocks this trial. Other declared fittings keep their models. Unit factors alone cannot establish the installed joint's flexibility.
+
+The **End S_E · all cases** summary counts absolute errors above 10 MPa and above the stress component of the end screen. It shows baseline totals only when the directed expansion end sets and reference stresses match. The D/t ≤ 5 row is a separate extrapolation using calculated actions. The JSON includes the node in `plainSingleJunction` and the diagnostic counts in `trial.expansion`. Neither threshold grants approval.
 
 ## Alternate sustained stress
 
@@ -101,3 +133,36 @@ npm run build:wasm
 npm run build
 node --test tests/commercial-*.test.mjs tests/import-workflow.test.mjs ../experimental/caesar-mechanics/*.test.mjs
 ```
+
+## Factors at a directed end
+
+In **Stress review**, select **Bending mismatch** to compare the printed and applied in-plane and out-of-plane factors rounded to three decimals. Click an end to inspect the opposite end and the applied axial and torsional indices. The end CSV and the case JSON retain the underlying values. Sustained cases report the applied sustained indices. Expansion cases report the SIFs.
+
+Each `endFactors` record identifies one `node` and `toward` pair. `withReportedBendingMpa` recomputes stress using only the two printed bending factors with the calculated actions, section, axial and torsional indices fixed. It stays null when either input is missing or below one, or when unequal factors cannot be assigned to planes. This diagnostic uses reference output and therefore cannot count as a prediction. It never changes the base solve.
+
+A branch declaration on fewer than three modeled legs is preserved in `stressData.pendingBranchSifs`. The compiler marks the node as unverified, which blocks the strict stress audit. The benchmark marks affected ends, and CII and PCF exports warn of the loss. Keep the project JSON. Resolve the fitting and its geometry against the source before replacing a pending declaration with a modeled junction. The solver cannot infer the missing branch dimensions.
+
+### Replay on six historical pairs
+
+Build the web WASM and use Node with TypeScript stripping enabled. The following commands print only aggregate results. Supply each input followed by its corresponding output.
+
+```sh
+node experimental/caesar-mechanics/end-factors.mjs --inferReducers INPUT.xml OUTPUT.xml
+node experimental/caesar-mechanics/end-factors.mjs --plainJunctions INPUT.xml OUTPUT.xml
+```
+
+The bilinear replay matched force, moment and stress on 5,359 of 7,668 directed ends. After the [global hinge correction](CAESAR_GUIDE_GAPS.md), the count above 10 MPa fell from 207 to 147 on the original 5,321 ends. None of the 38 newly comparable ends exceeded 10 MPa. Of these 147 differences above 10 MPa, 96 had different bending pairs. Substituting the printed bending factors reduced absolute error in 87 and left 59 at or below 10 MPa. The [independent stress attribution](CAESAR_STRESS_ATTRIBUTION.md) considers a stricter subset.
+
+The following are separate solves using one input option at a time. Each cell reports peak absolute expansion difference in MPa and the count above 10 MPa. The counts of paired expansion ends were unchanged. Model B had no expansion rows.
+
+| Model | Expansion ends | Base | Infer reducers | Plain junctions |
+|---|---:|---:|---:|---:|
+| A | 24 | 31.167 / 1 | 3.012 / 0 | — |
+| C | 76 | 75.576 / 8 | — | 1.198 / 0 |
+| D | 326 | 100.785 / 23 | 37.106 / 16 | — |
+| E | 1,845 | 118.940 / 93 | 118.927 / 89 | — |
+| F | 1,528 | 22.064 / 4 | 19.772 / 4 | — |
+
+With the [strict reducer limits](CAESAR_REDUCER_AUDIT.md), A has equal walls and its inferred factor remains unverified. Its earlier 28.951 MPa peak used a factor at the excluded boundary. The section conflict in A remains open. Applying in-range factors at the physical ends changed the trial peak in D from 48.525 to 37.106 MPa. The [off-table transition in E](CAESAR_PEAK_GROUP.md) is a separate hypothesis.
+
+Model C uses the [independent junction evidence](CAESAR_TEE_EVIDENCE.md). Its RMS expansion difference falls from 19.698 to 0.298 MPa. Geometry alone cannot confirm the [reducer candidates](CAESAR_JOINT_EVIDENCE.md). The installed fittings, commercial solver settings and controlled reruns (historical study) remain open. All comparisons are diagnostic and sign-off stays disabled.

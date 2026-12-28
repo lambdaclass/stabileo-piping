@@ -30,7 +30,7 @@ test("Vector error retains the direction change, negative scalar deltas and unse
 test("Paired replay in WASM reproduces the synthetic fixture and explicitly skips hydrotest", () => {
   const { data: r, status } = run();
   assert.equal(status, "ok");
-  assert.deepEqual(summary(r), { rows: 186, skipped: 1, unmatched: 0 });
+  assert.deepEqual(summary(r), { rows: 214, skipped: 1, unmatched: 0 });
   assert.equal(r.nodes.length, 8);
   assert.equal(r.edges.length, 7);
   const report = exportReport(r, { Translation: 0.5 });
@@ -73,7 +73,7 @@ test("Internal job extensions may differ. Unmatched and absent data stay visible
   );
   assert.equal(replay.status, "ok");
   assert.deepEqual(replay.data.cases[0].unmatched, ["Motion N999"]);
-  assert.equal(summary(replay.data).rows, 184);
+  assert.equal(summary(replay.data).rows, 212);
   assert.match(run(input, output.replace('JOBNAME="DEMO"', "")).data.notes.join(" "), /JOBNAME/);
 });
 
@@ -124,7 +124,11 @@ test("An incomplete or ambiguous global force report cannot silently supply an e
   const [ope, sus, exp] = run(input, duplicate).data.cases;
   for (const current of [ope, exp]) {
     assert.ok(current.unmatched.some((s) => s.startsWith("End N10 toward N20")));
-    assert.ok(!current.rows.some((r) => r.quantity.startsWith("End ") && r.node === 10));
+    assert.ok(!current.rows.some((r) => ["End force", "End moment"].includes(r.quantity) && r.node === 10));
   }
+  // The separate, unique stress report remains usable.
+  const end = c => c.rows.find(r => r.quantity === "End S_E" && r.node === 10);
+  assert.ok(end(exp));
+  assert.deepEqual(end(exp), end(run().data.cases[2]));
   assert.equal(sus.unmatched.length, 0);
 });

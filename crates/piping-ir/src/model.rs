@@ -600,6 +600,10 @@ pub struct StressModelData {
     /// Declared branch connection types keyed by junction node ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub branches: BTreeMap<NodeId, BranchType>,
+    /// Imported branch declarations without enough connected legs to evaluate a run SIF.
+    /// Retain the review hold separately from modeled junctions, including across JSON edits.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    pub pending_branch_sifs: BTreeMap<NodeId, BranchType>,
     /// Axial stop clearance (m) at a supported guide.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub guide_stops: BTreeMap<NodeId, f64>,

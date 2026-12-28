@@ -7,7 +7,7 @@ import type { StressModelData, Vec3 } from "./types.ts";
 type Node = { id: number; position: Vec3; support: unknown; hydraulic: unknown; externalLoadKn?: unknown; imposedDisplacementM?: unknown; name?: string };
 type Edge = { id: number; from: number; to: number; name?: string; kind: Record<string, unknown>; material: string; hydraulicData?: unknown };
 export type Wire = { nodes: Node[]; edges: Edge[]; conditions: {id:string}[]; installTemperatureC: number;
-  stressData?: Pick<StressModelData, "inlineComponents" | "branches" | "joints" | "sections" | "miterBends" | "ciiReducerMidpoints" | "snubbers" | "lineStopStiffnessKnM" | "bilinearStops"> & {
+  stressData?: Pick<StressModelData, "inlineComponents" | "branches" | "pendingBranchSifs" | "joints" | "sections" | "miterBends" | "ciiReducerMidpoints" | "snubbers" | "lineStopStiffnessKnM" | "bilinearStops"> & {
     ciiBends?: {chords:number[]}[];
     nodeLinks?: {a:number;b:number;dofs?:boolean[]}[];
     guideStops?: Record<string,number>;
@@ -97,6 +97,7 @@ export function compareWire(a:Wire, b:Wire) {
     nodes.set(n.id,mate.id);
     const ids = [item,"N"+mate.id] as const;
     check("Fittings","Branch type",left?.branches?.[n.id],right?.branches?.[mate.id],...ids);
+    check("Fittings","Unverified branch SIF",left?.pendingBranchSifs?.[n.id],right?.pendingBranchSifs?.[mate.id],...ids);
     check("Fittings","Pipe joint",left?.joints?.[n.id],right?.joints?.[mate.id],...ids);
     check("Fittings","CII reducer midpoint",oldReducers.has(n.id),newReducers.has(mate.id),...ids);
     check("Supports","Restraint",n.support,mate.support,...ids);

@@ -16,9 +16,8 @@ pub(super) fn stated(sif: &XmlElement) -> bool {
     })
 }
 
-/// Report what the `SIF` records leave open. `sifs` holds every record of the model.
-pub(super) fn report(raw: &mut CiiRaw, sifs: &[&XmlElement], no_intersections: bool) {
-    let mut meeting: BTreeMap<usize, usize> = BTreeMap::new();
+fn leg_counts(raw: &CiiRaw) -> BTreeMap<usize, usize> {
+    let mut meeting = BTreeMap::<usize, usize>::new();
     for e in &raw.elements {
         for node in [e.from, e.to] {
             if node > 0 {
@@ -26,7 +25,104 @@ pub(super) fn report(raw: &mut CiiRaw, sifs: &[&XmlElement], no_intersections: b
             }
         }
     }
+    meeting
+}
 
+/// Directed input ends to inspect even when calculated stress happens to
+/// match. These labels carry no factors and cannot select a fitting.
+pub fn fitting_checks(raw: &CiiRaw) -> BTreeMap<[usize; 2], &'static str> {
+    use crate::cii::CiiElement;
+    let mut legs = BTreeMap::<usize, Vec<&CiiElement>>::new();
+    for e in &raw.elements {
+        for n in [e.from, e.to] {
+            legs.entry(n).or_default().push(e);
+        }
+    }
+    let mut records = BTreeMap::<usize, Vec<_>>::new();
+    for s in raw.sifs.iter().flatten() {
+        records.entry(s.node).or_default().push(s);
+    }
+    let mut ends = BTreeMap::new();
+    for (&node, at) in &legs {
+        let n = at.len();
+        let reason = if let Some(items) = records.get(&node) {
+            if items.iter().any(|s| s.stated) {
+                "enteredSifData"
+            } else if items.iter().all(|s| s.sif_type == 0) {
+                if n >= 3 {
+                    "untypedJunction"
+                } else {
+                    "blankSif"
+                }
+            } else if n < 3 && items.iter().any(|s| matches!(s.sif_type, 1..=6)) {
+                "missingBranch"
+            } else if items.iter().any(|s| !matches!(s.sif_type,0..=6 | 11..=13)) {
+                "unknownSif"
+            } else {
+                continue;
+            }
+        } else if n >= 3 {
+            "untypedJunction"
+        } else if let [a, b] = at.as_slice() {
+            let Some(u) = raw.units else { continue };
+            let (d1, d2) = (a.od * 25.4 / u[20], b.od * 25.4 / u[20]);
+            if super::same_od_mm(d1, d2) {
+                continue;
+            }
+            let body = match (a.to == node, b.to == node) {
+                (true, false) => Some((*a, *b)),
+                (false, true) => Some((*b, *a)),
+                _ => None,
+            };
+            // The preceding pipe may be a transition body. Inspect its other
+            // end only if the inlet and outlet are uniquely identifiable.
+            let mut label = "sizeChange";
+            if let Some((e, next)) = body {
+                if e.aux.bend == 0
+                    && e.aux.rigid == 0
+                    && e.aux.expansion_joint == 0
+                    && e.from != next.to
+                {
+                    let norm = next.delta.iter().map(|x| x * x).sum::<f64>().sqrt();
+                    let along = e
+                        .delta
+                        .iter()
+                        .zip(next.delta)
+                        .map(|(a, b)| a * b)
+                        .sum::<f64>()
+                        * 25.4
+                        / (norm * u[0]);
+                    label = match super::reducer_table_length_mm(d1, d2) {
+                        None => "unlistedSize",
+                        Some(h) if along.is_finite() && (along - h).abs() > 1. => "offTableLength",
+                        _ => "sizeChange",
+                    };
+                    ends.entry([e.from, node]).or_insert(label);
+                }
+            }
+            label
+        } else {
+            continue;
+        };
+        for e in at {
+            if e.aux.rigid == 0 {
+                ends.insert([node, if e.from == node { e.to } else { e.from }], reason);
+            }
+        }
+    }
+    ends
+}
+
+fn untyped(meeting: &BTreeMap<usize, usize>, typed: &BTreeSet<usize>) -> BTreeSet<usize> {
+    meeting
+        .iter()
+        .filter_map(|(&n, &k)| (k >= 3 && !typed.contains(&n)).then_some(n))
+        .collect()
+}
+
+/// Report what the `SIF` records leave open. `sifs` holds every record of the model.
+pub(super) fn report(raw: &mut CiiRaw, sifs: &[&XmlElement], no_intersections: bool) {
+    let meeting = leg_counts(raw);
     let mut typed = BTreeSet::new();
     let mut empty = BTreeSet::new();
     let mut absent_branches = BTreeSet::new();
@@ -46,10 +142,9 @@ pub(super) fn report(raw: &mut CiiRaw, sifs: &[&XmlElement], no_intersections: b
         }
     }
 
-    let untyped: Vec<String> = meeting
+    let untyped: Vec<String> = untyped(&meeting, &typed)
         .iter()
-        .filter(|&(node, &count)| count >= 3 && !typed.contains(node))
-        .map(|(node, _)| node.to_string())
+        .map(|n| n.to_string())
         .collect();
     if !untyped.is_empty() {
         let count = if no_intersections {

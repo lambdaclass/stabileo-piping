@@ -1,10 +1,18 @@
-import { locationLabel, isEndAction } from "./commercial-benchmark.ts";
+import { expansionTable, expansionNote } from "./commercial-expansion.ts";
+import { showScreen } from "./commercial-screen-view.ts";
+import { stressQuantity } from "./commercial-ends.ts";
+import { showStressReview, type StressFilter } from "./commercial-stress-review.ts";
+import { showEnds } from "./commercial-ends-view.ts";
+import { locationLabel, isEndAction, isEndpoint } from "./commercial-benchmark.ts";
 import { describeTrial } from "./commercial-trial.ts";
 import demoInput from "../../docs/examples/commercial-review/DEMO_INPUT.XML?raw";
 import demoOutput from "../../docs/examples/commercial-review/DEMO_OUTPUT.XML?raw";
 import { printable } from "./commercial-benchmark-print.ts";
 import {
   basis,
+  guideTable,
+  guideNotice,
+  guideBasis,
   reducerTable,
   reducerNotice,
   reducerBasis,
@@ -37,14 +45,24 @@ function notes(root: HTMLElement, title: string, lines: string[]) {
   const list = el(d, "ul");
   for (const text of lines) el(list, "li", text);
 }
-function render(root: HTMLElement, r: Report, limits: Limits) {
+function render(root: HTMLElement, r: Report, limits: Limits, saveCsv: (csv: string) => void) {
   const counts = summary(r);
-  root.innerHTML = `<div class="cb-summary"></div>
- <div class="cb-fields"><label>Load case<select data-case></select></label><label>Quantity<select data-quantity></select></label>
+  root.innerHTML = `<div class="cb-summary"></div><div data-screen></div>
+ <div class="cb-fields"><label>Load case<select data-case></select></label><label>View<select data-display><option value="quantity">By quantity</option><option value="ends">Both ends</option><option value="stress">Stress review</option></select></label><label>Quantity<select data-quantity></select></label>
  <label>Node<input type="search" data-node placeholder="All" inputmode="numeric"></label>
  <label><span data-unit></span><input type="number" min="0" step="any" data-limit placeholder="Unset"></label>
  <label class="cb-check"><input type="checkbox" data-only> Above tolerance</label></div>
  <div class="cb-results"></div><div class="cb-notes"></div>`;
+  if (r.splitTransitions?.length) {
+    const box = document.createElement("p");
+    box.className = "cb-rotation-warning";
+    box.dataset.splitWarning = "";
+    box.textContent = "Unconfirmed short transitions · " + r.splitTransitions.length +
+      (r.plainSingleJunction
+        ? " split and re-solved in both models. Verify the fitting and both walls."
+        : " split and re-solved. The baseline uses the same settings with off-table bodies left intact. Verify the fitting and both walls.");
+    root.prepend(box);
+  }
   for (const warning of r.notes.filter((n) => n.startsWith("Large rotation ·"))) {
     const box = document.createElement("p");
     box.className = "cb-rotation-warning";
@@ -53,6 +71,7 @@ function render(root: HTMLElement, r: Report, limits: Limits) {
   }
   const get = <T extends HTMLElement = HTMLElement>(s: string) => root.querySelector<T>(s)!;
   const cases = get<HTMLSelectElement>("[data-case]"),
+    display = get<HTMLSelectElement>("[data-display]"),
     qty = get<HTMLSelectElement>("[data-quantity]"),
     node = get<HTMLInputElement>("[data-node]"),
     limit = get<HTMLInputElement>("[data-limit]"),
@@ -68,9 +87,24 @@ function render(root: HTMLElement, r: Report, limits: Limits) {
     el(card, "span", title);
     el(card, "b", String(value));
   }
+  const expansion = r.trial?.expansion;
+  if (expansion) {
+    const panel = document.createElement("div");
+    panel.className = "cb-reducer cb-expansion";
+    get(".cb-summary").after(panel);
+    const [headers, ...rows] = expansionTable(expansion);
+    const body = table(panel, headers);
+    for (const row of rows) {
+      const tr = body.insertRow();
+      for (const cell of row) el(tr, "td", cell);
+    }
+    el(panel, "p", expansionNote(expansion, r.plainSingleJunction));
+  }
   r.cases.forEach((c, i) => cases.add(new Option(c.name + (c.rows.length ? "" : " · Skipped"), String(i))));
   cases.selectedIndex = r.cases.findIndex((c) => c.rows.length);
   let angle = 0.55;
+  let active: Row | undefined;
+  let filter: StressFilter = "all";
   function results(preferred?: Row) {
     out.replaceChildren();
     const current = r.cases[cases.selectedIndex],
@@ -79,8 +113,30 @@ function render(root: HTMLElement, r: Report, limits: Limits) {
       el(out, "p", "No comparison · " + current.notes.join(" "));
       return;
     }
-    const alternate = current.notes.find(n => n.startsWith("Alt-SUS from OPE "));
+    const alternate = current.notes.find((n) => n.startsWith("Alt-SUS from OPE "));
     if (alternate) el(out, "p", alternate).className = "cb-rotation-warning";
+    if (display.value === "stress") {
+      showStressReview(
+        out,
+        current,
+        node.value.trim().replace(/^N/i, ""),
+        filter,
+        (f) => {
+          filter = f;
+          results();
+        },
+        (row) => {
+          active = row;
+          display.value = "ends";
+          changeQuantity();
+        },
+      );
+      return;
+    }
+    if (display.value === "ends") {
+      showEnds(out, r, current, limits, node.value.trim().replace(/^N/i, ""), active, saveCsv);
+      return;
+    }
     const all = current.rows
       .filter((x) => x.quantity === q)
       .map((row) => ({ row, ...difference(row, limits) }))
@@ -99,7 +155,7 @@ function render(root: HTMLElement, r: Report, limits: Limits) {
       );
       const max = Math.max(metric.original ?? 0, metric.trial ?? 0);
       for (const [name, value, point] of [
-        ["Base", metric.original, metric.originalAt],
+        [(r.plainSingleJunction ? "Original" : r.trial?.baselineSettings ? "Intact" : "Base"), metric.original, metric.originalAt],
         ["Trial", metric.trial, metric.trialAt],
       ] as const) {
         const bar = el(pane, "div");
@@ -109,10 +165,24 @@ function render(root: HTMLElement, r: Report, limits: Limits) {
         el(bar, "strong", value === null ? "Unavailable" : fmt(value) + " · " + point);
       }
     }
-    if (current.reducerEnds?.length && (q === "S_E" || q === "SIF")) {
+    if (r.bilateralGuides?.length && (q === "Translation" || q === "Force")) {
+      const [labels, ...cells] = guideTable(r, current);
+      const panel = el(out, "div");
+      panel.className = "cb-reducer cb-guide";
+      el(panel, "div", guideNotice).className = "cb-rotation-warning";
+      if (labels) {
+        const body = table(panel, labels);
+        for (const row of cells) {
+          const tr = body.insertRow();
+          for (const cell of row) el(tr, "td", cell);
+        }
+        el(panel, "p", guideBasis);
+      } else el(panel, "p", "No paired guide travel in this case.");
+    }
+    if (current.reducerEnds?.length && (q === "End S_E" || q === "S_E" || q === "SIF")) {
       const panel = el(out, "div");
       panel.className = "cb-reducer";
-      el(panel, "div", reducerNotice).className = "cb-rotation-warning";
+      el(panel, "div", reducerNotice(current.reducerEnds)).className = "cb-rotation-warning";
       const [labels, ...cells] = reducerTable(current.reducerEnds);
       const body = table(panel, labels);
       for (const row of cells) {
@@ -152,7 +222,9 @@ function render(root: HTMLElement, r: Report, limits: Limits) {
       const info = el(
         out,
         "p",
-        "Action on the member at the orange node. " +
+        (current.tangentEnds?.length
+          ? "Orange marks the nominal node. Check far tangent labels in Both ends. "
+          : "Action on the member at the orange node. ") +
           (current.notes.find((t) => t.startsWith("Signed end actions")) ?? "Reported global end vectors."),
       );
       info.className = "cb-end-note";
@@ -167,7 +239,7 @@ function render(root: HTMLElement, r: Report, limits: Limits) {
     right.className = "cb-list";
     const vector = matches[0].row.reference.length === 3;
     const body = table(right, [
-      isEndAction(matches[0].row) ? "End → toward" : vector ? "Node" : "Run",
+      isEndpoint(matches[0].row) ? "End → toward" : vector ? "Node" : "Run",
       vector ? "|Reference|" : "Reference",
       vector ? "|Stabileo|" : "Stabileo",
       "Error · " + units[q],
@@ -195,7 +267,8 @@ function render(root: HTMLElement, r: Report, limits: Limits) {
       );
       details.replaceChildren();
       el(details, "h4", where(rw) + " · " + q + " (" + units[q] + ") · Export axes, " + r.vertical + " up");
-      if (isEndAction(rw)) {
+      active = rw;
+      if (isEndpoint(rw)) {
         const opposite = all.find(({ row }) => row.node === rw.to && row.to === rw.node)?.row;
         if (opposite) {
           const swap = el(details, "button", "Inspect opposite end · N" + opposite.node);
@@ -240,6 +313,7 @@ function render(root: HTMLElement, r: Report, limits: Limits) {
     select(preferred && rows.has(preferred) ? preferred : matches[0].row);
   }
   function changeQuantity() {
+    for (const control of [qty, limit, only]) control.closest("label")!.hidden = display.value !== "quantity";
     const q = qty.value as Quantity;
     get("[data-unit]").textContent = "Tolerance" + (q ? " · " + units[q] : "");
     limit.value = limits[q]?.toString() ?? "";
@@ -249,11 +323,17 @@ function render(root: HTMLElement, r: Report, limits: Limits) {
     results();
   }
   function changeCase() {
+    active = undefined;
     const c = r.cases[cases.selectedIndex],
       previous = qty.value;
     qty.replaceChildren();
     for (const q of new Set(c.rows.map((r) => r.quantity))) qty.add(new Option(q + " · " + units[q], q));
     if (c.rows.some((r) => r.quantity === previous)) qty.value = previous;
+    display.options[1].disabled = !c.rows.some(isEndpoint);
+    display.options[2].disabled = display.options[1].disabled || !stressQuantity(c);
+    if (display.selectedOptions[0]?.disabled) display.value = "quantity";
+    filter = "all";
+    display.disabled = display.options[1].disabled;
     qty.disabled = !c.rows.length;
     node.value = "";
     const n = get(".cb-notes");
@@ -274,11 +354,21 @@ function render(root: HTMLElement, r: Report, limits: Limits) {
     ]);
     changeQuantity();
   }
+  showScreen(get("[data-screen]"), r, (index, next) => {
+    cases.selectedIndex = index;
+    display.value = "stress";
+    changeCase();
+    filter = next;
+    results();
+    out.scrollIntoView({ block: "nearest" });
+  });
+  display.onchange = changeQuantity;
   cases.onchange = changeCase;
   qty.onchange = changeQuantity;
   node.oninput = () => results();
   only.onchange = () => results();
   limit.oninput = () => {
+    for (const control of [qty, limit, only]) control.closest("label")!.hidden = display.value !== "quantity";
     const q = qty.value as Quantity;
     if (!limit.validity.valid || !limit.value) {
       delete limits[q];
@@ -301,9 +391,11 @@ export function openCommercialBenchmark(download: (name: string, content: string
 
  <button class="btn" data-demo>Try synthetic example</button></div>
  <div class="cb-fields cb-options"><label>Fitting model<select data-mode>
- <option value="base">As imported</option><option value="plain">Plain undeclared tees · sensitivity</option><option value="infer">Infer B16.9 reducers · sensitivity</option><option value="report">Reported reducers</option><option value="outlets">Reported reducers + 2.6 run outlets</option></select></label>
+ <option value="base">As imported</option><option value="plain">Plain undeclared tees · sensitivity</option><option value="infer">Infer B16.9 reducers · sensitivity</option><option value="short">Infer reducers + split short transitions · sensitivity</option><option value="report">Reported reducers</option><option value="outlets">Reported reducers + 2.6 run outlets</option></select></label>
  <label data-supplement hidden>Fitting report · metric TXT<input type="file" data-fittings accept=".txt"></label>
  <label class="cb-check"><input data-bilinear type="checkbox"> Bilinear stops</label>
+ <label class="cb-check"><input data-guide-trial type="checkbox"> XML gaps · two-way vertical</label>
+ <label class="cb-check"><input data-single-junction type="checkbox"> Single untyped tee · plain joint</label>
  <label class="cb-check"><input data-frictionless type="checkbox"> Zero friction</label></div>
  <label class="cb-check" hidden data-confirm><input type="checkbox"> All files are from the same job and revision.</label>
  <output role="status"></output><div role="alert"></div><section></section>
@@ -314,6 +406,8 @@ export function openCommercialBenchmark(download: (name: string, content: string
     output = get<HTMLInputElement>("[data-output]"),
     bilinear = get<HTMLInputElement>("[data-bilinear]"),
     mode = get<HTMLSelectElement>("[data-mode]"),
+    single = get<HTMLInputElement>("[data-single-junction]"),
+    guideTrial = get<HTMLInputElement>("[data-guide-trial]"),
     frictionless = get<HTMLInputElement>("[data-frictionless]"),
     fittings = get<HTMLInputElement>("[data-fittings]"),
     confirm = get<HTMLInputElement>("[data-confirm] input"),
@@ -333,7 +427,9 @@ export function openCommercialBenchmark(download: (name: string, content: string
     result.replaceChildren();
     status.textContent = error.textContent = "";
     run.textContent = "Compare XML";
-    const needsTable = mode.value === "report" || mode.value === "outlets";
+    const needsTable = (mode.value === "report" || mode.value === "outlets");
+    single.disabled = !["base", "infer", "short"].includes(mode.value);
+    if (single.disabled) single.checked = false;
     get("[data-supplement]").hidden = !needsTable;
     run.disabled =
       (needsTable && !fittings.files?.length) ||
@@ -354,12 +450,12 @@ export function openCommercialBenchmark(download: (name: string, content: string
     confirm.checked = false;
     reset();
   };
-  confirm.onchange = bilinear.onchange = frictionless.onchange = reset;
+  single.onchange = confirm.onchange = bilinear.onchange = guideTrial.onchange = frictionless.onchange = reset;
   function start(synthetic: boolean) {
     if (synthetic) {
       input.value = output.value = fittings.value = "";
       mode.value = "base";
-      bilinear.checked = frictionless.checked = false;
+      single.checked = bilinear.checked = guideTrial.checked = frictionless.checked = false;
       confirm.checked = false;
     }
     reset();
@@ -389,7 +485,7 @@ export function openCommercialBenchmark(download: (name: string, content: string
           : "Local exports · Pair confirmed by user") +
         (r.trial ? " · Trial · " + describeTrial(r.trial.settings) : " · Base model");
       const limits: Limits = {};
-      render(result, r, limits);
+      render(result, r, limits, (csv) => download("member-ends.csv", csv, "text/csv;charset=utf-8"));
       print.hidden = save.hidden = false;
       print.onclick = () => {
         if (get<HTMLInputElement>("[data-limit]").reportValidity())
@@ -409,6 +505,8 @@ export function openCommercialBenchmark(download: (name: string, content: string
       output: synthetic ? new Blob([demoOutput]) : output.files![0],
       mode: mode.value,
       frictionless: frictionless.checked,
+      bilateralGuides: guideTrial.checked,
+      plainSingleJunction: single.checked,
       fittings: fittings.files?.[0],
       bilinear: bilinear.checked,
       synthetic,
