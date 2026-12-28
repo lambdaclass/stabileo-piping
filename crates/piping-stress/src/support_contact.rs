@@ -481,6 +481,12 @@ fn state_model(
         model.connectors.insert(
             format!("gap-spring-{conn_id}"),
             ConnectorElement {
+                c_axial: 0.0,
+                c_shear: 0.0,
+                c_moment: 0.0,
+                c_shear_z: 0.0,
+                c_bend_y: 0.0,
+                c_bend_z: 0.0,
                 id: conn_id,
                 node_i: fixed,
                 node_j: s.pipe,

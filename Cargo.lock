@@ -93,7 +93,7 @@ dependencies = [
 [[package]]
 name = "dedaliano-engine"
 version = "0.6.2"
-source = "git+https://github.com/lambdaclass/stabileo?rev=a0907d2684642a7da5ea5bd40df24c2465477d1c#a0907d2684642a7da5ea5bd40df24c2465477d1c"
+source = "git+https://github.com/lambdaclass/stabileo?rev=0ca9aff166e2ac82ade142a7250ede1c6d2e2e40#0ca9aff166e2ac82ade142a7250ede1c6d2e2e40"
 dependencies = [
  "num-bigint",
  "num-integer",
