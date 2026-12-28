@@ -113,7 +113,10 @@ test("a reversed wall ratio leaves run SIF guarded and checks signed actions on 
   assert.ok(small.referenceActionsMpa > large.referenceActionsMpa);
   assert.ok(c.reducerEnds.every(e => e.trialActionsMpa > 0));
   assert.equal(trial({}, thinLarge).data.cases[2].reducerEnds, undefined);
-  assert.equal(sensitivity(output, input).reducerEnds, undefined);
+  assert.ok(c.reducerEnds.every(e=>e.basis==="wallRatio"));
+  const normal=sensitivity(output, input);
+  assert.deepEqual(normal.reducerEnds.map(e=>e.basis), ["inRange","inRange"]);
+  assert.ok(normal.reducerEnds.every(e=>e.wallRatio>1));
 });
 
 test("printed stresses and factors never calibrate the reducer reconstruction", () => {

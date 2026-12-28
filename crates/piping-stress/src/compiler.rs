@@ -361,6 +361,68 @@ fn validate_overrides(net: &PipingNetwork, opts: &StressOptions) -> Result<(), S
     Ok(())
 }
 
+/// A pair of zero-clearance faces gives one signed vertical spring. At
+/// nonzero travel exactly one is compressed. Only that face can develop
+/// Coulomb friction, with the same ground motion and stiffness both ways.
+fn add_bilateral_faces(
+    nodes: &[usize],
+    net: &PipingNetwork,
+    gaps: &mut Vec<crate::support_contact::GapElement>,
+) -> Result<(), String> {
+    if nodes.is_empty() {
+        return Ok(());
+    }
+    let mut ids = BTreeSet::new();
+    let mut last = gaps.iter().map(|g| g.id).max().unwrap_or(0);
+    for &id in nodes {
+        let invalid = || {
+            format!("Bilateral trial N{id} requires a horizontal guide with a lateral gap and an axial stop with positive clearance.")
+        };
+        if !ids.insert(id) {
+            return Err(format!("Duplicate bilateral guide N{id}."));
+        }
+        let n = net.nodes.iter().find(|n| n.id == id).ok_or_else(invalid)?;
+        if !matches!(n.support, piping_ir::SupportKind::Guide {clearance_m, ..} if clearance_m > 0.)
+            || !net
+                .stress_data
+                .guide_stops
+                .get(&id)
+                .is_some_and(|&x| x > 0.)
+        {
+            return Err(invalid());
+        }
+        for e in net.edges.iter().filter(|e| e.from == id || e.to == id) {
+            let other = if e.from == id { e.to } else { e.from };
+            let p = net
+                .nodes
+                .iter()
+                .find(|n| n.id == other)
+                .ok_or_else(invalid)?
+                .position;
+            if (p[2] - n.position[2]).abs()
+                > 1e-8 * (p[0] - n.position[0]).hypot(p[1] - n.position[1])
+            {
+                return Err(invalid());
+            }
+        }
+        let faces: Vec<_> = gaps.iter().filter(|g| g.node_j == id).collect();
+        if faces.len() != 5 {
+            return Err(invalid());
+        }
+        let mut top = faces
+            .into_iter()
+            .find(|g| g.normal() == [0., 0., 1.] && g.initial_gap == 0.)
+            .ok_or_else(invalid)?
+            .clone();
+        let [_, run, side] = top.frame.ok_or_else(invalid)?;
+        top.frame = Some([[0., 0., -1.], run, side.map(|x| -x)]);
+        last += 1;
+        top.id = last;
+        gaps.push(top);
+    }
+    Ok(())
+}
+
 pub(crate) fn compile_network(
     net: &PipingNetwork,
     cond: &OperatingCondition,
@@ -1233,6 +1295,22 @@ pub(crate) fn compile_frame(
     // B31J tee & reducer auto-detection: per-end SIFs and branch rotational flexibility springs.
     let mut tees = Vec::new();
     let mut unverified_sif_nodes = BTreeSet::new();
+    for (&node_id, kind) in &net.stress_data.pending_branch_sifs {
+        if !net.nodes.iter().any(|node| node.id == node_id) {
+            return Err(format!(
+                "Unresolved branch SIF refers to missing node N{node_id}."
+            ));
+        }
+        unverified_sif_nodes.insert(node_id);
+        let basis = if opts.review_geometry.run_only.contains_key(&node_id) {
+            "Run factors from the supplied outlet geometry are a sensitivity only."
+        } else {
+            "No branch factor was inferred from the declaration."
+        };
+        warnings.push(format!(
+            "Node {node_id}: imported {kind:?} without a modeled branch pipe. {basis} Verify the fitting geometry and stress factors before sign-off."
+        ));
+    }
     let mut fitting_specs: Vec<FittingSpec> = Vec::new();
     let mut edge_idx_by_id: HashMap<EdgeId, usize> = HashMap::with_capacity(resolved_edges.len());
     for (idx, re) in resolved_edges.iter().enumerate() {
@@ -2125,8 +2203,11 @@ pub(crate) fn compile_frame(
         }
     }
 
-    // Rigid links between pipe nodes: zero-length connectors, rigid in the held DOFs. The
-    // finite-rotation frame ties the translations exactly instead (`rotation_links`).
+    // A NodeLink always names global DOFs. Even a tiny closure discrepancy
+    // gives an ordinary connector a local frame along the discrepancy.
+    // Use global equality for separated ends without moving either node.
+    // Also eliminate the five tied DOFs of a coincident hinge exactly:
+    // penalty stiffness on its two locked rotations can obscure the free one.
     for link in &net.stress_data.node_links {
         for id in [link.a, link.b] {
             if !node_coords.contains_key(&id) {
@@ -2140,13 +2221,48 @@ pub(crate) fn compile_frame(
             continue;
         }
         let distance = norm3(sub3(node_coords[&link.a], node_coords[&link.b]));
-        if distance > NODE_LINK_MAX_OFFSET_M {
+        if !distance.is_finite() || distance > NODE_LINK_MAX_OFFSET_M {
             return Err(format!(
                 "Node link {}-{}: the nodes are {distance:.3} m apart; a link joins coincident nodes",
                 link.a, link.b
             ));
         }
+        let hinge =
+            link.dofs[..3].iter().all(|&d| d) && link.dofs[3..].iter().filter(|&&d| d).count() == 2;
         for input in [&mut sus_input, &mut ope_input] {
+            if distance > 0.0 || hinge {
+                // A supported DOF can be the master, never the dependent
+                // coordinate. The two nodes can hold different components.
+                let restrained = |node, i: usize| {
+                    input
+                        .supports
+                        .values()
+                        .any(|s| s.node_id == node && [s.rx, s.ry, s.rz, s.rrx, s.rry, s.rrz][i])
+                };
+                let mut forward = vec![];
+                let mut reverse = vec![];
+                for i in (0..6).filter(|&i| link.dofs[i]) {
+                    if restrained(link.b, i) {
+                        reverse.push(i);
+                    } else {
+                        forward.push(i);
+                    }
+                }
+                for (master_node, slave_node, dofs) in
+                    [(link.a, link.b, forward), (link.b, link.a, reverse)]
+                {
+                    if !dofs.is_empty() {
+                        input
+                            .constraints
+                            .push(Constraint::EqualDOF(EqualDOFConstraint {
+                                master_node,
+                                slave_node,
+                                dofs,
+                            }));
+                    }
+                }
+                continue;
+            }
             let id = input.connectors.values().map(|c| c.id).max().unwrap_or(0) + 1;
             input
                 .connectors
@@ -2204,6 +2320,7 @@ pub(crate) fn compile_frame(
         })
         .collect();
 
+    add_bilateral_faces(&opts.review_geometry.bilateral_guides, net, &mut gap_elements)?;
     // A condition solved with a friction multiplier (CAESAR II's per-case "Friction Mult.")
     // scales every support's coefficient in all its states; 0 leaves the supports
     // frictionless, as the friction envelope's companion solve does.

@@ -220,6 +220,10 @@ pub enum Command {
         enable_revolute: bool,
         #[serde(default, rename = "curvedTrial")]
         curved_trial: bool,
+        #[serde(default, rename = "bilateralGuideNodes")]
+        bilateral_guide_nodes: Vec<NodeId>,
+        #[serde(default, rename = "plainJunctionNode")]
+        plain_junction_node: Option<NodeId>,
         #[serde(default, rename = "bendK90degNote3")]
         bend_k_90deg_note3: bool,
         #[serde(default, rename = "rotationVectorStops")]
@@ -1908,6 +1912,7 @@ pub fn describe_tools() -> Value {
                         "pinMidpointToleranceMm": { "type": "number", "exclusiveMinimum": 0, "maximum": 0.01, "description": "Sensitivity only. Use the midpoint of offset pin pairs closing a loop in a temporary frame. Requires enableRevolute." },
                         "curvedTrial": { "type": "boolean", "default": false, "description": "Parabolic intermediate contact trials for straight horizontal arms with rough rests and an RZ pivot. Needs static contact and at least two increments." },
                         "enableRevolute": { "type": "boolean", "default": false, "description": "Interpret five-DOF links as revolute joints whose axis turns with the pipe. Independent ball joints allowed. Separate pairs only, up to 1200 nodes. Grounded rotational stops may share joint ends. Contact must act at other nodes." },
+                        "bilateralGuideNodes": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "uniqueItems": true, "default": [], "description": "Sensitivity only. Add a second vertical bearing face to selected horizontal guides with lateral and axial clearances. Requires contact for a solve." },
                         "meshOnly": { "type": "boolean", "default": false, "description": "Compile and count mesh nodes, frame members, links and contact axes without solving. No displacement or force results." },
                         "enableContact": { "type": "boolean", "default": false, "description": "Static gap and Coulomb contact at full load, without slip history." }
                     },
@@ -3073,9 +3078,10 @@ pub fn execute(cmd: Command) -> CommandResponse {
         Command::ReviewRackCoupling { network, condition_id, study, rack_second_order } => {
             from_result(piping_stress::rack_coupling::review_with(&network, &condition_id, &study, rack_second_order))
         }
-        Command::ReviewLargeRotation { network, condition_id, increments, divisions, enable_bourdon, enable_contact, mesh_only, enable_revolute, curved_trial, rotation_vector_stops, pin_midpoint_tolerance_mm, bend_k_90deg_note3 } => {
+        Command::ReviewLargeRotation { network, condition_id, increments, divisions, enable_bourdon, enable_contact, mesh_only, enable_revolute, curved_trial, rotation_vector_stops, pin_midpoint_tolerance_mm, bend_k_90deg_note3, plain_junction_node, bilateral_guide_nodes } => {
             if enable_bourdon || enable_contact || mesh_only || enable_revolute || curved_trial
                 || rotation_vector_stops || pin_midpoint_tolerance_mm.is_some() || bend_k_90deg_note3
+                || plain_junction_node.is_some() || !bilateral_guide_nodes.is_empty()
             {
                 return from_result::<()>(Err("Extended large-rotation options are unavailable for the mechanical frame review.".into()));
             }
@@ -3771,10 +3777,14 @@ pub fn execute(cmd: Command) -> CommandResponse {
                     "byteLength": pcf.len(),
                 });
                 let rates = &network.stress_data.line_stop_stiffness_kn_m;
-                if !rates.is_empty() {
-                    output["warnings"] = json!(rates.iter().map(|(id, k)| format!(
-                        "PCF omits the entered axial stiffness of line stop N{id} ({k} kN/m). Keep the project JSON and restore this value before comparing reactions."
-                    )).collect::<Vec<_>>());
+                let mut warnings: Vec<_> = rates.iter().map(|(id, k)| format!(
+                    "PCF omits the entered axial stiffness of line stop N{id} ({k} kN/m). Keep the project JSON and restore this value before comparing reactions."
+                )).collect();
+                for (id, kind) in &network.stress_data.pending_branch_sifs {
+                    warnings.push(format!("PCF omits the unresolved {kind:?} declaration at N{id}. Keep the project JSON and verify the branch SIF."));
+                }
+                if !warnings.is_empty() {
+                    output["warnings"] = json!(warnings);
                 }
                 ok_json(&output)
             }

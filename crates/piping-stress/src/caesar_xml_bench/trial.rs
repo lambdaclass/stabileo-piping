@@ -7,8 +7,11 @@ use crate::tees::{reducer_factors, PipeDims, ReducerGeometry};
 pub(super) struct Trial {
     pub bilinear: bool,
     pub frictionless: bool,
+    pub bilateral_guides: bool,
     pub plain_junctions: bool,
+    pub plain_single_junction: bool,
     pub infer_reducers: bool,
+    pub split_short_transitions: bool,
     pub reducers: Vec<ReducerRow>,
     pub outlets: Vec<Outlet>,
 }
@@ -48,6 +51,67 @@ impl ReducerRow {
     }
 }
 
+// Select by input topology only. The output can veto the hypothesis, never
+// supply a factor or choose between multiple untyped junctions.
+fn single_plain_node(raw: &CiiRaw, out: &CaesarOutput) -> Result<usize, String> {
+    let mut adjacent = BTreeMap::<usize, Vec<usize>>::new();
+    for e in &raw.elements {
+        adjacent.entry(e.from).or_default().push(e.to);
+        adjacent.entry(e.to).or_default().push(e.from);
+    }
+    let mut declared = BTreeSet::new();
+    for record in raw.sifs.iter().flatten() {
+        if record.stated {
+            return Err("Single junction trial cannot retain user-entered fitting data.".into());
+        }
+        if record.sif_type != 0 {
+            declared.insert(record.node);
+        }
+    }
+    let mut candidates = adjacent
+        .into_iter()
+        .filter(|(n, legs)| legs.len() >= 3 && !declared.contains(n));
+    let reason = "Single junction trial requires exactly one untyped three-leg junction.";
+    let (node, legs) = candidates.next().ok_or(reason)?;
+    let expected: BTreeSet<_> = legs.iter().copied().collect();
+    if node == 0
+        || legs.len() != 3
+        || expected.len() != 3
+        || expected.contains(&node)
+        || expected.contains(&0)
+        || candidates.next().is_some()
+    {
+        return Err(reason.into());
+    }
+    let mut expansion = out.cases.iter().filter(|c| c.kind == "EXP").peekable();
+    if expansion.peek().is_none() || !out.repeated_cases.is_empty() {
+        return Err(
+            "Single junction trial requires explicit EXP evidence and unique load cases.".into(),
+        );
+    }
+    for case in expansion {
+        let mut seen = BTreeSet::new();
+        for row in &case.stresses {
+            let (k, other) = if row.from == node {
+                (0, row.to)
+            } else if row.to == node {
+                (1, row.from)
+            } else {
+                continue;
+            };
+            if !seen.insert(other) || row.sif_in[k] != 1. || row.sif_out[k] != 1. {
+                return Err("Single junction trial requires one unit factor in each plane at each original EXP end.".into());
+            }
+        }
+        if seen != expected {
+            return Err(
+                "Single junction trial requires all three original ends in every EXP case.".into(),
+            );
+        }
+    }
+    Ok(node)
+}
+
 impl Trial {
     pub fn joints(
         &self,
@@ -58,6 +122,11 @@ impl Trial {
     ) -> Result<crate::tees::ReviewGeometry, String> {
         use crate::tees::{branch_factors, BranchGeometry, BranchType, ReviewGeometry};
         let mut result = ReviewGeometry::default();
+        if self.plain_single_junction {
+            let node = single_plain_node(raw, out)?;
+            result.plain.insert(node);
+            notes.push(format!("Sensitivity only · untyped junction N{node} modeled as plain. All three ends report unit factors in every EXP case. Verify branch type, flexibility and offset independently."));
+        }
         if self.plain_junctions {
             if !raw.sifs.is_empty() || !zero_intersections {
                 return Err("Plain trial requires an explicit zero intersection count and no SIF declarations.".into());
@@ -162,6 +231,14 @@ impl Trial {
         Ok(result)
     }
     pub fn options(&self) -> Result<CaesarXmlOptions, String> {
+        if self.plain_single_junction
+            && (self.plain_junctions || !self.reducers.is_empty() || !self.outlets.is_empty())
+        {
+            return Err("Single junction trial excludes whole-model plain junctions and reported fitting tables.".into());
+        }
+        if self.split_short_transitions && !self.infer_reducers {
+            return Err("The short transition trial requires inferred reducers.".into());
+        }
         if self.plain_junctions && (self.infer_reducers || !self.reducers.is_empty()) {
             return Err("Plain junctions cannot be combined with a reducer trial.".into());
         }
@@ -169,7 +246,10 @@ impl Trial {
             return Err("Choose inferred or reported reducers.".into());
         }
         if self.outlets.len() > 512 || (!self.outlets.is_empty() && self.reducers.is_empty()) {
-            return Err("Run outlets require the matching reducer table and at most 512 outlet records.".into());
+            return Err(
+                "Run outlets require the matching reducer table and at most 512 outlet records."
+                    .into(),
+            );
         }
         if self.reducers.len() > 512 {
             return Err("Too many reported reducers.".into());

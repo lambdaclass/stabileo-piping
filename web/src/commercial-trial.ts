@@ -15,15 +15,20 @@ export type ReducerRow = {
 export type TrialSettings = {
   bilinear: boolean;
   plainJunctions: boolean;
+  plainSingleJunction?: boolean;
   frictionless: boolean;
+  bilateralGuides: boolean;
   inferReducers: boolean;
+  splitShortTransitions?: boolean;
   reducers: ReducerRow[];
   outlets: Outlet[];
 };
 export type ComparisonTrial = {
   settings: TrialSettings;
+  expansion?: import("./commercial-expansion.ts").ExpansionReview;
   reportSha256?: string;
   baselineError?: string;
+  baselineSettings?: TrialSettings;
   cases: { name: string; changes: PeakChange[] }[];
 };
 export type PeakChange = {
@@ -170,11 +175,14 @@ export function readOutlets(text: string): Outlet[] {
 }
 export function describeTrial(s: TrialSettings) {
   return [
+    s.plainSingleJunction && "Single untyped junction as plain",
     s.plainJunctions && "Plain undeclared tees",
     s.inferReducers && "Inferred reducers",
+    s.splitShortTransitions && "Short transitions split · unconfirmed",
     s.reducers.length && s.reducers.length + " reported reducers",
     s.outlets.length && s.outlets.length + " run outlets",
     s.bilinear && "Bilinear stops",
+    s.bilateralGuides && "XML gaps with two-way vertical restraint",
     s.frictionless && "Zero friction",
   ]
     .filter(Boolean)

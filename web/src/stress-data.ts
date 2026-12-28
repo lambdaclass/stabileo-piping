@@ -110,7 +110,7 @@ export function pruneStressData(net: PipingNetwork): void {
     if (map && typeof map === "object") for (const key of Object.keys(map)) if (!keep.has(key)) delete (map as Keyed)[key];
   };
   for (const name of ["sections", "miterBends", "pumps", "inlineComponents"]) prune(data[name], runs);
-  for (const name of ["branches", "joints", "snubbers", "guideStops", "lineStopStiffnessKnM", "bilinearStops", "fixedDofs", "oneWayDofs"]) prune(data[name], points);
+  for (const name of ["branches", "pendingBranchSifs", "joints", "snubbers", "guideStops", "lineStopStiffnessKnM", "bilinearStops", "fixedDofs", "oneWayDofs"]) prune(data[name], points);
   for (const c of Object.values(data.cases ?? {}) as Keyed[]) {
     prune(c.edges, runs);
     prune(c.movements, points);

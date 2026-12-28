@@ -1,26 +1,14 @@
-export const units = {
-  Translation: "mm",
-  Rotation: "°",
-  Force: "kN",
-  "End force": "kN",
-  "End moment": "kN·m",
-  Moment: "kN·m",
-  S_L: "MPa",
-  S_E: "MPa",
-  S_h: "MPa",
-  S_A: "MPa",
-  SIF: "factor",
-} as const;
-export type Quantity = keyof typeof units;
-export type Limits = Partial<Record<Quantity, number>>;
-export type Row = {
-  node: number;
-  to: number | null;
-  quantity: Quantity;
-  reference: number[];
-  calculated: number[];
-};
+import { screenReport } from "./commercial-screen.ts";
+import { difference, units, type Limits, type Row } from "./commercial-rows.ts";
+export * from "./commercial-rows.ts";
+
 export type ReducerEnd = {
+  basis: "inRange" | "wallRatio" | "smallEndSlenderness" | "unconfirmedLength";
+  lengthRatio?: number;
+  smallEndSlenderness?: number;
+  sectionConflict?: boolean;
+  splitTrial?: boolean;
+  eccentric: boolean;
   node: number;
   toward: number;
   side: "large" | "small";
@@ -32,17 +20,61 @@ export type ReducerEnd = {
   referenceActionsMpa: number;
   trialActionsMpa: number;
 };
-export const reducerNotice =
-  "Inferred reducer · Wall ratio below 1. Extrapolation only, excluded from run results and design checks.";
+export function reducerNotice(ends: ReducerEnd[]) {
+  const section = ends.some(x => x.sectionConflict)
+    ? " Section conflict · Printed bending and torsion imply a section outside both input candidates. Verify the wall."
+    : "";
+  const warn = ends.some((x) => x.basis === "wallRatio")
+    ? " Wall ratio below 1 · Extrapolation only on marked rows."
+    : "";
+  const thick = ends.some((x) => x.basis === "smallEndSlenderness")
+    ? " Small-end D/t ≤ 5 · Extrapolation only on marked rows."
+    : "";
+  const split = ends.some((x) => x.splitTrial)
+    ? " Off-table trial · Re-solved with two sections. Confirm the fitting and both walls." : "";
+  const length = ends.some((x) => x.basis === "unconfirmedLength" && !x.splitTrial)
+    ? " Off-table length · Unconfirmed size change. These bodies remain unsplit. Check actual dimensions."
+    : "";
+  const offset = ends.some((x) => x.eccentric)
+    ? " Eccentric rows use the body axis. Confirm the taper angle and both end sections."
+    : "";
+  const heading = split
+    ? "Reducer hypotheses · Trial geometry affects the solve. The supplementary columns are for review only."
+    : "Reducer hypotheses · End sensitivity only. Excluded from run results and design checks.";
+  return heading + warn + thick + split + length + offset + section;
+}
 export const reducerBasis =
-  "The last two stresses use the same nominal section and extrapolated factors with different end loads. The far wall comes from the adjoining pipe. Confirm the fitting and both walls.";
+  "The last two columns apply the same fitting equation and nominal end section to each set of signed global actions before modulus scaling. The far wall comes from the adjoining element. Confirm both walls and the fitting. Only in-range factors on verified split halves can enter the directed-end comparison.";
+function reducerLabel(e: ReducerEnd) {
+  const shape = e.eccentric ? "Eccentric" : "Concentric";
+  switch (e.basis) {
+    case "inRange":
+      return shape + " · in range";
+    case "unconfirmedLength":
+      return shape + (e.splitTrial ? " · trial split · L/H " : " · unconfirmed · L/H ") + (e.lengthRatio?.toFixed(3) ?? "—");
+    case "smallEndSlenderness":
+      return "Extrapolation only · D/t " + (e.smallEndSlenderness?.toFixed(3) ?? "—");
+    case "wallRatio":
+      return "Extrapolation only · wall ratio";
+  }
+}
 export function reducerTable(ends: ReducerEnd[]) {
   const stress = (n: number) => n.toFixed(3);
   const factor = (n: number) => n.toFixed(6);
   return [
-    ["End → toward", "Wall ratio", "XML SIF in / out", "Trial SIF bend / twist", "XML MPa", "XML loads MPa", "Piping loads MPa"],
+    [
+      "End → toward",
+      "Basis",
+      "Wall ratio",
+      "XML SIF in / out",
+      "Trial SIF bend / twist",
+      "XML MPa",
+      "XML loads MPa",
+      "Piping loads MPa",
+    ],
     ...ends.map((e) => [
       "N" + e.node + " → N" + e.toward + " · " + e.side,
+      reducerLabel(e) + (e.sectionConflict ? " · Section conflict" : ""),
       factor(e.wallRatio),
       e.reportedSif.map(factor).join(" / "),
       [e.bendingSif, e.torsionSif].map(factor).join(" / "),
@@ -52,8 +84,45 @@ export function reducerTable(ends: ReducerEnd[]) {
     ]),
   ];
 }
-export type ComparisonCase = { reducerEnds?: ReducerEnd[]; name: string; notes: string[]; unmatched: string[]; rows: Row[] };
+export type EndFactors = {
+  node: number;
+  toward: number;
+  reported: [number | null, number | null];
+  bending: [number, number];
+  rangeBending?: [[number, number], [number, number]];
+  reducer?: boolean;
+  axial: number;
+  torsion: number;
+  withReportedBendingMpa: number | null;
+};
+export type ComparisonCase = {
+  primarySustained?: boolean;
+  unstressedRigidEnds?: [number, number][];
+  endFactors?: EndFactors[];
+  pendingBranchSifs?: Record<string, string>;
+  fittingChecks?: [number, number, string][];
+  reducerLimits?: [number, number, string][];
+  expansionSectionConflicts?: [number, number][];
+  tangentEnds?: [number, number][];
+  unstressedEnds?: [number, number][];
+  reducerEnds?: ReducerEnd[];
+  name: string;
+  notes: string[];
+  unmatched: string[];
+  rows: Row[];
+};
+type Guide = {
+  node: number;
+  sideMm: number;
+  axialMm: number;
+  side: number[];
+  axial: number[];
+  friction: number;
+};
 export type Report = {
+  plainSingleJunction?: number;
+  bilateralGuides?: Guide[];
+  splitTransitions?: [number, number][];
   trial?: import("./commercial-trial.ts").ComparisonTrial;
   nodes: [number, [number, number, number]][];
   edges: [number, number][];
@@ -66,20 +135,28 @@ export type Report = {
   version: string;
   synthetic: boolean;
 };
-export function difference(r: Row, limits: Limits) {
-  if (
-    !Object.hasOwn(units, r.quantity) ||
-    ![1, 3].includes(r.reference.length) ||
-    r.reference.length !== r.calculated.length ||
-    ![...r.reference, ...r.calculated].every(Number.isFinite)
-  )
-    throw Error("Incomplete or non-finite reference or calculated values.");
-  const delta = r.calculated.map((x, i) => x - r.reference[i]),
-    error = Math.hypot(...delta),
-    threshold = limits[r.quantity];
-  if (!Number.isFinite(error) || (threshold !== undefined && (!Number.isFinite(threshold) || threshold < 0)))
-    throw Error("Invalid error or tolerance.");
-  return { delta, error, above: threshold === undefined ? null : error > threshold };
+export const guideNotice = "Two-way vertical restraint · XML clearances";
+export const guideBasis =
+  "Travel along the declared XML axes. The imported support holds both directions at zero. The trial uses friction on the vertical faces only. A negative margin means travel beyond the gap with finite contact stiffness.";
+export function guideTable(r: Report, c: ComparisonCase) {
+  const travel = new Map(c.rows.filter((x) => x.quantity === "Translation").map((x) => [x.node, x]));
+  const cells: string[][] = [];
+  for (const g of r.bilateralGuides ?? []) {
+    const row = travel.get(g.node);
+    if (!row) continue;
+    for (const [name, gap, axis] of [
+      ["Guide", g.sideMm, g.side],
+      ["Axial stop", g.axialMm, g.axial],
+    ] as const) {
+      const project = (v: number[]) => axis.reduce((s, x, i) => s + x * v[i], 0);
+      const ref = project(row.reference),
+        trial = project(row.calculated);
+      cells.push(["N" + g.node, name, ...[gap, ref, trial, gap - Math.abs(trial)].map((x) => x.toFixed(4))]);
+    }
+  }
+  return cells.length
+    ? [["Node", "Direction", "Gap mm", "XML travel mm", "Trial travel mm", "Trial margin mm"], ...cells]
+    : [];
 }
 export function summary(report: Report) {
   const cases = report.cases;
@@ -92,7 +169,7 @@ export function summary(report: Report) {
 export const scope =
   "Diagnostic replay only. Some model settings are inferred from the output. No independent validation or design approval.";
 export const basis =
-  "Calculated minus reference in the export axes. Vector error is the length of the difference. Support loads act on supports. End actions act on the member at the first node shown. Stress values are run extrema. Absolute tolerances are entered by the reviewer.";
+  "Calculated minus reference in the export axes. Vector error is the length of the difference. Support loads act on supports. End actions act on the member at the first node shown. End S_L and End S_E refer to that same section. S_L and S_E are run extrema. Absolute tolerances are entered by the reviewer.";
 export function exportReport(report: Report, limits: Limits) {
   return {
     format: "commercial-benchmark/1",
@@ -105,10 +182,7 @@ export function exportReport(report: Report, limits: Limits) {
     geometry: "Plant coordinates in m, Z up",
     ...report,
     coverage: summary(report),
+    endScreen: screenReport(report),
     cases: report.cases.map((c) => ({ ...c, rows: c.rows.map((r) => ({ ...r, ...difference(r, limits) })) })),
   };
 }
-
-export const isEndAction = (r: Row) => r.quantity === "End force" || r.quantity === "End moment";
-export const locationLabel = (r: Row) =>
-  "N" + r.node + (r.to === null ? "" : (isEndAction(r) ? " → N" : "–N") + r.to);

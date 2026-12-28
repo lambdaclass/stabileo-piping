@@ -1112,7 +1112,7 @@ mod tests {
     fn mechanical_frame_rejects_extended_rotation_options() {
         let network = parse_ok_response(&execute_json(r#"{"command":"loadExample","name":"pump-to-vessel"}"#));
         for option in ["enableBourdon", "enableContact", "meshOnly", "enableRevolute",
-                       "curvedTrial", "rotationVectorStops", "bendK90degNote3", "pinMidpointToleranceMm"] {
+                       "curvedTrial", "rotationVectorStops", "bendK90degNote3", "pinMidpointToleranceMm", "bilateralGuideNodes", "plainJunctionNode"] {
             let mut cmd = json!({"command":"reviewLargeRotation", "network":network,
                                  "conditionId":"OPE1", "increments":8, "divisions":4});
             cmd[option] = match option {

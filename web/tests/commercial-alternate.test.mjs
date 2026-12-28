@@ -129,5 +129,29 @@ test("a shared SUS range agrees with independent section statics at the two phys
     const [mx, my, mz] = delta(n, "End moment");
     return Math.hypot(Math.abs(fx)*1000/area + Math.hypot(my, mz)*1e6/z, mx*1e6/z);
   });
+  for (const [i,n] of [10,20].entries()) {
+    assert.ok(Math.abs(force(n,6,"End S_E")[0]-byEnd[i])<1e-6);
+  }
   assert.ok(Math.abs(force(10, 6, "S_E")[0] - Math.max(...byEnd)) < 1e-6);
+});
+
+test("A difference of expansion ranges cancels the shared installed state before section stress", () => {
+  const source = input.replaceAll('TEMP_EXP_C1="85"', 'TEMP_EXP_C1="85" TEMP_EXP_C2="140"');
+  const ope = output.match(/<GLOBAL_FORCE_REPORT [^]+?<\/GLOBAL_FORCE_REPORT>/)[0];
+  const range = output.match(/<STRESS_REPORT [^>]+CASE 3 [^]+?<\/STRESS_REPORT>/)[0];
+  const report = (n, a, b) =>
+    range.replace("CASE 3", "CASE " + n).replace("L3=L1-L2", "L" + n + "=L" + a + "-L" + b);
+  const xml = output.replace("</PIPINGMODEL>", ope.replace("CASE 1", "CASE 5").replace("T1", "T2") +
+    report(6, 5, 2) + report(7, 6, 3) + report(8, 5, 1) + "</PIPINGMODEL>");
+  const r = compare(source, xml);
+  for (const quantity of ["End force", "End moment", "End S_E"]) {
+    const rows = n => at(r, n).rows.filter(row => row.quantity === quantity);
+    const direct = rows(8);
+    assert.equal(direct.length, 14);
+    assert.equal(rows(7).length, 14);
+    for (const x of rows(7)) {
+      const y = direct.find(d => d.node === x.node && d.to === x.to);
+      assert.ok(x.calculated.every((v, i) => Math.abs(v - y.calculated[i]) < 1e-7));
+    }
+  }
 });

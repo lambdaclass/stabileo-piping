@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { audit, attribute, summarize, transfer, expansionStress, section, runElements, add, scale, cross, sub, dot, norm } from "./end-actions.mjs";
+import { elements, audit, attribute, summarize, transfer, expansionStress, section, runElements, add, scale, cross, sub, dot, norm } from "./end-actions.mjs";
 
 const close = (a, b, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol*Math.max(1, Math.abs(b)), `${a} vs ${b}`);
 const cases = { operating: "OPE", sustained: "SUS", expansion: "EXP" };
@@ -99,4 +99,17 @@ test("ambiguous paths, units and duplicate cases are refused", () => {
   assert.throws(() => audit(input.replace('LENGTH LABEL="mm."', 'LENGTH LABEL="in."'), output, cases), /units/);
   assert.throws(() => audit(input, output.replaceAll(" N.m. ", " ft.lb. "), cases), /units/);
   assert.throws(() => audit(input, output + output, cases), /ambiguous/);
+});
+
+test("N per square millimetre scales stress and pressure but never factors or ratios", () => {
+  const read = units => elements(`<STRESS_REPORT LOADCASE="L1"><ELEMENT FROM_NODE="1" TO_NODE="2" STRESS_UNITS="${units}">
+    <CODE_STRESS FROM="2.5" TO="0"/><SLP FROM="-1" TO="12"/><SIF_IN_PLANE FROM="2" TO="1"/><RATIO FROM="1" TO="0.5"/>
+    </ELEMENT></STRESS_REPORT>`, "STRESS_REPORT", "L1").get("1>2");
+  const row = read(" N./sq.mm. ");
+  assert.deepEqual(row.CODE_STRESS, [2500, 0]);
+  assert.deepEqual(row.SLP, [-1000, 12000]);
+  assert.deepEqual(row.SIF_IN_PLANE, [2, 1]);
+  assert.deepEqual(row.RATIO, [1, 0.5]);
+  assert.deepEqual(read("KPa").CODE_STRESS, [2.5, 0]);
+  assert.throws(() => read("unknown"), /Unsupported units/);
 });

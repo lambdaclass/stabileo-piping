@@ -46,6 +46,11 @@
 //! reducers (the XML export has no reducer records; off by default, as in the importer).
 
 mod actions;
+mod end_stresses;
+mod guide_gaps;
+mod station_match;
+mod stations;
+use station_match::StationMap;
 mod reducer_ends;
 mod trial;
 use trial::Trial;
@@ -249,6 +254,8 @@ impl Source {
 }
 
 struct CasePlan {
+    /// SUS as printed for an explicitly heated primary case, never the installed envelope.
+    primary_sustained: BTreeSet<u32>,
     /// CAESAR case number -> source.
     sources: BTreeMap<u32, Source>,
     alternate: BTreeMap<u32, String>,
@@ -309,6 +316,7 @@ fn alternate_owner(
 fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
     let install = net.install_temperature_c;
     let mut plan = CasePlan {
+        primary_sustained: BTreeSet::new(),
         sources: BTreeMap::new(),
         alternate: BTreeMap::new(),
         skipped: BTreeMap::new(),
@@ -466,6 +474,9 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
                     id
                 })
                 .clone();
+        if end_stresses::heated_primary(net, case) {
+            plan.primary_sustained.insert(number);
+        }
         plan.sources.insert(number, Source::Ope(id));
     }
     // Sustained cases: the installed state of the first condition with the same pressure.
@@ -587,6 +598,7 @@ fn frictionless_case(case: &CaesarCase, net: &PipingNetwork, vertical: usize) ->
 // ---------------------------------------------------------------------------
 
 struct Ours<'a> {
+    stations: StationMap,
     expansion: HashMap<(String, String), HashMap<usize, f64>>,
     held: HashMap<String, Result<HashMap<usize, f64>, String>>,
     result: &'a StressResult,
@@ -1151,6 +1163,12 @@ fn install_caesar_hangers(raw: &mut CiiRaw, out: &CaesarOutput, notes: &mut Vec<
 
 #[derive(serde::Serialize)]
 struct ModelReport {
+    #[serde(rename = "plainSingleJunction", skip_serializing_if = "Option::is_none")]
+    plain_single_junction: Option<usize>,
+    #[serde(rename = "splitTransitions", skip_serializing_if = "Vec::is_empty")]
+    split_transitions: Vec<[usize; 2]>,
+    #[serde(rename = "bilateralGuides", skip_serializing_if = "Vec::is_empty")]
+    bilateral_guides: Vec<guide_gaps::Guide>,
     #[cfg_attr(feature = "commercial-review", serde(skip))]
     compared: usize,
     nodes: Vec<(usize, [f64; 3])>,
@@ -1163,6 +1181,35 @@ struct ModelReport {
 
 #[derive(serde::Serialize, Default)]
 struct CaseReport {
+    #[serde(rename = "fittingChecks", skip_serializing_if = "Vec::is_empty")]
+    fitting_checks: Vec<(usize, usize, &'static str)>,
+    #[serde(rename = "reducerLimits", skip_serializing_if = "Vec::is_empty")]
+    reducer_limits: Vec<(usize, usize, crate::tees::ReducerLimit)>,
+    #[serde(
+        rename = "expansionSectionConflicts",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    expansion_section_conflicts: Vec<(usize, usize)>,
+    #[serde(
+        rename = "primarySustained",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    primary_sustained: bool,
+    /// Subset of unstressed ends with a unique direct link to a modeled rigid item.
+    #[serde(rename = "unstressedRigidEnds", skip_serializing_if = "Vec::is_empty")]
+    unstressed_rigid_ends: Vec<(usize, usize)>,
+    #[serde(rename = "endFactors", skip_serializing_if = "Vec::is_empty")]
+    end_factors: Vec<end_stresses::FactorReport>,
+    #[serde(
+        rename = "pendingBranchSifs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pending_branch_sifs: BTreeMap<usize, piping_ir::BranchType>,
+    /// Printed ends without stress or SIF. Missing data must never appear as 0 MPa.
+    #[serde(rename = "unstressedEnds", skip_serializing_if = "Vec::is_empty")]
+    unstressed_ends: Vec<(usize, usize)>,
+    #[serde(rename = "tangentEnds", skip_serializing_if = "BTreeSet::is_empty")]
+    tangent_ends: BTreeSet<(usize, usize)>,
     #[serde(rename = "reducerEnds", skip_serializing_if = "Vec::is_empty")]
     reducer_ends: Vec<reducer_ends::End>,
     name: String,
@@ -1258,8 +1305,8 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
     let output_text = read(&model.output)?;
 
     // `CAESAR_XML_INFER_REDUCERS` takes B16.9 Table 11 matches as reducers (off by default, as
-    // in the importer): it closes Model D's reducers and opens a gap in Model A, whose modeller left a
-    // reducer-length run as plain pipe.
+    // in the importer). A unit factor in Model A does not establish a plain pipe. Its printed
+    // far-end section is inconsistent with both the inlet and the inferred outlet wall.
     let options = CaesarXmlOptions {
         infer_b169_reducers: std::env::var_os("CAESAR_XML_INFER_REDUCERS").is_some(),
         reducer_elements: std::env::var("CAESAR_XML_REDUCER_ELEMENTS")
@@ -1301,9 +1348,15 @@ fn compare_text(
         return Err("Expected 1 to 512 output cases.".into());
     }
     let mut notes = Vec::new();
+    let fitting_checks = piping_interop::caesar_xml::fitting_checks(&raw);
     let use_bilinear = trial.bilinear;
     trial.dimensions(&mut raw, &mut notes)?;
     let geometry = trial.joints(&raw, &out, zero_intersections, &mut notes)?;
+    let plain_single_junction = if trial.plain_single_junction {
+        geometry.plain.iter().next().copied()
+    } else {
+        None
+    };
     if !out.repeated_cases.is_empty() {
         notes.push(format!(
             "output repeats the reports of {} case(s); first kept",
@@ -1325,13 +1378,36 @@ fn compare_text(
     let bourdon_from_output = bourdon_stretch_ratio(&raw, &out);
     let points = displacement_points(&raw);
     let unreported_near = bends_without_near_station(&raw);
+    let mut reducer_limits = BTreeMap::new();
     let reducers = if trial.infer_reducers {
-        reducer_ends::candidates(&raw, &mut notes)
+        reducer_ends::candidates(
+            &raw,
+            trial.split_short_transitions,
+            &mut reducer_limits,
+            &mut notes,
+        )
+    } else {
+        Vec::new()
+    };
+    let split_transitions = if trial.split_short_transitions {
+        reducer_ends::split_hypotheses(&mut raw, &reducers, &mut notes)?
+    } else {
+        Vec::new()
+    };
+    let mut stations = StationMap::new(stations::PrintedBends::from_raw(&raw));
+    let bilateral_guides = if trial.bilateral_guides {
+        let guides = guide_gaps::read(&raw)?;
+        piping_interop::caesar_xml::verify_guide_records(
+            input,
+            &guides.iter().map(|g| g.node).collect(),
+        )?;
+        guides
     } else {
         Vec::new()
     };
     let imported = import_cii_raw(raw)?;
     let mut net = imported.network;
+    reducer_ends::verify_splits(&net, &split_transitions)?;
     let ids: HashSet<_> = net.nodes.iter().map(|n| n.id).collect();
     let mut reported = HashSet::new();
     for case in &out.cases {
@@ -1365,6 +1441,9 @@ fn compare_text(
         net.nodes.len()
     );
 
+    for guide in &bilateral_guides {
+        guide.install(&mut net, &mut notes)?;
+    }
     let plan = plan_cases(&net, &out);
     net.conditions = plan.conditions.clone();
     net.stress_data.cases = plan.cases.clone();
@@ -1374,6 +1453,7 @@ fn compare_text(
         ..Default::default()
     };
     opts.review_geometry = geometry;
+    opts.review_geometry.bilateral_guides = bilateral_guides.iter().map(|g| g.node).collect();
     trial.apply(&mut net, &mut opts, &mut notes)?;
     // CAESAR II's choices where the Code leaves one, read back from its output:
     // * S_A by eq. (1a): BM1 and BM3, the only models with EXP cases, print f(1.25 Sc + 0.25 Sh).
@@ -1466,10 +1546,15 @@ fn compare_text(
         );
     }
     let mut actions = actions::Actions::default();
+    let mut end_stresses = end_stresses::EndStresses::default();
+    let record_stress = out.cases.iter().any(|case| {
+        matches!(case.kind.as_str(), "SUS" | "EXP") && !case.stresses.is_empty()
+    });
     let record = out.cases.iter().any(|case| !case.forces.is_empty());
     let mut held = HashMap::new();
     let mut expansion = HashMap::new();
     let result = crate::solve_observed(&net, &opts, bilinear, &mut |sols| {
+        stations.resolve(&net, sols);
         for sol in sols {
             if plan.alternate.values().any(|id| id == &sol.cond.id) {
                 held.insert(
@@ -1478,7 +1563,10 @@ fn compare_text(
                 );
             }
             if record {
-                actions.collect(&net, sol);
+                actions.collect(&net, sol, &stations);
+            }
+            if record_stress {
+                end_stresses.collect(&net, &opts, sol, &stations);
             }
         }
         let by_id: HashMap<_, _> = sols.iter().map(|s| (&s.cond.id, s)).collect();
@@ -1528,6 +1616,7 @@ fn compare_text(
         ));
     }
     let ours = Ours {
+        stations,
         expansion,
         held,
         result: &result,
@@ -1651,10 +1740,46 @@ fn compare_text(
             &mut report,
         );
         actions.compare(&net, &ours, &out, case, source, &mut report);
+        report.primary_sustained = plan.primary_sustained.contains(&number);
+        end_stresses.compare(&net, &ours, &out, case, source, &mut report);
+        if matches!(case.kind.as_str(), "SUS" | "EXP") {
+            let mut seen = BTreeSet::new();
+            for row in &report.rows {
+                if row.quantity.starts_with("End ") {
+                    if let Some(to) = row.to {
+                        seen.insert([row.node, to]);
+                    }
+                }
+            }
+            for [node, to] in seen {
+                if let Some(&limit) = reducer_limits.get(&[node, to]) {
+                    report.reducer_limits.push((node, to, limit));
+                }
+                if let Some(&reason) = fitting_checks.get(&[node, to]) {
+                    report.fitting_checks.push((node, to, reason));
+                }
+            }
+        }
+        for f in &report.end_factors {
+            if let Some(kind) = net.stress_data.pending_branch_sifs.get(&f.node) {
+                report.pending_branch_sifs.insert(f.node, *kind);
+            }
+        }
+        if !report.pending_branch_sifs.is_empty() {
+            report.notes.push(format!("Unverified branch factors at {}. The input names a fitting without a modeled branch. End stresses are for review only.",
+                report.pending_branch_sifs.keys().map(|id| format!("N{id}")).collect::<Vec<_>>().join(", ")));
+        }
+        if !report.tangent_ends.is_empty() {
+            report.notes.push(format!("{} directed ends use the far tangent of a bend. The side and tangent distance agree. The drawing marks the nominal node.", report.tangent_ends.len()));
+        }
         reducer_ends::inspect(&reducers, case, source, &mut report);
         cases.push(report);
     }
+    reducer_ends::flag_sustained_sections(&mut cases);
     Ok(ModelReport {
+        plain_single_junction,
+        split_transitions,
+        bilateral_guides,
         compared,
         notes,
         cases,

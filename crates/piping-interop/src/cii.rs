@@ -3370,9 +3370,13 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
                     continue;
                 }
                 match (sif_branch_type(x.sif_type), resolve_support_node(x.node)) {
-                    (Some((_, label)), Some(_))
+                    (Some((kind, label)), Some(nid))
                         if meeting.get(&x.node).copied().unwrap_or(0) < 3 =>
                     {
+                        let pending = stress_data.pending_branch_sifs.entry(nid).or_insert(kind);
+                        if *pending != kind {
+                            unread_notes.push(format!("conflicting branch types at {}", x.node));
+                        }
                         branchless.push(format!("{} ({label})", x.node));
                     }
                     (Some((branch, label)), Some(nid)) => {

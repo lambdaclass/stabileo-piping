@@ -239,6 +239,7 @@ export interface StressModelData {
   ciiReducerMidpoints?: number[];
   sections?: Record<string, StressSectionData>;
   branches?: Record<string, BranchType>;
+  pendingBranchSifs?: Record<string, BranchType>;
   joints?: Record<string, PipeJointType>;
   /** Miter bends by the edge carrying the bend radius (B31.3 §304.2.3); the radius is R1. */
   miterBends?: Record<string, { joints: number }>;

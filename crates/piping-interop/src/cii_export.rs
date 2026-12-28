@@ -712,6 +712,9 @@ fn available_owner<T>(
 }
 
 fn report_unmapped(net: &PipingNetwork, warnings: &mut BTreeSet<String>) {
+    for (id, kind) in &net.stress_data.pending_branch_sifs {
+        warnings.insert(format!("CII omits the unresolved {kind:?} declaration at N{id}. Keep the project JSON and verify the branch SIF."));
+    }
     for (id, k) in &net.stress_data.line_stop_stiffness_kn_m {
         warnings.insert(format!("Node {id} exports its line stop as rigid. Its entered axial stiffness {k} kN/m was omitted. Enter it in CAESAR before comparing reactions."));
     }
