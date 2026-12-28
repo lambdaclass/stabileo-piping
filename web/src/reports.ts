@@ -8,7 +8,7 @@ import { margin, strokeKey, type Stroke } from "./hanger-stroke.ts";
 import { hangerTravel } from "./hanger-travel.ts";
 import { nozzleSchedule } from "./nozzle-schedule.ts";
 import { baseResultWarning, caseGoverning, rangeCaseKey, type LoadCase, type LoadCaseSet } from "./load-cases.ts";
-import type { PipingBundle, PipingNode, StabileoExport, StabileoTarget, SupportKind, SupportLoadEnvelope, SupportLoadSheet } from "./types.ts";
+import type { BendPoint, PipingBundle, PipingNode, StabileoExport, StabileoTarget, SupportKind, SupportLoadEnvelope, SupportLoadSheet } from "./types.ts";
 import type { Units } from "./units.ts";
 import { seatChange, seatOpening, type SeatState } from "./support-seats.ts";
 
@@ -32,6 +32,7 @@ export interface Cell {
   ratio?: number;
   tone?: "fail" | "warn" | "muted";
   supportTarget?: { nodeId: number; conditionId: string; reference: "SUS" | "OPE" };
+  caseTarget?: { id: number; caseKey: string; caseName: string; report: ReportId; point?: BendPoint };
   seatState?: SeatState;
   nozzleNode?: number;
   pressureEdge?: number;
@@ -56,6 +57,10 @@ export function stressVerdict(passed: boolean, pending: readonly number[], verif
 
 /** Keep the summary and extracts on the same raw decision, before display rounding. */
 export function caseVerdict(lc: LoadCase, pending: readonly number[], g = caseGoverning(lc)) {
+  // A saved ratio can disagree with its underlying reading. Do not hide
+  // an explicit overload on a different row behind the largest ratio.
+  if (lc.stresses?.some(s => s.allowableMpa !== undefined && s.allowableMpa > 0 &&
+      s.stressMpa !== undefined && s.stressMpa > s.allowableMpa)) return "FAIL";
   return lc.type === "HYD"
     ? (g && g.ratio > 1 ? "FAIL" : lc.hydroVerdict ?? "INCOMPLETE")
     : g && stressVerdict(g.ratio <= 1, pending, lc.verified);
@@ -65,7 +70,23 @@ export function sifReview(nodes: readonly number[]): string {
   return nodes.length ? `Unverified SIFs at ${nodes.map(id => `N${id}`).join(", ")}.` : "";
 }
 
+export function elementReview(lc: LoadCase, edge: { from: number; to: number }, stress: PipingBundle["evaluation"]["stress"]) {
+  const ends = [edge.from, edge.to];
+  const pending = lc.unverifiedSifNodes ?? (lc.type === "HYD" ? [] : stress.unverifiedSifNodes);
+  const ignored = lc.type === "OCC" || lc.type === "HYD" ? lc.ignoredBendNodes : stress.ignoredBendNodes;
+  return [sifReview(ends.filter(id => pending.includes(id))),
+    ignoredBendReview(ends.filter(id => ignored?.includes(id)))].filter(Boolean).join(" · ");
+}
+
 const pct = (ratio: number) => `${(ratio * 100).toFixed(1)}`;
+
+/** Qualifiers that must follow reaction values in both report layouts. */
+export function reactionBasis(lc: LoadCase): string {
+  if (lc.type === "OPE") return "Operating reactions per §319.5.1 (Em/Ea, cold spring) as the engine reports them.";
+  if (lc.type === "OCC") return "Linear occasional model.";
+  if (lc.type === "HYD") return lc.codeCheck;
+  return "";
+}
 
 export function supportTypeLabel(s: SupportKind): string {
   switch (s.kind) {
@@ -336,6 +357,15 @@ function reportTables(
   const edges = new Map(network.edges.map((e) => [e.id, e]));
   const cases = set.cases.filter((lc) => caseKeys.includes(lc.key));
   const caseTitle = (lc: LoadCase, combo = lc.combo) => `${lc.name} (${lc.type}) ${combo}`;
+  const caseKeysSeen = new Set<string>();
+  const duplicateKeys = new Set<string>();
+  for (const lc of cases) {
+    if (caseKeysSeen.has(lc.key)) duplicateKeys.add(lc.key);
+    caseKeysSeen.add(lc.key);
+  }
+  const location = (lc: LoadCase, target: number, point?: BendPoint): Partial<Cell> =>
+    bundle.evaluation.unlinkedPreview || duplicateKeys.has(lc.key)
+    ? {} : { caseTarget: { id: target, caseKey: lc.key, caseName: lc.name, report: id, point } };
 
   switch (id) {
     case "pressureRanges": {
@@ -408,7 +438,6 @@ function reportTables(
     case "elements":
       return cases.map((lc) => {
         const list = lc.stresses ?? [];
-        const ignored = new Set(lc.type === "OCC" || lc.type === "HYD" ? [] : bundle.evaluation.stress.ignoredBendNodes);
         return {
           title: `Element stresses — ${caseTitle(lc)}`,
           caption: lc.stresses ? caseWarning(lc) + lc.codeCheck : lc.stressNA,
@@ -418,14 +447,13 @@ function reportTables(
           rows: list.map((s) => {
             const edge = edges.get(s.edgeId);
             return [
-              c(edge?.name ? `E${s.edgeId} ${edge.name}` : `E${s.edgeId}`),
+              c(edge?.name ? `E${s.edgeId} ${edge.name}` : `E${s.edgeId}`, edge ? location(lc, s.edgeId) : {}),
               c(edge ? nodeName(nodes.get(edge.from), edge.from) : "—"),
               c(edge ? nodeName(nodes.get(edge.to), edge.to) : "—"),
               c(u.fmt("stress", s.stressMpa)), c(u.fmt("stress", s.allowableMpa)),
               c(pct(s.ratio), { ratio: s.ratio }),
               c(s.sifIn !== undefined ? s.sifIn.toFixed(2) : "—"), c(s.sifOut !== undefined ? s.sifOut.toFixed(2) : "—"),
-              c([s.note, lc.type !== "HYD" && edge && sifReview([edge.from, edge.to].filter(id => pending.includes(id))),
-                edge && ignoredBendReview([edge.from, edge.to].filter(id => ignored.has(id)))].filter(Boolean).join(" · ")),
+              c([s.note, edge && elementReview(lc, edge, bundle.evaluation.stress)].filter(Boolean).join(" · ")),
             ];
           }),
           empty: lc.stressNA ?? "No element stresses.",
@@ -435,18 +463,20 @@ function reportTables(
       // One table per case, CAESAR "restraint summary" style.
       return cases.map((lc) => ({
         title: `Restraint loads — ${caseTitle(lc)}`,
-        caption: lc.reactions
-          ? caseWarning(lc) + (lc.verified === false ? "Unverified load case. Review the solver warnings before using these reactions. " : "")
-            + "Global axes, Z up. Load exerted by the support on the pipe."
-            + (lc.type === "OPE" ? " Operating reactions per §319.5.1 (Em/Ea, cold spring) as the engine reports them." : "")
-          : lc.reactionsNA,
+        caption: [
+          caseWarning(lc).trim(),
+          lc.verified === false && "Unverified load case. Review the solver warnings before using these reactions.",
+          lc.reactions?.length ? "Global axes, Z up. Load exerted by the support on the pipe." : lc.reactionsNA,
+          reactionBasis(lc),
+        ].filter(Boolean).join(" "),
         columns: ["Node", "Type", u.head("FX", "force"), u.head("FY", "force"), u.head("FZ", "force"),
           u.head("MX", "moment"), u.head("MY", "moment"), u.head("MZ", "moment")],
         numeric: [2, 3, 4, 5, 6, 7],
         rows: (lc.reactions ?? []).map((r) => {
           const node = nodes.get(r.nodeId);
           return [
-            c(nodeName(node, r.nodeId)), c(node ? supportTypeLabel(node.support) : "—"),
+            c(nodeName(node, r.nodeId), node ? location(lc, r.nodeId) : {}),
+            c(node ? supportTypeLabel(node.support) : "—"),
             ...r.forceKn.map((v) => c(u.fmt("force", v))), ...r.momentKnm.map((v) => c(u.fmt("moment", v))),
           ];
         }),
@@ -490,11 +520,17 @@ function reportTables(
         columns: ["Node", "Point", u.head("DX", "displacement"), u.head("DY", "displacement"), u.head("DZ", "displacement"),
           u.head("RX", "rotation"), u.head("RY", "rotation"), u.head("RZ", "rotation")],
         numeric: [2, 3, 4, 5, 6, 7],
-        rows: (lc.displacements ?? []).map((d) => [
-          c(nodeName(nodes.get(d.nodeId), d.nodeId)), c(pointLabel(d.bendPoint)),
-          ...d.disp.translationM.map((v) => c(u.fmt("displacement", v))),
-          ...d.disp.rotationRad.map((v) => c(u.fmt("rotation", v))),
-        ]),
+        rows: (lc.displacements ?? []).map((d) => {
+          const node = nodes.get(d.nodeId);
+          // A bend's reported position is on the arc. Only an ordinary point
+          // has to coincide with its network node (check.rs::report_points).
+          const located = node && (d.bendPoint || d.positionM.every((v, i) => v === node.position[i]));
+          return [
+            c(nodeName(node, d.nodeId), located ? location(lc, d.nodeId, d.bendPoint) : {}), c(pointLabel(d.bendPoint)),
+            ...d.disp.translationM.map((v) => c(u.fmt("displacement", v))),
+            ...d.disp.rotationRad.map((v) => c(u.fmt("rotation", v))),
+          ];
+        }),
         empty: "No displacement readings.",
       }));
     case "hangers": {
@@ -654,13 +690,28 @@ function escapeHtml(s: string): string {
 
 export function tableToHtml(t: ReportTable, ratioColor: (r: number) => string, headingTag = "h3"): string {
   const head = t.columns.map((col, i) => `<th scope="col"${t.numeric.includes(i) ? ' class="num"' : ""}>${escapeHtml(col)}</th>`).join("");
+  // A location may appear in several cases of a support comparison.
+  // Withhold only duplicates of the same case and physical location.
+  const targets = new Set<string>(), duplicates = new Set<string>();
+  const identity = (v: NonNullable<Cell["caseTarget"]>) => v.id + ":" + (v.point ?? "") + ":" + v.caseKey;
+  if (headingTag === "h3") for (const [first] of t.rows) {
+    if (!first?.caseTarget) continue;
+    const key = identity(first.caseTarget);
+    if (targets.has(key)) duplicates.add(key);
+    targets.add(key);
+  }
   const body = t.rows.length
     ? t.rows.map((row) => `<tr>${row.map((cell, i) => {
         const cls = [t.numeric.includes(i) ? "num" : "", cell.tone ? `tone-${cell.tone}` : ""].filter(Boolean).join(" ");
         let content = cell.ratio !== undefined
           ? `<span class="ratio-value"><span class="swatch" style="background:${ratioColor(cell.ratio)}"></span>${escapeHtml(cell.text)}</span>`
           : escapeHtml(cell.text);
-        if (headingTag === "h3" && cell.pressureEdge !== undefined) {
+        if (headingTag === "h3" && cell.caseTarget && !duplicates.has(identity(cell.caseTarget))) {
+          const { id, caseKey, caseName, report, point } = cell.caseTarget;
+          const target = (report === "elements" ? "E" : "N") + id + (point ? " · bend " + point : "");
+          const label = escapeHtml(`${cell.text} · Locate ${target} in 3D · ${caseName}`);
+          content = `<button type="button" class="seat-target" data-locate-report="${report}" data-locate-id="${id}" data-locate-case="${escapeHtml(caseKey)}"${point ? ` data-locate-point="${point}"` : ""} title="${label}" aria-label="${label}">${content}</button>`;
+        } else if (headingTag === "h3" && cell.pressureEdge !== undefined) {
           content = `<button type="button" class="seat-target" data-pressure-edge="${cell.pressureEdge}"${cell.pressureCase ? ` data-pressure-case="${escapeHtml(cell.pressureCase)}"` : ""} title="Show E${cell.pressureEdge} in this expansion case">${content}</button>`;
         } else if (headingTag === "h3" && cell.nozzleNode !== undefined) {
           content = `<button type="button" class="seat-target" data-nozzle-node="${cell.nozzleNode}" title="Locate N${cell.nozzleNode} in 3D">${content}</button>`;

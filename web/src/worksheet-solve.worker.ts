@@ -51,8 +51,8 @@ self.onmessage = async ({data}:{data:SolveRequest}) => {
       self.postMessage({result:await engine.evaluateWireNetwork(data.network)});
     } else {
       self.postMessage({stage:"solving"});
-      const format = data.kind === "worksheet" ? undefined : data.importFormat;
-      self.postMessage({result:await engine.evaluateStored(data.network, format, data.kind === "edit")});
+      const editing = data.kind === "edit" || data.kind === "worksheet";
+      self.postMessage({result:await engine.evaluateStored(data.network, data.importFormat, editing)});
     }
   } catch (e) {
     self.postMessage({error:e instanceof Error ? e.message : String(e)});

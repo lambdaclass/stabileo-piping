@@ -44,3 +44,12 @@ export function header(rests, mu=.25) {
     }
   });
 }
+
+/** Reproducible long report with 321 points and four temperature conditions. */
+export function reportLine() {
+  const network = line(320, 8);
+  for (let i = network.conditions.length; i < 4; i++) network.conditions.push({
+    ...network.conditions[0], id: "S" + i, name: "Step " + i, temperatureC: 21 + 10*i, pressurePa: 100000 + i*20000,
+  });
+  return network;
+}

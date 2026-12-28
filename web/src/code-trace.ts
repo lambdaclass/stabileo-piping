@@ -182,6 +182,6 @@ export function matchesActive(trace: CodeTrace, active: ElementStressResult[], b
     return result.pressureThicknessOk === row.pressureThicknessOk &&
       result.temperatureWithinLimits === row.temperatureWithinLimits &&
       (["slMpa","shMpa","seMpa","saMpa","governingRatio"] as const).every(k =>
-        Number.isFinite(result[k]) && Math.abs(row[k] - result[k]) <= 1e-9 * Math.max(1, Math.abs(result[k])));
+        row[k] !== undefined && Number.isFinite(result[k]) && Math.abs(row[k] - result[k]) <= 1e-9 * Math.max(1, Math.abs(result[k])));
   });
 }

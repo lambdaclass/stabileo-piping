@@ -1,9 +1,10 @@
 import type { LineSpec } from "./catalog.ts";
 import type { PipingNetwork, SelectionTarget } from "./types.ts";
 import { caseCombination, type LoadCase } from "./load-cases.ts";
+import { modelReference } from "./model-reference.ts";
 
 type Target = NonNullable<SelectionTarget> | { kind: "case"; id: string };
-type Entry = { symbol?: string; target: Target; code: string; name: string; extra: string };
+type Entry = { edge?: {edgeId:number;from:number;to:number}; symbol?: string; target: Target; code: string; name: string; extra: string };
 
 const icons: Record<string, string> = {
   pipe: "M3 17h7a3 3 0 0 0 3-3V9a4 4 0 0 1 4-4h4M3 13h5a1 1 0 0 0 1-1V9a8 8 0 0 1 8-8h4M3 11v8M21 1v6",
@@ -25,9 +26,17 @@ export class ProjectExplorer {
     this.filter.value = "";
   }
 
-  private matches(item: Entry, label: string, query: string) {
-    if (this.family.value && (item.target.kind !== "edge" || this.families.get(item.target.id) !== this.family.value)) return false;
-    return !query || `${label} ${item.code} ${item.name} ${item.extra}`.toLowerCase().includes(query);
+  private matching(term: string) {
+    const ref = modelReference(term);
+    const text = term.replace(/^"(.*)"$/, "$1");
+    return (item: Entry, label: string) => {
+      if (this.family.value && (item.target.kind !== "edge" || this.families.get(item.target.id) !== this.family.value)) return false;
+      if (ref) {
+        if (item.edge) return ref.matches(item.edge);
+        return item.target.kind === "node" && item.target.id === ref.node;
+      }
+      return !text || `${label} ${item.code} ${item.name} ${item.extra}`.toLowerCase().includes(text);
+    };
   }
 
   private groups: [string, string, Entry[], string?][] = [];
@@ -65,27 +74,56 @@ export class ProjectExplorer {
   constructor(private activate: (target: Target) => void, private zoom: () => void) {
     this.family.onchange = () => this.draw();
     this.filter.oninput = () => this.draw();
-    this.filter.onkeydown = event => {
-      if (event.key === "Enter") {
-        const query = this.filter.value.trim().toLowerCase();
-        const exact = Array.from(this.tree.querySelectorAll("button")).find(row =>
-          row.firstElementChild?.textContent?.toLowerCase() === query);
-        (exact ?? this.tree.querySelector("button"))?.click();
-      }
-      if (event.key === "Escape") {
+    const browse = (event: KeyboardEvent) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
+      const fromFilter = event.target === this.filter;
+      const term = this.filter.value.trim().toLowerCase();
+      const ref = modelReference(term);
+      if (event.key === "Escape" && (fromFilter || ref)) {
         event.stopPropagation();
+        event.preventDefault();
         this.filter.value = "";
         this.draw();
+        this.filter.focus();
+        return;
       }
+      if (!fromFilter && !(event.target instanceof HTMLButtonElement)) return;
+      if (fromFilter && event.key === "Enter") {
+        event.preventDefault();
+        const buttons = Array.from(this.tree.querySelectorAll("button"));
+        if (ref?.pair && buttons.length > 1) {
+          const first = buttons[0];
+          this.revealers.get(first.dataset.target!)?.();
+          first.focus();
+          return;
+        }
+        const exact = buttons.find(row => row.firstElementChild?.textContent?.toLowerCase() === term);
+        const point = ref?.node === undefined ? null : this.tree.querySelector<HTMLButtonElement>(`[data-target="node:${ref.node}"]`);
+        // A line filter can hide the node while leaving its incident edges.
+        const choice = ref?.node !== undefined ? point : (exact ?? buttons[0]);
+        if (choice) choice.click();
+        else if (buttons.length) buttons[0].focus();
+        return;
+      }
+      if (!ref || !["ArrowUp","ArrowDown"].includes(event.key)) return;
+      const buttons = Array.from(this.tree.querySelectorAll("button")).filter(row => row.offsetHeight);
+      if (!buttons.length) return;
+      event.preventDefault();
+      const i = buttons.indexOf(event.target as HTMLButtonElement);
+      const next = i + (event.key === "ArrowDown" ? 1 : -1);
+      (i < 0 && event.key === "ArrowUp" ? buttons.at(-1)! : buttons[next] ?? this.filter).focus();
     };
+    this.filter.onkeydown = browse;
+    this.tree.onkeydown = browse;
   }
 
   /** Runs (pipes and equipment) matching the filter box, or null when it is empty. */
   filteredEdgeIds(): number[] | null {
     const query = this.filter.value.trim().toLowerCase();
     if (!query && !this.family.value) return null;
+    const match = this.matching(query);
     return this.groups.filter(([key]) => key === "pipe" || key === "equipment" || key.startsWith("line:"))
-      .flatMap(([, label, items]) => items.filter(i => this.matches(i, label, query)))
+      .flatMap(([, label, items]) => items.filter(i => match(i, label)))
       .map((i) => Number((i.target as { id: number }).id));
   }
 
@@ -110,6 +148,7 @@ export class ProjectExplorer {
         systems.set(line.system, branches);
       }
       rows.push({
+        edge: { edgeId:e.id, from:e.from, to:e.to },
         symbol: e.kind.kind, target: { kind: "edge", id: e.id }, code: `E${e.id}`,
         name: e.name || (pipe ? `N${e.from} → N${e.to}` : e.kind.kind),
         extra: `${line ? path + " " : ""}DN${e.kind.dn} ${e.kind.kind} N${e.from} N${e.to}`,
@@ -164,6 +203,8 @@ export class ProjectExplorer {
     }
     const systems = new Map<string, HTMLDetailsElement>();
     const filtering = !!this.family.value || !!query;
+    const match = this.matching(query);
+    const ref = modelReference(query);
     const makeGroup = (key: string, label: string, icon: string, open: boolean) => {
       const details = document.createElement("details");
       details.open = filtering || open;
@@ -179,7 +220,7 @@ export class ProjectExplorer {
     };
     for (const [key, label, items, system] of this.groups) {
       if (casesOnly && key !== "case") continue;
-      const matches = items.filter(i => this.matches(i, label, query));
+      const matches = items.filter(i => match(i, label));
       if (!matches.length) continue;
       let parent = this.tree;
       if (system !== undefined) {
@@ -211,6 +252,15 @@ export class ProjectExplorer {
           code.textContent = entry.code;
           const label = document.createElement("span");
           label.textContent = entry.name;
+          if (ref && entry.edge) {
+            const direction = `N${entry.edge.from} → N${entry.edge.to}`;
+            if (direction !== entry.name) {
+              const path = document.createElement("span");
+              path.className = "model-direction";
+              path.textContent = direction;
+              label.prepend(path);
+            }
+          }
           if (entry.symbol) {
             const icon = entry.symbol === "pump" ? "pump" : entry.symbol === "pipe" ? "pipe" : "valve";
             code.innerHTML = `<svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24">${icon === "valve" ? '<path d="'+icons.equipment+'"/>' : '<use href="#icon-'+icon+'"/>'}</svg>`;
@@ -255,6 +305,19 @@ export class ProjectExplorer {
         group.dataset.caseGroup = "";
         parent.prepend(group);
       } else parent.append(group);
+    }
+    const help = document.getElementById("project-search-help")!;
+    help.classList.toggle("show-reference", !!ref);
+    const edges = ref ? this.tree.querySelectorAll("button[data-edge]").length : 0;
+    if (ref?.pair && edges > 1) {
+      help.textContent = `${edges} matching elements · ↑ ↓ to choose · Enter to select`;
+    } else if (ref && !this.tree.childElementCount) {
+      help.textContent = this.family.value ? "Check the line filter and current model IDs." :
+        ref.pair && /[>→]/.test(query) ? "Check model IDs. Use a dash to search both directions." :
+          "Check current model IDs or put a tag in quotes.";
+    } else {
+      help.textContent = ref ? "Model IDs · ↑ ↓ to browse · Enter to select · Esc to clear" :
+        "Model IDs · 10>20 From → To · 10-20 either way · N10 or E2";
     }
     if (!this.tree.childElementCount) this.tree.textContent = "No matching items";
     this.sync(this.selected, this.activeCase);

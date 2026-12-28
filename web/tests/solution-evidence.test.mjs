@@ -57,6 +57,10 @@ test("legacy evidence gaps stay incomplete on a second normalization, even with 
     e=>delete e.stress.passed, e=>e.stress.converged="true",
     e=>e.stress.edges.pop(), e=>e.stress.edges[0]=e.stress.edges[1],
     e=>delete e.stress.edges[0].slRatio, e=>delete e.stress.edges[0].edgeId,
+    e=>delete e.stress.edges[0].slMpa, e=>delete e.stress.edges[0].shMpa,
+    e=>delete e.stress.edges[0].seMpa, e=>delete e.stress.edges[0].saMpa,
+    e=>e.stress.edges[0].saMpa=0, e=>e.stress.edges[0].shMpa=null,
+    e=>e.stress.conditionId="different", e=>e.stress.edges[0].slRatio=-0.1,
     e=>e.stress.edges=[],
   ]) {
     const raw=example();
@@ -119,5 +123,39 @@ test("a converged contact solve can pass without a linear bound",()=>{
     assert.equal(reports(b).status("SUS"),"PASS");
     assert.equal(snapshot(b).verification.stressCertified,cert?false:null);
     assert.equal(normalizeBundle(b).evaluation.designVerdict,"pass");
+  }
+});
+
+test("saved element readings keep gaps through reopen and never borrow a neighbouring ID",()=>{
+  const raw=example();
+  const [a,b,c]=raw.evaluation.stress.edges;
+  delete a.shMpa;
+  delete a.seMpa;
+  delete b.edgeId;
+  delete c.slRatio;
+  const first=normalizeBundle(raw);
+  for(const bundle of [first, normalizeBundle(JSON.parse(JSON.stringify(first)))]) {
+    const {tables,cases}=reports(bundle);
+    assert.equal(bundle.evaluation.designVerdict,"incomplete");
+    assert.equal(tables("elements").find(t=>t.title.includes("SUS") && t.rows.length).rows[0][4].text,"—");
+    for (const lc of cases.filter(l=>l.stresses)) {
+      assert.equal(lc.stresses.some(e=>e.edgeId===2),false);
+      if(lc.type==="SUS") assert.equal(lc.stresses.some(e=>e.edgeId===c.edgeId),false);
+      if(lc.type==="EXP") assert.equal(lc.stresses[0].stressMpa,undefined);
+    }
+  }
+});
+
+test("an explicit stress over its allowable survives a stale ratio and another missing reading",()=>{
+  for(const [value,limit] of [["slMpa","shMpa"],["seMpa","saMpa"]]) {
+    const raw=example();
+    const [a,b]=raw.evaluation.stress.edges;
+    a[value]=2*a[limit];
+    delete b.seMpa;
+    const first=normalizeBundle(raw);
+    for(const bundle of [first,normalizeBundle(first)]) {
+      assert.equal(bundle.evaluation.designVerdict,"fail");
+      assert.equal(bundle.evaluation.evidenceIncomplete,true);
+    }
   }
 });

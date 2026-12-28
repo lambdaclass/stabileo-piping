@@ -1,4 +1,5 @@
 import type { PipingNetwork, PipingEdge } from "./types.ts";
+import { pastedNumbers, type PasteFormat } from "./sheet-decimal.ts";
 
 export const columns=["Tag","DN","Schedule","Material ID","Roughness · mm","Loss K","Insulation · mm","Density · kg/m³"];
 export type EditMap=Map<number,string[]>;
@@ -45,7 +46,7 @@ export function fillRange(rows:PipingEdge[],draft:EditMap,range:PipeRange) {
   return writeBlock(rows,draft,range,[source]);
 }
 
-export function parseSheetPaste(target:PipeRange,text:string) {
+export function parseSheetPaste(target:PipeRange,text:string,format?:PasteFormat) {
   const data=text.replace(/\r\n?/g,"\n").replace(/\n$/,"").split("\n").map(row=>row.split("\t"));
   const width=data[0].length;
   if(data.some(row=>row.length!==width)) throw Error("Paste a rectangular range of tab-separated cells.");
@@ -57,10 +58,11 @@ export function parseSheetPaste(target:PipeRange,text:string) {
   const range=pipeRange(top,left,top+data.length-1,left+width-1);
   if((bottom!==top || right!==left) && (range.bottom!==bottom || range.right!==right))
     throw Error("Paste a block matching the selection, or click a single starting cell.");
+  if (format) pastedNumbers(data,left,format);
   return {range,data};
 }
-export function pasteRange(rows:PipingEdge[],draft:EditMap,target:PipeRange,text:string) {
-  const {range,data}=parseSheetPaste(target,text);
+export function pasteRange(rows:PipingEdge[],draft:EditMap,target:PipeRange,text:string,decimal=".") {
+  const {range,data}=parseSheetPaste(target,text,{sheet:"pipe",decimal});
   return {range,draft:writeBlock(rows,draft,range,data)};
 }
 export function pasteBlock(rows:PipingEdge[],draft:EditMap,start:number,column:number,text:string) {

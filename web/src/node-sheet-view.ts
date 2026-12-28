@@ -1,4 +1,7 @@
 import { sheetHistory } from "./sheet-history.ts";
+import { pasteDecimalControl } from "./sheet-decimal.ts";
+import { geometryNotice } from "./worksheet-geometry.ts";
+import { entryBar, type ElementEntry } from "./element-endpoints.ts";
 import { bindNodeRecovery, type draftStore } from "./node-recovery.ts";
 import { NodeDraft, nodeCells, nodeColumns, nodeWorksheet, supportChoices, supportColumn } from "./node-sheet.ts";
 import { parseSheetPaste, pipeRange, type PipeRange } from "./pipe-sheet.ts";
@@ -9,7 +12,7 @@ type Cell = [number, number];
 const pageSize = 60, previewSize = 40;
 
 export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (next: PipingNetwork) => Promise<boolean>,
-    store?: ReturnType<typeof draftStore>) {
+    store?: ReturnType<typeof draftStore>, geometryOnly = false, entry?: ElementEntry) {
   const sheet = nodeWorksheet(net);
   const dialog = document.createElement("dialog");
   dialog.id = "node-sheet";
@@ -30,9 +33,10 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
       <button class="btn btn-xs" data-action="fill" title="Fill through the last matching node on all pages">Fill column down</button>
       <button class="btn btn-xs" data-action="undo">Undo edit</button>
       <button class="btn btn-xs" data-action="redo">Redo edit</button>
+      ${pasteDecimalControl}
       <span></span><button class="btn btn-xs" data-action="prev">Previous</button><button class="btn btn-xs" data-action="next">Next</button>
     </section>
-    <p>Paste tab-separated cells without headers or IDs. Use decimal points and the units shown. Shift+click or Shift+arrows selects a range. Fill range copies the top row down.</p>
+    <p>Paste tab-separated cells in the units shown, without headers, node IDs or thousands separators. Type and review with decimal points. Shift+click or Shift+arrows selects a range. Fill range copies the top row down.</p>
     <datalist id="node-sheet-types">${supportChoices.map(kind => '<option value="' + kind + '"></option>').join("")}</datalist>
     <div class="sheet-selection" aria-live="polite"></div>
     <div class="sheet-scroll"><table aria-label="Node coordinates and supports">
@@ -49,10 +53,12 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
       <button class="btn btn-sm btn-primary" data-action="apply" disabled>Apply &amp; solve</button>
     </footer>`;
   const get = (s: string) => dialog.querySelector<HTMLElement>(s)!;
+  const decimal = dialog.querySelector<HTMLSelectElement>("[data-paste-decimal]")!;
   const button = (s: string) => dialog.querySelector<HTMLButtonElement>('[data-action="' + s + '"]')!;
   const filter = dialog.querySelector("input")!, body = dialog.querySelector("tbody")!;
   const preview = dialog.querySelector("details")!, scroll = get(".sheet-scroll"), status = get("strong");
   const undo = button("undo"), commit = button("apply");
+  if (geometryOnly) geometryNotice(dialog, commit);
   let rows = net.nodes, page = 0, previewPage = 0;
   let anchor: Cell | undefined, active: Cell | undefined;
   let draft = new NodeDraft(), review = sheet.preview(draft);
@@ -202,7 +208,7 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
 
   function block(target: PipeRange, text?: string) {
     try {
-      const { range, data } = text === undefined ? { range: target, data: undefined } : parseSheetPaste(target, text);
+      const { range, data } = text === undefined ? { range: target, data: undefined } : parseSheetPaste(target, text, {sheet:"node",decimal:decimal.value});
       const next = sheet.write(rows, draft, range, data);
       anchor = [range.top, range.left];
       active = [range.bottom, range.right];
@@ -212,6 +218,9 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
 
   function navigate(p: number) {
     page = p;
+    for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-endpoint]")) {
+      button.setAttribute("aria-pressed", String(rows.length === 1 && String(rows[0].id) === button.dataset.endpoint));
+    }
     anchor = active = undefined;
     body.replaceChildren();
     const first = page * pageSize;
@@ -271,12 +280,17 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
     scroll.scrollTop = 0;
   }
 
-  filter.oninput = () => {
+  function filterNodes() {
     const q = filter.value.trim().toLowerCase();
-    rows = net.nodes.filter(node => /^n\d+$/.test(q) ? q === "n" + node.id :
+    if (!q) rows = net.nodes;
+    else if (/^n\d+$/.test(q)) {
+      const node = sheet.byId.get(Number(q.slice(1)));
+      rows = node && q === "n" + node.id ? [node] : [];
+    } else rows = net.nodes.filter(node =>
       [node.name, node.support.kind, nodeCells(node)[supportColumn]].some(value => value?.toLowerCase().includes(q)));
     navigate(0);
-  };
+  }
+  filter.oninput = filterNodes;
   button("next").onclick = () => navigate(page + 1);
   button("prev").onclick = () => navigate(page - 1);
   button("earlier").onclick = () => { previewPage--; renderPreview(); };
@@ -305,8 +319,27 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
       show(e instanceof Error ? e.message : String(e));
     }
   };
-  navigate(0);
+  if (entry) {
+    filter.value = "N" + entry.edge[entry.end];
+    get(".node-recovery").after(entryBar(net, entry, id => {
+      filter.value = "N" + id;
+      filterNodes();
+      focus(0, supportColumn);
+    }));
+  }
+  filterNodes();
   document.body.append(dialog);
   dialog.showModal();
   const recovery = bindNodeRecovery(dialog, sheet.byId, store, next => update(next, true));
+  if (entry) {
+    // An offered recovery can contain other nodes. Review the full draft
+    // before starting a new edit or focusing either endpoint.
+    const bar = get(".element-nodes");
+    if (scroll.inert) {
+      bar.remove();
+      filter.value = "";
+      filterNodes();
+    } else focus(0, supportColumn);
+  }
+  return dialog;
 }
