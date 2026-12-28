@@ -1492,7 +1492,8 @@ class PipingWorkbenchApp {
     });
     // Keep the next number in the editor from the first keystroke. A pending
     // solve must never replace "0," while the operator is still typing "5".
-    for (const table of [pointsTable, lineTable]) {
+    const supportsTable = byId<HTMLTableElement>("supports-table");
+    for (const table of [pointsTable, lineTable, supportsTable]) {
       const dirty = () => { this.renderedLine = undefined; };
       table.addEventListener("input", dirty, true);
       table.addEventListener("change", dirty, true);
@@ -1528,7 +1529,8 @@ class PipingWorkbenchApp {
         if (event.key !== "Enter") return;
         event.preventDefault();
         event.stopPropagation();
-        const selector = field.dataset.pointName ? "[data-point-name]"
+        const selector = field.dataset.sup ? '[data-sup="' + field.dataset.sup + '"]'
+          : field.dataset.pointName ? "[data-point-name]"
           : field.dataset.point ? '[data-axis="' + field.dataset.axis + '"]'
           : '[data-edit="' + field.dataset.edit + '"]';
         const next = field.closest("tr")?.nextElementSibling?.querySelector<HTMLInputElement>(selector);
@@ -1575,12 +1577,7 @@ class PipingWorkbenchApp {
         byId<HTMLInputElement>("ed-n-" + "xyz"[axis]).value = String(value);
       this.scheduleLiveResolve();
     });
-    const supportsTable = byId<HTMLTableElement>("supports-table");
     supportsTable.addEventListener("change", (event) => this.editSupportCell(event.target as HTMLInputElement | HTMLSelectElement));
-    supportsTable.addEventListener("keydown", (event) => {
-      const el = event.target as HTMLInputElement;
-      if (event.key === "Enter" && el.dataset.sup) el.blur();
-    });
     const conditionsTable = byId<HTMLTableElement>("cases-table");
     conditionsTable.addEventListener("input", (event) => {
       const field = event.target as HTMLInputElement;
@@ -1808,7 +1805,13 @@ class PipingWorkbenchApp {
     // Keep browser reload/save/open from interrupting a session, even when
     // a dialog temporarily owns input and the app command must not run.
     if (e.key === "F5" || (command && ["s", "o", "k", "e", "f"].includes(e.key.toLowerCase()))) e.preventDefault();
-    if (document.querySelector("dialog[open], #model-actions:popover-open, #workspace-menu:popover-open")) return;
+    // The non-modal edit indicator leaves the fresh continuation field usable.
+    // An edited field still owns its native text undo, as do all modal dialogs.
+    const undoAppend = command && !e.shiftKey && !e.altKey && !e.isComposing && !e.repeat &&
+      e.key.toLowerCase() === "z" && e.target === byId("add-dx") &&
+      this.appendCursor && !this.appendCursor.retry && this.solveState === "solving";
+    if (document.querySelector("#model-actions:popover-open, #workspace-menu:popover-open")) return;
+    if (document.querySelector(undoAppend ? "dialog[open]:not(#edit-solve.grid-calculation)" : "dialog[open]")) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !document.querySelector(".modal-backdrop:not([hidden])")) {
       e.preventDefault();
       byId("open-commands").click();
@@ -2642,7 +2645,7 @@ class PipingWorkbenchApp {
   private restoreDesignValue(field: HTMLInputElement): void {
     const previous = this.pendingDesign;
     if (previous?.field !== field) return;
-    field.value = field.matches("#cases-table input, #points-table input, #line-table input") ? field.defaultValue : this.designText(field);
+    field.value = field.matches("#cases-table input, #points-table input, #line-table input, #supports-table input") ? field.defaultValue : this.designText(field);
     this.clearDesignWarning();
     // No model edit took place. Avoid an expensive solve if the previous
     // results still describe this exact revision.
@@ -4216,6 +4219,13 @@ class PipingWorkbenchApp {
     }
     const target = dirty ? current : this.history.adjacent(direction);
     if (!target) return;
+    // An edit worker can otherwise commit the very change we are undoing
+    // while we wait for the previous revision to be evaluated.
+    if (this.solveTimer !== null || this.solveState === "solving") {
+      this.cancelPendingSolve();
+      this.setSolveState("ready");
+      this.syncHistoryButtons();
+    }
     // Leave the cursor, model, results and autosave untouched until recalculation
     // confirms the stored inputs. Never use results supplied by browser storage.
     const generation = this.solveGeneration;
@@ -4439,15 +4449,16 @@ class PipingWorkbenchApp {
   /** Only the cell still active when this local solve finishes may regain focus. */
   private restoreGridFocus(): () => void {
     const input = document.activeElement;
-    if (!(input instanceof HTMLInputElement) || !input.matches("#points-table input, #line-table input")) return () => {};
-    const { edge, edit, point, axis, pointName } = input.dataset;
-    const selector = edge ? '#line-table [data-edge="' + edge + '"][data-edit="' + edit + '"]'
+    if (!(input instanceof HTMLInputElement) || !input.matches("#points-table input, #line-table input, #supports-table input")) return () => {};
+    const { edge, edit, point, axis, pointName, supNode, sup } = input.dataset;
+    const selector = supNode ? '#supports-table [data-sup-node="' + supNode + '"][data-sup="' + sup + '"]'
+      : edge ? '#line-table [data-edge="' + edge + '"][data-edit="' + edit + '"]'
       : point ? '#points-table [data-point="' + point + '"][data-axis="' + axis + '"]'
       : '#points-table [data-point-name="' + pointName + '"]';
     const start = input.selectionStart, end = input.selectionEnd;
     return () => {
       if (input.isConnected || document.activeElement !== document.body) return;
-      (edge ? this.runEditors : this.pointEditors)?.prepare(Number(edge ?? point ?? pointName));
+      (supNode ? this.supportEditors : edge ? this.runEditors : this.pointEditors)?.prepare(Number(supNode ?? edge ?? point ?? pointName));
       const cell = document.querySelector<HTMLInputElement>(selector);
       if (!cell || cell.closest("[hidden]")) return;
       cell.focus({preventScroll:true});
@@ -4598,18 +4609,22 @@ class PipingWorkbenchApp {
       if (el.value === "free") this.toast("ok", "Support removed", `N${node.id} is now a free point.`);
     } else if (field === "axial") {
       try { setStopRate(this.bundle.network,node.id,el.value); }
-      catch (error) { this.toast("warn","Line stop",String(error)); this.renderInputGrids(); return; }
+      catch (error) { this.toast("warn","Line stop",String(error)); if (el instanceof HTMLInputElement) el.value = el.defaultValue; return; }
     } else {
       const value = editNumber(el.value);
       if (value === undefined || value < 0 || (field === "rate" && value <= 0) ||
           (field === "gap" && value > 0 && value / 1000 === 0)) {
         this.toast("warn", "Supports", field === "gap" ? "Enter the gap in mm (0 or more)." : field === "rate" ? "Enter a spring rate above 0 kN/m." : "Enter a friction coefficient of 0 or more.");
-        this.renderInputGrids();
+        if (el instanceof HTMLInputElement) el.value = el.defaultValue;
         return;
       }
       if (field === "gap" && (s.kind === "guide" || s.kind === "lineStop")) s.clearanceM = value / 1000;
       else if (field === "friction" && (s.kind === "rest" || s.kind === "guide" || s.kind === "lineStop")) s.friction = value;
       else if (field === "rate" && s.kind === "spring") s.rateKnM = value;
+    }
+    if (el instanceof HTMLInputElement) {
+      if (this.pendingDesign?.field === el) this.clearDesignWarning();
+      el.defaultValue = el.value;
     }
     if (this.selection?.kind === "node" && this.selection.id === node.id) this.renderSelectedEditor(false);
     this.scheduleLiveResolve();

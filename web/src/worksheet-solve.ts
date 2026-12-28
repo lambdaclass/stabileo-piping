@@ -88,7 +88,7 @@ function run<T extends TimedBundleResult | SupportSheets>(job:SolveRequest, sign
     // keyboard focus here would send the next Enter to Stop, or drop the
     // leading digits of the next coordinate. A new edit aborts this worker.
     const table = job.kind === "edit" && document.activeElement instanceof HTMLInputElement
-      ? document.activeElement.closest<HTMLElement>("#line-table, #points-table, #add-pipe-form") : null;
+      ? document.activeElement.closest<HTMLElement>("#line-table, #points-table, #supports-table, #add-pipe-form") : null;
     const paused: HTMLElement[] = [];
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;

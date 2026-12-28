@@ -217,3 +217,37 @@ test("solve and save shortcuts cannot replace a number that is still being typed
   assert.equal(files.length,0);
   assert.equal((await save(p)).network.nodes[1].position[0],0.25);
 });
+
+test("Supports · a pending solve cannot commit a partial friction coefficient", async t => {
+  const p = await start(t,"runs");
+  await p.click("#tab-button-supports");
+  const cells = p.locator('#supports-table [data-sup="friction"]');
+  const ids = await cells.evaluateAll(xs => xs.slice(0,2).map(x => Number(x.dataset.supNode)));
+  await cells.nth(0).fill("0.31");
+  await cells.nth(1).click();
+  await p.keyboard.press("ControlOrMeta+a");
+  await p.keyboard.type("0.45", {delay:120});
+  assert.ok(await focused(cells.nth(1)));
+  await p.keyboard.press("Enter");
+  await ready(p);
+  const {network} = await save(p);
+  assert.deepEqual(ids.map(id => network.nodes.find(n => n.id === id).support.friction), [0.31,0.45]);
+});
+
+test("Ctrl+Z from the next offset cancels an in-flight append on a large model", async t => {
+  const p = await start(t,"runs",210);
+  await p.click("#pipe-stress");
+  await p.click("[data-invoke=btn-add-pipe]");
+  await p.selectOption("#add-from-node","211");
+  await p.fill("#add-dx","0.5");
+  // Dispatch before the worker can finish, independent of machine speed.
+  await p.evaluate(() => {
+    document.querySelector("#add-pipe-form").requestSubmit();
+    if (document.activeElement.id !== "add-dx" || document.querySelector("#btn-export-md:enabled"))
+      throw Error("Expected an active append calculation");
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"z",ctrlKey:true,bubbles:true,cancelable:true}));
+  });
+  await ready(p);
+  assert.equal((await save(p)).network.edges.length,210);
+  assert.equal(await p.inputValue("#add-from-node"),"211");
+});
