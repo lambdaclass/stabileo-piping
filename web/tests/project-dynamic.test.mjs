@@ -179,3 +179,53 @@ test("input that cannot be represented is refused with a reason", () => {
   // A PCF whose supports leave the line free to slide.
   assert.throws(at(pcf(example("overhanging-guides.pcf"))), /mechanism/);
 });
+
+test("the compiled seat state governs contact even at zero bearing load", t => {
+  const net = pcf(LINE);
+  const node = net.nodes.find(n => n.support.kind === "rest").id;
+  const parse = JSON.parse;
+  let state;
+  t.mock.method(JSON, "parse", (...args) => {
+    const reply = parse(...args);
+    const sheet = reply?.data;
+    if (sheet?.supports && sheet.cases) {
+      const row = sheet.supports.find(s => s.nodeId === node);
+      if (state === undefined) delete row.verticalSeat;
+      else row.verticalSeat.operating = state;
+      // Keep the same global force balance while unloading this support.
+      const i = sheet.cases.findIndex(c => c.id === "OPE");
+      sheet.supports.find(s => s.nodeId !== node).loads[i][2] += row.loads[i][2];
+      row.loads[i][2] = 0;
+    }
+    return reply;
+  });
+  for (const [seat, expected] of [[undefined,null], ["closed","closed, unloaded in OPE"],
+      ["unknown","unknown in OPE"], ["open","open in OPE"]]) {
+    state = seat;
+    for (const c of projectDynamic(net,{conditionIndex:0}).cases) {
+      assert.equal(c.supports.find(s => s.node === node).contact, expected);
+      assert.equal(c.linearContactQuestioned.includes(node), seat !== undefined);
+    }
+  }
+});
+
+test("a single available spectrum basis cannot establish convergence", t => {
+  const net = pcf(LINE);
+  const parse = JSON.parse;
+  t.mock.method(JSON, "parse", (...args) => {
+    const reply = parse(...args);
+    const modal = reply?.data;
+    // Force the selector to reach the rigid range only at the last mode.
+    // Keep the actual shapes, modal masses and spectrum solves intact.
+    if (modal?.shapeMesh && modal.modes)
+      modal.modes.forEach((m,i) => { m.frequencyHz = i === modal.modes.length-1 ? 34 : 30; });
+    return reply;
+  });
+  const result = projectDynamic(net,{conditionIndex:0});
+  assert.equal(result.modal.modeCounts.coarse,result.modal.modeCounts.fine);
+  for (const {checks} of result.cases) {
+    assert.equal(checks.converged,false);
+    assert.equal(checks.reactionChangeKn,null);
+  }
+  assert.ok(result.warnings.some(w => /No larger modal basis/.test(w)));
+});
