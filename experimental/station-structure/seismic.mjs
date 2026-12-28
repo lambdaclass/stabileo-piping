@@ -3,6 +3,7 @@
 import { pathToFileURL } from "node:url";
 import { normalizeBundle } from "../../web/src/types.ts";
 import { stationDynamic } from "../../web/src/station-dynamic.ts";
+import { seismicBases } from "../../web/src/seismic-bases.ts";
 import { stationNetwork } from "./assess.mjs"; // Also initializes the engine.
 
 export const seismic = () => stationDynamic(normalizeBundle(stationNetwork()).network);
@@ -15,6 +16,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   else {
     const m = r.modal, pct = (v) => (100 * v).toFixed(1) + " %";
     console.log("HX-201 response spectrum study. Synthetic, on hold, no verdict.");
+    const evidence = seismicBases(r);
+    console.log(evidence.scope);
+    if (evidence.review) console.log(evidence.review);
+    for (const [label, modes, record] of evidence.rows) console.log(`${label} | ${modes} modes | ${record}`);
     console.log(m.totalMassKg.toFixed(1) + " kg | " + m.modeCounts.mass + " modes, " + m.fundamentalHz.toFixed(3) + " to " + m.highestHz.toFixed(1) + " Hz | mass X " + pct(m.cumulativeMass.X) + ", Y " + pct(m.cumulativeMass.Y) + ", Z " + pct(m.cumulativeMass.Z));
     for (const c of r.cases) {
       const b = c.baseShearKn, p = c.peakDisplacement;

@@ -2,6 +2,7 @@ import type { ComparisonCase, Row } from "./commercial-benchmark.ts";
 import {
   screenRule,
   bendingNote,
+  probeNotes, probeText, unitNote,
   bendingDifference,
   stressQuantity,
   stressReview,
@@ -86,6 +87,10 @@ export function showStressReview(
         bendingNote +
         " Mismatch uses three decimal places.",
     );
+  const showUnit = c.endFactors?.some(f => f.withUnitFactorsMpa !== undefined);
+  if (showUnit) el(panel, "p", unitNote);
+  const probes = probeNotes(c);
+  for (const note of probes) el(panel, "p", note);
   const chosen = groups[filter];
   if (!chosen.length) {
     el(panel, "p", "No matching ends. Check the node and review filters.");
@@ -103,6 +108,8 @@ export function showStressReview(
     "‖ΔF‖ · kN",
     "‖ΔM‖ · kN·m",
     ...(showFactors ? ["Printed i / o", "Applied i / o", "Trial · MPa"] : []),
+    ...(showUnit ? ["Unit factors · MPa"] : []),
+    ...(probes.length ? ["Diagnostic only"] : []),
     ...(filter === "screen" ? ["Peak ratio"] : []),
     "Review",
   ])
@@ -144,7 +151,9 @@ export function showStressReview(
         applied.className = "cs-factor";
       }
       el(tr, "td", fmt(f?.withReportedBendingMpa));
+      if (showUnit) el(tr, "td", fmt(f?.withUnitFactorsMpa));
     }
+    if (probes.length) el(tr, "td", probeText(x.factor) || "—");
     if (filter === "screen" && x.screen) {
       const text = x.screen.ratio < 1.001 ? ">1" : fmt(x.screen.ratio);
       const badge = el(tr, "td", text + " · " + x.screen.driver);

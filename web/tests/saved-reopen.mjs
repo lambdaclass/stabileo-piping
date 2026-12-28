@@ -1,10 +1,11 @@
 // Run from web/ with the checked-in examples, local Playwright and existing WASM.
-// node tests/saved-reopen.mjs --control /path/to/control/dist --optimized /path/to/optimized/dist [--smoke] [--memory] [--report] [--line] [--select]
+// node tests/saved-reopen.mjs --control /path/to/control/dist --optimized /path/to/optimized/dist [--control-wasm /path/to/control.wasm] [--smoke] [--memory] [--report] [--line] [--select] [--results] [--grids | --dense-supports]
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { chromium } from "playwright";
+import { reopenIntervals } from "./reopen-intervals.mjs";
 import { line } from "./pressure-wall-models.mjs";
 import { engine, toProjectNetwork, liveImport } from "../src/engine.ts";
 import { initSync } from "../src/wasm/piping_wasm.js";
@@ -14,10 +15,15 @@ import { parseArgs } from "node:util";
 
 const {values:args} = parseArgs({options: {
   control:{type:"string"}, optimized:{type:"string"}, rounds:{type:"string",default:"3"},
-  smoke:{type:"boolean"}, memory:{type:"boolean"}, line:{type:"boolean"}, select:{type:"boolean"}, report:{type:"boolean"},
+  "control-wasm":{type:"string"},
+  grids:{type:"boolean"}, "dense-supports":{type:"boolean"},
+  smoke:{type:"boolean"}, memory:{type:"boolean"}, line:{type:"boolean"}, select:{type:"boolean"}, report:{type:"boolean"}, results:{type:"boolean"},
 }});
-assert.ok(args.control && args.optimized, "Pass --control DIR --optimized DIR [--rounds 3] [--smoke] [--memory] [--report] [--line] [--select]");
+assert.ok(args.control && args.optimized, "Pass --control DIR --optimized DIR [--rounds 3] [--smoke] [--memory] [--report] [--line] [--select] [--results] [--grids | --dense-supports]");
 assert.ok(!args.select || args.line, "--select requires --line");
+const dense = !!args["dense-supports"];
+assert.ok(!args.grids || !dense,"Use separate runs for sparse and dense supports");
+const specimens = dense ? [[640,2]] : args.grids ? [[640,2],[1200,2]] : [[args.report ? 640 : 240,2],[120,5]];
 const rounds = args.smoke ? 1 : Number(args.rounds);
 assert.ok(Number.isSafeInteger(rounds) && rounds > 0 && rounds%2 === 1, "Use a positive odd number of pairs");
 const sourceWasm = await readFile(new URL("../src/wasm/piping_wasm_bg.wasm",import.meta.url));
@@ -32,7 +38,7 @@ const origin = "http://workbench.test/";
 const modes = ["control","optimized"];
 const workerName = /^worksheet-solve\.worker-[\w-]+\.js$/;
 
-async function dist(directory) {
+async function dist(directory, expectedWasm) {
   const root = resolve(directory);
   const assets = await readdir(resolve(root,"assets"));
   async function asset(pattern) {
@@ -52,14 +58,21 @@ async function dist(directory) {
   const workerWasm=await wasmFor(worker), mainWasm=await wasmFor(entry);
   const mixedWasm = workerWasm.sha256!==mainWasm.sha256;
   if (mixedWasm) throw Error("The UI and import worker use different WASM in "+root);
-  assert.equal(workerWasm.sha256, hash(sourceWasm), "Build and fixture generator must use the same WASM");
+  assert.equal(workerWasm.sha256, hash(expectedWasm), "Build does not use the expected WASM in "+root);
   return {worker,entry,workerWasm,mainWasm,mixedWasm,index:hash(await readFile(resolve(root,"index.html"))),
     root};
 }
-const builds = {control:await dist(args.control), optimized:await dist(args.optimized)};
+// For a parser comparison, explicitly pin the previous engine. Both builds
+// still have to match the same input-only solve, saved output and report.
+const controlWasm = args["control-wasm"] ? await readFile(args["control-wasm"]) : sourceWasm;
+const builds = {control:await dist(args.control,controlWasm), optimized:await dist(args.optimized,sourceWasm)};
 
 async function fixture(n,conditions) {
   const network = line(n,8);
+  if (dense) {
+    for (const point of network.nodes) if (point.id%2===0 && point.support.kind==="free")
+      point.support={kind:"spring", rate_kn_m:60};
+  }
   for(let i=network.conditions.length;i<conditions;i++) network.conditions.push({
     ...network.conditions[0], id:"S"+i, name:"Step "+i, temperatureC:21+10*i, pressurePa:100000+i*20000,
   });
@@ -133,15 +146,18 @@ function observeImport({expectedTitle,workerPath}) {
       || !document.querySelector("#btn-export-md:enabled")) return;
     ready.disconnect();
     mark("published");
-    requestAnimationFrame(()=>requestAnimationFrame(()=>{
-      mark("secondFrame");
-      state.sceneBuilds = sceneBuilds() - state.initialBuilds;
-      // Let the Long Tasks observer deliver entries for the preceding frames.
-      setTimeout(()=>{
-        if (observer) { push(observer.takeRecords()); observer.disconnect(); }
-        state.finished = true;
-      },0);
-    }));
+    requestAnimationFrame(()=>{
+      state.firstFrame=now();
+      requestAnimationFrame(()=>{
+        mark("secondFrame");
+        state.sceneBuilds = sceneBuilds() - state.initialBuilds;
+        // Let the Long Tasks observer deliver entries for the preceding frames.
+        setTimeout(()=>{
+          if (observer) { push(observer.takeRecords()); observer.disconnect(); }
+          state.finished = true;
+        },0);
+      });
+    });
   });
   ready.observe(title,{childList:true,characterData:true,subtree:true});
   document.querySelector("#file-upload").addEventListener("change",()=>{
@@ -187,7 +203,9 @@ function observeImport({expectedTitle,workerPath}) {
 async function inspectReport(page,build) {
   const preview = page.locator("#report-preview");
   const dom = await preview.evaluate(el=>({
-    total:document.querySelectorAll("*").length, preview:el.querySelectorAll("*").length,
+    total:document.querySelectorAll("*").length,
+    pointDOM:document.getElementById("points-table").querySelectorAll("*").length,
+    supportDOM:document.getElementById("supports-table").querySelectorAll("*").length, preview:el.querySelectorAll("*").length,
     open:el.closest("details").open
   }));
   assert.equal(dom.open,false);
@@ -201,6 +219,35 @@ async function inspectReport(page,build) {
   assert.match(html,/DEMO-1/);
   await preview.evaluate(el=>el.closest("details").open=false);
   return {dom,markdown:hash(source),html:hash(html)};
+}
+
+// Outside reopen, heap and Line measurements, time the first visit to
+// each result grid. Compare every formatted cell, including offscreen rows.
+async function openResults(page, n) {
+  const {ms, tables} = await page.evaluate(async n=>{
+    const ms={}, tables={};
+    const click=selector=>document.querySelector(selector).click();
+    const frames=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    click('[data-workspace="results"]');
+    await frames();
+    for (const [name,button,id,expected] of [
+      ["pipes",'[data-result-grid="hydraulics"]',"hydraulics-edges-table",n],
+      ["nodes",'[data-htab="nodes"]',"hydraulics-nodes-table",n+1],
+      ["motion","#tab-button-supports","displacements-table",n+1],
+    ]) {
+      const start=performance.now();
+      click(button);
+      await frames();
+      ms[name+"SecondFrame"]=+(performance.now()-start).toFixed(2);
+      const table=document.getElementById(id);
+      const rows=table.tBodies[0].rows;
+      if(!table.offsetWidth || rows.length!==expected)
+        throw Error(id+" did not show "+expected+" rows, found "+rows.length);
+      tables[name]=Array.from(rows,r=>[r.dataset.selectEdge??r.dataset.selectNode,...Array.from(r.cells,c=>c.textContent)]);
+    }
+    return {ms,tables};
+  },n);
+  return {ms, resultsHash:canonical(tables)};
 }
 
 // Separate the first Line opening from publication and the memory probe.
@@ -218,12 +265,38 @@ async function openLine(page, n) {
       throw Error("Line benchmark did not reveal the editable runs");
     return {lineOpen:+(opened-start).toFixed(2), lineSecondFrame:+elapsed.toFixed(2)};
   });
+  // Measure the first selection before the untimed walk through both tables.
+  const selection = args.select ? await selectRows(page,n) : undefined;
+  // Compare every editable cell even if only a window of controls is mounted.
+  // Scroll outside the measured interval and restore the initial position.
   const tables = await page.evaluate(()=>["line-table","points-table"].map(id=>{
-    const body=document.getElementById(id).tBodies[0];
-    return {count:body.rows.length,html:body.innerHTML,values:Array.from(body.querySelectorAll("input,select"),e=>e.value)};
+    // Selecting a node can leave the Points tab open.
+    const grid=id==="line-table"?"runs":"points";
+    document.querySelector('[data-line-grid="'+grid+'"]').click();
+    const table=document.getElementById(id), body=table.tBodies[0];
+    if (!table.offsetWidth) throw Error(id+" is hidden");
+    const wrap=table.parentElement, top=wrap.scrollTop;
+    const rows=Array.from(body.rows);
+    let html="";
+    const values=[];
+    for(const row of rows) {
+      if(row.cells.length!==table.tHead.rows[0].cells.length) {
+        wrap.scrollTop=row.offsetTop;
+        wrap.dispatchEvent(new Event("scroll"));
+      }
+      if(row.cells.length!==table.tHead.rows[0].cells.length)
+        throw Error("Missing cells in "+id+" at row "+row.sectionRowIndex+" after scrolling to "+wrap.scrollTop);
+      html+=row.outerHTML;
+      for(const field of row.querySelectorAll("input,select")) values.push(field.value);
+    }
+    if(wrap.scrollTop!==top) {
+      wrap.scrollTop=top;
+      wrap.dispatchEvent(new Event("scroll"));
+    }
+    return {count:rows.length,html,values};
   }));
   assert.deepEqual(tables.map(t=>t.count), [n,n+1]);
-  return {ms,lineHash:canonical(tables)};
+  return {ms:{...ms,...selection},lineHash:canonical(tables)};
 }
 
 // Select the last run, the first interior point and then clear. Check all
@@ -254,6 +327,34 @@ async function selectRows(page,n) {
     }
     return ms;
   },n);
+}
+
+// Extra dense-support specimen. Check all input values and the exact
+// formatted HTML of each row after the timed first exposure.
+async function openSupports(page) {
+  const {ms,rows} = await page.evaluate(async()=>{
+    const ms={};
+    const frames=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const table=document.getElementById("supports-table"), wrap=table.parentElement;
+    const start=performance.now();
+    document.querySelector("#tab-button-supports").click();
+    ms.supportHandler=+(performance.now()-start).toFixed(2);
+    await frames();
+    ms.supportSecondFrame=+(performance.now()-start).toFixed(2);
+    const data=Array.from(table.tBodies[0].rows);
+    if (!table.offsetWidth || data.length<200) throw Error("Dense grid is unavailable");
+    const rows=[];
+    for(const row of data) {
+      if (row.cells.length!==6) {
+        wrap.scrollTop=row.offsetTop;
+        wrap.dispatchEvent(new Event("scroll"));
+      }
+      if (row.cells.length!==6) throw Error("Missing editor row "+row.dataset.selectNode);
+      rows.push([row.outerHTML,...Array.from(row.querySelectorAll("select,input"),el=>el.value)]);
+    }
+    return {ms,rows};
+  });
+  return {ms,hash:canonical(rows)};
 }
 
 async function trial(browser,build,model,memory=false) {
@@ -329,25 +430,18 @@ async function trial(browser,build,model,memory=false) {
     assert.equal(saved.solvedBy.kind,"import");
     assert.equal(canonical(saved.evaluation),model.evaluationHash);
     const lineCheck = args.line ? await openLine(page,model.n) : undefined;
-    const selection = args.select ? await selectRows(page,model.n) : undefined;
+    const supports=dense ? await openSupports(page) : undefined;
+    const results = args.results ? await openResults(page,model.n) : undefined;
+
     assert.deepEqual(errors,[]);
     const round = x=>+x.toFixed(2);
-    const placements = [s.change,...s.frames.filter(t=>t<s.secondFrame),s.secondFrame];
-    const blocking = s.tasks.filter(t=>t.startTime<s.secondFrame && t.startTime+t.duration>s.change);
-    const durations = blocking.map(t=>t.duration);
-    // The worker message task can start before the receipt timestamp and
-    // continue through publication. Retain its interval instead of guessing
-    // the cause or attributing its entire duration to one side of receipt.
-    const offsets = blocking.map(t=>round(t.startTime-s.change));
-    return {savedHash:canonical(saved),lineHash:lineCheck?.lineHash,reportCheck,profile,sceneBuilds:s.sceneBuilds,ms:{
-      ...lineCheck?.ms,...selection,
+    return {supportHash:supports?.hash,savedHash:canonical(saved),lineHash:lineCheck?.lineHash,resultsHash:results?.resultsHash,reportCheck,profile,sceneBuilds:s.sceneBuilds,ms:{
+      ...lineCheck?.ms, ...supports?.ms, ...results?.ms,
       workerStartup:round(s.reading-s.posted), read:round(s.solving-s.reading), solveReported:round(solveMs),
       solvingToReceive:round(s.received-s.solving), changeToReceive:round(s.received-s.change),
       publishAfterReceive:round(s.published-s.received), changeToPublish:round(s.published-s.change),
       changeToSecondFrame:round(s.secondFrame-s.change),
-      maxFrameGap:round(Math.max(...placements.slice(1).map((t,i)=>t-placements[i]))),
-      mainLongTasks:s.longTaskSupport ? durations : null,
-      longTaskStartOffsets:s.longTaskSupport ? offsets : null,
+      ...reopenIntervals(s),
     }};
   } finally { await context.close(); }
 }
@@ -355,20 +449,30 @@ async function trial(browser,build,model,memory=false) {
 const browser = await chromium.launch({args:["--disable-background-networking","--use-angle=swiftshader","--enable-unsafe-swiftshader"]});
 try {
   const report = {browser:browser.version(),node:process.version,arch:process.arch,os:process.platform,
-    generatorWasm:hash(sourceWasm), builds:Object.fromEntries(modes.map(mode=>{
+    denseSupports:dense, generatorWasm:hash(sourceWasm), builds:Object.fromEntries(modes.map(mode=>{
       const {root,...metadata}=builds[mode];
       return [mode,metadata];
     })), rounds, warmupPairs:args.smoke?0:1, cases:[]};
-  for (const [n,conditions] of [[args.report ? 640 : 240,2],[120,5]]) {
+  for (const [n,conditions] of specimens) {
     const model = await fixture(n,conditions);
     const samples = {control:[],optimized:[]}, profiles = {};
-    let savedHash, reportHashes, lineHash;
+    let supportHash, savedHash, reportHashes, lineHash, resultsHash;
     const domCounts = {control:[],optimized:[]};
     function compareOutputs(mode,measured) {
+      if (dense) {
+        supportHash ??= measured.supportHash;
+        assert.ok(supportHash);
+        assert.equal(supportHash,measured.supportHash,"Support controls differ");
+      }
       if (args.line) {
         lineHash ??= measured.lineHash;
         assert.ok(lineHash);
         assert.equal(measured.lineHash,lineHash,"Line or point controls changed");
+      }
+      if (args.results) {
+        resultsHash ??= measured.resultsHash;
+        assert.ok(resultsHash);
+        assert.equal(measured.resultsHash,resultsHash,"Hydraulic or displacement rows changed");
       }
       if (!args.report) return;
       const {dom,...hashes} = measured.reportCheck;
@@ -404,7 +508,7 @@ try {
       }
     }
     report.cases.push({n,conditions,verdict:model.verdict,projectBytes:model.project.length,currentWireBytes:model.currentWireBytes,
-      lineHash,projectHash:hash(model.project),workerHash:model.workerHash,evaluationHash:model.evaluationHash,savedHash,
+      supportHash,lineHash,resultsHash,projectHash:hash(model.project),workerHash:model.workerHash,evaluationHash:model.evaluationHash,savedHash,
       ...(args.report ? {reportHashes,domCounts} : {}),summary,profiles,sceneBuilds,samples});
   }
   console.log(JSON.stringify(report,null,2));

@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pulso XYZ · Contraste de mallas</title>
+<style>
+* {box-sizing:border-box}
+body {margin:auto;max-width:1080px;padding:22px;font:15px/1.4 system-ui;color:#122f46;background:#f1f5f7;font-variant-numeric:tabular-nums}
+header, .controls, .sample {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header {justify-content:space-between}
+small {letter-spacing:.09em;font-weight:750;color:#036d6b}
+strong {border-radius:4px;background:#ffedc9;color:#784109;padding:.4em .8em}
+h1 {font-size:clamp(23px,3.5vw,34px);margin:5px 0 3px;line-height:1.15}
+p {margin:6px 0 15px}
+label {font-size:13px;font-weight:600}
+button,select {padding:7px 9px;background:white;color:inherit;border:1px solid #aec0cd;border-radius:5px;font:inherit;max-width:100%;cursor:pointer}
+select {display:block;margin-top:3px}
+button {font-weight:600;font-size:13px}
+button:hover {background:#e0f5f4}
+#stats {margin:16px 0 10px;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#stats div,article {border:1px solid #d6e1e8;border-radius:8px;background:white;padding:11px 15px}
+b {display:block;font-size:21px;font-weight:670}
+svg {display:block;width:100%;height:auto}
+text {fill:#446276;font-size:13px}
+line {stroke:#d5dfe6}
+path {fill:none;stroke-width:2}
+input {accent-color:#04635e;width:calc(87.292% + 16px);margin:1px 0 10px calc(8.854% - 8px)}
+#reading {display:block;margin:6px 0 10px;font-size:15px}
+#basis {color:#39586d;font-size:14px}
+#one {color:#006c73}
+#two {color:#9d4e0e}
+#legend {font-weight:700;margin:4px 0;font-size:14px}
+@media(max-width:600px){body{padding:10px}#stats{grid-template-columns:1fr}svg{min-width:580px}.chart{overflow:auto}input{margin:1px 0 10px;width:100%}article{padding:10px}h1{margin:10px 0}}
+</style>
+<header><small>STABILEO PIPING · CALCULIX 2.24 · DN 100</small><strong>Convergencia en revisión</strong></header>
+<h1>Reacciones tras tres pulsos</h1>
+<p>Fuerzas y momentos del apoyo sobre la tubería. La carga termina a los 220 ms. Las cuatro corridas llegan a 1,2 s.</p>
+<div class="controls">
+<label>Magnitud<select id="quantity"></select></label>
+<label>Cambio ensayado<select id="pair">
+<option value="AD">A − D · Malla y extremos</option>
+<option value="AC">A − C · Malla con extremos de 125 mm</option>
+<option value="BD">B − D · Malla con extremos de 62,5 mm</option>
+<option value="AB">A − B · Extremos con 1 elemento/m</option>
+<option value="CD">C − D · Extremos con 2 elementos/m</option>
+</select></label>
+<label>Eje de planta<select id="axis"><option>X</option><option selected>Y</option><option>Z</option></select></label>
+</div>
+<div id="stats">
+<div>Mayor diferencia XYZ<b id="max"></b></div>
+<div>Respecto del pico XYZ de D<b id="relative"></b></div>
+<div>Instante de la diferencia<b id="peakTime"></b></div>
+</div>
+<article>
+<div id="legend"><span id="one"></span>　<span id="two"></span></div>
+<div class="chart"><svg viewBox="0 0 960 265" role="img" aria-label="Historias firmadas y diferencia de la componente seleccionada"></svg></div>
+<input type="range" min="0" max="959" id="sample" aria-label="Muestra de tiempo">
+<div class="sample"><button id="peak">Ir a la mayor diferencia XYZ</button><button id="component">Ir al mayor |Δ del eje|</button><span id="time"></span></div>
+<output id="reading"></output>
+</article>
+<p id="basis"></p>
+<p>Las letras A y B indican una malla nominal de 1 elemento por metro. C y D indican 2. En cada anclaje, el tramo sin masa mide 125 mm en A y C, y 62,5 mm en B y D. Acortarlo también cambia las coordenadas de seis nodos y agrega 3,034 kg de masa móvil.</p>
+<p>Las diferencias muestran la sensibilidad de la referencia a la discretización. Los máximos de distintos ejes pueden ocurrir en instantes distintos. Esta comparación no establece un error admisible ni autoriza una transferencia.</p>
+<script>
+"use strict";
+const data = __CONTROLS__;
+const el = id => document.getElementById(id);
+const fmt = (x,d=5) => x.toLocaleString("es-AR",{minimumFractionDigits:d,maximumFractionDigits:d,useGrouping:false});
+const unit = k => k.endsWith("forceKn") ? "N" : k.endsWith("momentKnm") ? "N·m" : "mm";
+const label = k => k.split("_")[0] + " · " + ({"N":"Fuerza","N·m":"Momento","mm":"Desplazamiento"})[unit(k)];
+const channels = Object.keys(data.cases.D);
+for (const k of channels) el("quantity").add(new Option(label(k), k));
+el("quantity").value="N1_forceKn";
+const argmax = v => v.reduce((j,y,i)=>Math.abs(y)>Math.abs(v[j]) ? i : j,0);
+const x = i => 85+838*i/959;
+const svg=document.querySelector("svg");
+function draw(){
+ const k=el("quantity").value, [p,q]=el("pair").value, a=el("axis").selectedIndex;
+ const clock = unit(k)==="mm" ? data.endS : data.midpointS;
+ const channel = letter => data.cases[letter][k].map(v=>v.map(n=>1000*n));
+ const first=channel(p), second=channel(q);
+ const delta=first.map((v,i)=>v.map((n,j)=>n-second[i][j]));
+ const norm=vs=>vs.map(v=>Math.hypot(...v));
+ const diffs=norm(delta), peak=argmax(diffs), reference=Math.max(...norm(channel("D")));
+ const u=unit(k), axis="XYZ"[a], t=i=>fmt(clock[i]*1000,3)+" ms";
+ el("max").textContent=fmt(diffs[peak])+" "+u;
+ el("relative").textContent=fmt(100*diffs[peak]/reference)+" %";
+ el("peakTime").textContent=t(peak);
+ el("one").textContent="━━ "+p+" · "+label(k)+" "+axis+" ("+u+")";
+ el("two").textContent="┄┄ "+q+" · "+label(k)+" "+axis+" ("+u+")";
+ const ys=vs=>vs.map(v=>v[a]);
+ const f=ys(first), s=ys(second), d=ys(delta);
+ const high=Math.max(...f.map(Math.abs),...s.map(Math.abs));
+ const diff=Math.max(...d.map(Math.abs));
+ const path=(values,zero,scale,color,dash="")=>'<path stroke="'+color+'" stroke-dasharray="'+dash+'" d="M'+values.map((n,i)=>x(i)+','+(zero-scale*n)).join(' L')+'"/>';
+ const guides=(zero,h,top)=>[-1,0,1].map(i=>'<line x1="85" x2="923" y1="'+(zero-i*h)+'" y2="'+(zero-i*h)+'"/><text x="77" text-anchor="end" y="'+(zero-i*h+4)+'">'+(i===0?"0":fmt(i*top,top<0.01?6:3))+'</text>').join("");
+ svg.innerHTML=guides(72,56,high)+guides(202,34,diff)+
+    path(f,72,56/(high||1),"#006c73")+path(s,72,56/(high||1),"#aa590c","6 4")+
+    '<text x="85" y="157">Δ '+axis+' · '+p+' − '+q+' ('+u+')</text><text x="923" y="157" text-anchor="end">Tiempo (ms)</text>'+path(d,202,34/(diff||1),"#4653a4")+
+    [0,240,480,720,959].map(i=>'<text x="'+x(i)+'" y="257" text-anchor="middle">'+fmt(clock[i]*1000,3)+'</text>').join("")+
+    '<line id="cursor" y1="8" y2="238" style="stroke:#20324c;stroke-dasharray:3 2"/>';
+ const sample=el("sample");
+ const show=i=>{
+   const cursor=el("cursor");
+   cursor.setAttribute("x1",x(i));cursor.setAttribute("x2",x(i));
+   sample.value=i;
+   el("time").textContent=t(i)+" · "+(i+1)+" / 960";
+   el("reading").textContent=p+" "+axis+" = "+fmt(f[i])+"　"+q+" "+axis+" = "+fmt(s[i])+"　Δ (X, Y, Z) = ("+delta[i].map(n=>fmt(n)).join(" · ")+") "+u;
+ };
+ el("basis").textContent=(u==="mm"?"Desplazamientos al final de cada intervalo.":"Reacciones a mitad de cada intervalo.")+" Paso de registro de 1,25 ms. El máximo de D para esta magnitud es "+fmt(reference)+" "+u+".";
+ el("peak").onclick=()=>show(peak);
+ el("component").onclick=()=>show(argmax(d));
+ sample.oninput=()=>show(+sample.value);
+ show(peak);
+}
+for(const id of ["quantity","pair","axis"]) el(id).onchange=draw;
+draw();
+</script>
+</html>

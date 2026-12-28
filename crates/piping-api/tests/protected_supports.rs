@@ -215,3 +215,42 @@ fn exact_layout_preserves_existing_protected_rest_in_both_candidate_modes() {
         );
     }
 }
+
+#[test]
+fn a_guide_with_an_axial_stop_is_not_a_removable_rest() {
+    let mut net = line(false);
+    net["nodes"][4]["support"] = json!({"kind":"guide","clearance_m":0.003,"friction":0.0});
+    net["stressData"]["guideStops"] = json!({"5":0.0});
+    let result = call(json!({"command":"optimizeSupports","network":net}));
+    assert_eq!(result["status"], "ok", "{}", result["message"]);
+    let updated = &result["data"]["network"];
+    assert_eq!(updated["nodes"][4]["support"], net["nodes"][4]["support"]);
+    assert_eq!(updated["stressData"]["guideStops"], net["stressData"]["guideStops"]);
+    let exact = call(json!({"command":"optimizeSupportsExact","network":net,"options":{"candidates":[5]}}));
+    let message = exact["message"].as_str().unwrap();
+    assert!(message.contains("N5") && message.contains("directional restraint"), "{message}");
+}
+
+#[test]
+fn releasing_a_candidate_is_local_and_invalid_targets_block_analysis_and_exchange() {
+    use piping_stress::{design_spring_hangers, influence::sustained_influence, solve_stress, StressOptions};
+    let mut net: piping_ir::PipingNetwork = serde_json::from_value(line(false)).unwrap();
+    net.nodes[4].support = piping_ir::SupportKind::Guide { clearance_m: 0.003, friction: 0.0 };
+    net.stress_data.guide_stops.insert(5, 0.0);
+    let opts = StressOptions::default();
+    let original = net.clone();
+    sustained_influence(&net, &net.conditions[0], &opts, &[5]).unwrap();
+    let err = design_spring_hangers(&net, &[5], &opts, 0.25).unwrap_err();
+    assert!(err.contains("N5") && err.contains("directional restraint"), "{err}");
+    assert_eq!(net, original);
+
+    // The next internal contact node can have this number. It is never a user point.
+    net.stress_data.guide_stops.insert(10, 0.0);
+    for err in [
+        solve_stress(&net, &opts).unwrap_err(),
+        piping_interop::export_cii(&net, &Default::default()).unwrap_err(),
+        piping_interop::export_pcf(&net).unwrap_err(),
+    ] {
+        assert!(err.contains("guideStops") && err.contains("N10"), "{err}");
+    }
+}

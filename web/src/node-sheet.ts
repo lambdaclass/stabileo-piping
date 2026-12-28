@@ -120,8 +120,6 @@ export function inlineSupport(net: PipingNetwork, node: PipingNode, value: strin
   row[supportColumn] = labels[kind];
   const { next, errors } = inspect(node, row);
   if (errors.size) throw Error(errors.values().next().value);
-  if ("clearanceM" in node.support && "clearanceM" in next.support)
-    next.support.clearanceM = node.support.clearanceM;
   return next.support;
 }
 
@@ -155,7 +153,10 @@ function inspect(node: PipingNode, row: string[], lock?: string) {
     // Retain exact original precision, optional fields and any preset cold load.
     const changed = (j: number, value: number) => value !== Number(original[j]);
     if (kind === "guide" || kind === "lineStop") {
-      const updated = kind === s.kind ? { ...s } : { kind, clearanceM: mm / 1000, friction: mu };
+      // Guides and line stops share the same parameters. The displayed
+      // gap is rounded in mm and must not overwrite an untouched clearance.
+      const updated = s.kind === "guide" || s.kind === "lineStop"
+        ? { ...s, kind } : { kind, clearanceM: mm / 1000, friction: mu };
       if (changed(gap, mm)) updated.clearanceM = mm / 1000;
       if (changed(friction, mu)) updated.friction = mu;
       next.support = updated;

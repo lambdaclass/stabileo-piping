@@ -56,7 +56,7 @@ export function localToday(): string {
 export function isometricSheetOptions(info: ReportInfo | undefined, lineName: string): Record<string, string> {
   const or = (value: string | undefined, fallback: string) => value?.trim() || fallback;
   return {
-    title: "PIPING STRESS ISOMETRIC",
+    title: "PIPING ISOMETRIC",
     project: or(info?.project, lineName),
     client: or(info?.client, "—"),
     drawingNumber: or(info?.documentNo, "ISO-001"),

@@ -278,3 +278,201 @@ use forced collection before paste and after the tab reports the draft
 saved. They include the live worksheet and are sensitive to collection timing.
 They do not measure peak process memory. These are observations on one
 synthetic model. The test has no speed or memory acceptance threshold.
+
+### Cross-page paste and layout
+
+The worksheet now fills the destination page before resetting its scroll
+position. It also finishes updating the grid and focusing the last pasted
+cell before scrolling the preview back to its first change. This lets the
+browser lay out the two lists together. Validation and focus still complete
+during the paste event.
+
+Repeat the command above in reference, changed, changed, reference order.
+Keep the same WASM, browser, viewport and machine, and build each version
+before timing. The two runs per build below use the same 3,200-guide input
+and measurement boundaries as the correction test.
+
+| Measurement | Reference `cb6bb79` | Scroll after updating |
+|---|---:|---:|
+| Paste and final page layout, ms | 67.2 / 63.5 | 40.8 / 40.0 |
+| Median correction, ms | 2.9 / 2.9 | 2.9 / 3.0 |
+| 95th percentile correction, ms | 3.4 / 3.4 | 3.3 / 3.2 |
+| JS heap increase with saved draft, MiB | 2.62 / 2.59 | 2.62 / 1.66 |
+
+Both measured pastes finished below 50 ms on this machine. These short
+runs do not establish a latency bound or a memory saving. The separate
+Chromium test in `tests/node-sheet-ui.test.mjs` pastes 118 tags from N2
+to N119 across two pages, checks that N119 has focus inside the viewport,
+pages through the preview, edits, undoes, redoes and cancels. The saved
+network must still match the original.
+
+### Change between a guide and a line stop
+
+A guide uses lateral clearance. A line stop uses axial clearance. The preview shows the direction change and resulting gap in mm for each valid conversion, even if the gap value stays the same. Check the new direction and clearance before applying. Locks on custom restraints still apply.
+
+Filling only **Support** keeps each row's original clearance in metres and friction. The gap cell displays up to 14 significant digits in mm. Re-entering the same displayed number preserves the original value. A different number in **Gap · mm** replaces it after unit conversion. Clearing the required cell still blocks application.
+
+The Chromium test generates 132 nodes. It filters on `batch`, pastes **Line stop** at N118 and uses Shift+Down and **Fill range** through N130. All seven direction changes appear in the preview across the page boundary. Apply, save, undo and redo must preserve all stored clearances and the intervening hidden nodes exactly. The difference from rewriting rounded text can be tiny. The check concerns input fidelity and makes no claim about changes in forces.
+
+## Check the target of a directional restraint
+
+The project must assign each of these entries to a unique input node.
+Opening an invalid project leaves the current calculation available. Correct
+the source node or support type in the original project and solve again.
+An internal node created to model contact or a bend cannot receive these inputs.
+
+| Project field | Support | Input |
+|---|---|---|
+| `stressData.guideStops` | Guide | Finite axial clearance in metres, zero included |
+| `stressData.fixedDofs` | Flexible | Six booleans in X, Y, Z, RX, RY, RZ order |
+| `stressData.oneWayDofs` | Flexible | Three translation signs in X, Y, Z order. Each is −1, 0 or 1 |
+
+The browser checks these names before reading an old calculation, checks
+the target before removing unused entries and compares the requested values
+with the engine response. Use the spellings above in browser projects.
+The native reader also recognizes `stress_data`, `guide_stops`, `fixed_dofs`
+and `one_way_dofs` as input aliases and rejects two spellings of the same
+field. Earlier engines could ignore those spellings, so the browser requires
+the canonical project fields even when a saved record matches its digest.
+This check cannot reconstruct a restraint lost before a file was saved.
+Review older files against the original support schedule.
+
+Support optimization preserves these nodes. Hanger sizing and nozzle
+flexibility cannot replace a declared directional restraint. The linear
+influence study releases all restraints of a selected candidate on a
+temporary copy and retains the original model.
+
+### Public reproduction
+
+The regression adapts `rotation-bend.json` to two 0.5 m legs with a
+152.4 mm bend radius at N2. It removes the radius at the terminal node
+and the applied moment, then uses 280 °C and 7000 cycles.
+With a guide and zero axial clearance at N3 the maximum
+stress ratio is about 1.0233. Before the check, a stop referencing the absent
+N4 gave the same answer as omitting the stop, about 0.1622. The invalid
+project must now stop before a verdict. This example tests retention of
+inputs. It supplies no independent stress reference.
+
+Run `cargo test -p piping-ir --test support_targets` and
+`cargo test -p piping-api --test protected_supports`. With the current WASM
+build, run `npm run build` and
+`node --test tests/support-inputs.test.mjs tests/case-targets-ui.test.mjs`
+from `web/` to check live calculation, preview, save and reopening.
+
+## Edit rigid snubbers by axis
+
+Select the node and find **Snubbers (rigid)** in Properties. A checkbox
+controls every rigid device exactly along that plant axis in either
+direction. Multiple devices on one checkbox are identified together.
+Use Undo to restore the original directions and multiplicity. Checking
+an empty axis adds a single positive unit direction.
+
+Inclined devices and devices with entered stiffness stay listed with
+their signed XYZ direction. These vectors need not have unit length.
+Changing a checkbox leaves those records in order. A snubber can act
+in occasional or dynamic analysis at a statically free node.
+
+Project JSON uses `stressData.snubbers` keyed by original node ID. Enter
+three finite numbers in `direction` with a finite positive squared norm.
+Use `stiffnessKnM` in kN/m for a device with finite stiffness. It must be
+positive. Omit it for a rigid device. A JSON null has the same meaning
+as omission. An unknown field, including `stiffness_kn_m`, requires
+correction in the source project. A generated bend or mesh point is
+not an input node and cannot own a device.
+
+### Reproduce the occasional load checks
+
+The tests start from the public `rotation-bend` example, remove the
+terminal radius and operating moment and apply separate occasional forces
+at the free end N3. Each row is a different synthetic device arrangement.
+
+| Occasional force at N3 (N) | Model | Governing use |
+|---|---|---:|
+| (3000, 6500, 0) | One rigid X and one along (−1, −0.00004, 0) | 0.478123 |
+| (3000, 6500, 0) | Only the inclined device remains after clearing X | 1.114153 |
+| (3000, 6500, 0) | Both removed | 0.937472 |
+| (5000, 0, 0) | One device along −X with 10 kN/m | 1.289503 |
+| (5000, 0, 0) | One rigid device along −X | 0.152609 |
+
+An omitted device or stiffness could hide an overload. These are
+regressions on model fidelity. They establish neither a recommended
+device layout nor a verified manufacturer capacity. After rebuilding
+WASM and the production app, run these checks in `web/`.
+
+```sh
+node --test tests/snubber-{edit,inputs,edit-ui}.test.mjs
+```
+
+A separate `surge-support-evidence` test uses valve closure on
+`pump-to-vessel`. At free N13 it reads the signed X reaction at each
+midpoint and computes the force from the entered stiffness times the
+negative mean of the two endpoint X translations. The check covers all
+235 intervals at each of 10, 250 and 1,000 kN/m. Residuals must stay
+within one millionth of the peak force of that series. The internal
+mode comparison remains in review for all three runs.
+
+## Keep supported endpoints when deleting runs
+
+**Delete run** checks the points that would disappear with the run.
+If a point still has a support, the editor keeps the run and identifies
+the point and support in a notice. This includes spring presets and
+directional stiffness stored directly on the point, even when there is
+no separate stress data. Existing messages for case loads, movements,
+links, equipment and welds take priority.
+
+For an ordinary guide that you intend to remove, explicitly change its
+support to **Free**, review the updated reactions, then delete the end
+run. Undo once to restore the run and again to restore the guide and
+its reaction. The type locks for preset springs and flexible supports
+still apply. Revise their source model if the restraint must change.
+
+In the individual editor, replacing a line stop with a dedicated axial
+stiffness now displays the removed rate in kN/m. Undo restores the stop,
+its stiffness and its calculated reaction. Bulk editing still blocks
+this replacement.
+
+The browser test uses a variant of `rack-restraints.json` with no outlet
+demand or independent case loads. It checks E3 with a preset 67 kN/m
+spring at N4 and then with an ordinary guide. From `web/`, build and run
+`node --test tests/{terminal-support,node-editor-integrity,line-stop-input-ui}.test.mjs`.
+
+## Keep hydraulic endpoints
+
+**Delete run** also keeps any disappearing junction with a nonzero
+demand or injection, and any reservoir or tank, even with head or level
+at zero. The notice gives the point, its boundary value and units. To
+remove the condition deliberately, change **Hydraulic BC** to **Junction**
+and set **Demand** to zero. Review the resulting flows before deleting.
+Undo the extension instead if the outlet should stay at its original point.
+The editor never guesses a replacement location when deleting a run.
+
+In the public `rack-restraints.json` example, set N4 to 216 m³/h and
+extend by 3 m in X to a free N5. Appending transfers 0.06 m³/s to N5.
+The peak speed is about 3.218 m/s, above the model's 3 m/s limit.
+Deleting E4 used to erase N5's demand and produce a pass with almost no
+flow. The browser regression in `node-editor-integrity.test.mjs` checks
+the unchanged failed calculation, explicit release and deletion, undo,
+redo and recovery after reload. The signed flow and zero-head cases
+are covered separately in `terminal-support.test.mjs`.
+
+## Change hydraulic boundary units
+
+In the point inspector, selecting a different **Hydraulic BC** opens a
+dialog with the existing condition and a blank field for the new one.
+A junction uses demand in m³/h (positive outflow, negative injection).
+Reservoir head and tank level both use metres and have different
+references. Even when the unit is the same, enter a new value. A
+change from a tank also shows the diameter that will leave the model.
+Reselecting a tank in the same inspector keeps its diameter. After
+leaving that inspector use **Undo** to restore the original tank.
+
+Use **Apply & solve** or Enter to confirm. Cancel and Escape keep the
+previous value and calculation. A blank or malformed entry, overflow,
+or a nonzero flow that becomes zero on conversion to m³/s cannot replace
+the boundary. Zero remains a valid explicit demand. If the point or
+its condition changed while entering the value, reopen its inspector.
+
+The Chromium tests in `web/tests/node-editor-integrity.test.mjs` use
+the public rack example and a synthetic 3.25 m diameter tank. They cover
+cancellation, signed flow, decimal commas in the dialog, a stale selection,
+undo, and a velocity failure that must survive underflow.

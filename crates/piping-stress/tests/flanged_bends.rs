@@ -281,3 +281,105 @@ fn the_bend_is_reported_as_the_sif_source_with_its_flanged_ends() {
         assert_eq!(e.sif_source, piping_stress::SifSource::Bend { flanged_ends: n });
     }
 }
+
+fn with_count(edge: usize, count: u8) -> StressOptions {
+    StressOptions {
+        flanged_bend_ends: BTreeMap::from([(edge, count)]),
+        ..linear()
+    }
+}
+
+fn section(count: u8) -> piping_ir::StressSection {
+    let pipe = lookup_pipe(DN, SCH).unwrap();
+    serde_json::from_value(serde_json::json!({
+        "odM": pipe.od_m, "wallM": pipe.wall_m, "fluidDensityKgM3": 998.0,
+        "bendFlangedEnds": count
+    }))
+    .unwrap()
+}
+
+fn rejected(net: &PipingNetwork, opts: &StressOptions, parts: &[&str]) {
+    let error = solve_stress(net, opts).expect_err("invalid flange declaration");
+    for part in parts {
+        assert!(error.contains(part), "{error} should identify {part}");
+    }
+}
+
+#[test]
+fn flange_counts_must_fit_the_bend_and_identify_a_modeled_edge() {
+    let mut net = elbow_between(false, false, 0.10, 0.10);
+    for n in [3, 255] {
+        rejected(
+            &net,
+            &with_count(BEND_EDGE, n),
+            &["flangedBendEnds", "E3", "0, 1 or 2"],
+        );
+    }
+    rejected(
+        &net,
+        &with_count(7, 1),
+        &["flangedBendEnds", "unknown edge E7"],
+    );
+    rejected(
+        &net,
+        &with_count(2, 0),
+        &["flangedBendEnds", "E2", "modeled bend"],
+    );
+    net.stress_data.sections.insert(2, section(1));
+    rejected(&net, &linear(), &["bendFlangedEnds", "E2", "modeled bend"]);
+    net.stress_data.sections.insert(2, section(0));
+    assert_bend(&solve(&net, &linear()), 0);
+    // A radius can be present but discarded. The ordinary review stays available.
+    net.nodes[3].support = SupportKind::Anchor;
+    assert_eq!(solve(&net, &linear()).ignored_bend_nodes, [4].into());
+    rejected(
+        &net,
+        &with_count(BEND_EDGE, 1),
+        &["flangedBendEnds", "E3", "modeled bend"],
+    );
+}
+
+#[test]
+fn generated_bend_keeps_the_option_unless_a_positive_section_disagrees() {
+    let mut net = elbow_between(false, false, 0.10, 0.10);
+    net.stress_data.sections.insert(BEND_EDGE, section(0));
+    assert_bend(&solve(&net, &with_count(BEND_EDGE, 2)), 2);
+    net.stress_data.sections.insert(BEND_EDGE, section(1));
+    assert_bend(&solve(&net, &linear()), 1);
+    assert_bend(&solve(&net, &with_count(BEND_EDGE, 1)), 1);
+    for n in [0, 2] {
+        rejected(
+            &net,
+            &with_count(BEND_EDGE, n),
+            &["flangedBendEnds", "E3", "conflicts", "bendFlangedEnds"],
+        );
+    }
+    net.stress_data.sections.insert(BEND_EDGE, section(3));
+    rejected(&net, &linear(), &["bendFlangedEnds", "E3", "0, 1 or 2"]);
+}
+
+#[test]
+fn imported_bend_chord_uses_only_its_section() {
+    let mut net = elbow_between(false, false, 0.01, 0.01);
+    net.edges[2] = pipe(BEND_EDGE, 3, 4, false);
+    for n in [0, 1, 2, 3] {
+        let mut chord = section(n);
+        chord.bend_arc = Some(piping_ir::StressBendArc {
+            radius_m: R,
+            normal: [0., 0., 1.],
+            angle_rad: None,
+        });
+        net.stress_data.sections.insert(BEND_EDGE, chord);
+        if n == 3 {
+            rejected(&net, &linear(), &["bendFlangedEnds", "E3", "0, 1 or 2"]);
+            continue;
+        }
+        assert_bend(&solve(&net, &linear()), n);
+        assert_bend(&solve(&net, &with_count(BEND_EDGE, n)), n);
+        rejected(
+            &net,
+            &with_count(BEND_EDGE, (n + 1) % 3),
+            &["E3", "conflicts", "bendFlangedEnds"],
+        );
+    }
+}

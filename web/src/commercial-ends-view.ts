@@ -2,6 +2,7 @@ import {
   fittingIndex,
   factorIndex,
   bendingNote,
+  probeNotes, probeText, unitNote,
   tangentKeys,
   members,
   endCoverage,
@@ -194,8 +195,13 @@ export function showEnds(
           "strong",
           "Trial " + (f.withReportedBendingMpa === null ? "—" : fmt(f.withReportedBendingMpa) + " MPa"),
         );
+        if (probeText(f)) el(line, "span", probeText(f));
+        if (f.withUnitFactorsMpa !== undefined)
+          el(line, "span", "Unit factors " + fmt(f.withUnitFactorsMpa) + " MPa").title = unitNote;
       }
       el(detail, "p", bendingNote);
+      for (const note of probeNotes(c)) el(detail, "p", note);
+      if (c.endFactors?.some(f => f.withUnitFactorsMpa !== undefined)) el(detail, "p", unitNote);
     }
     const source = c.notes.find((n) => n.startsWith("Signed end actions"));
     if (source) el(right, "p", source);

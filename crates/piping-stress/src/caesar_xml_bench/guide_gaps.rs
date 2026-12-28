@@ -24,13 +24,6 @@ pub(super) fn read(raw: &CiiRaw) -> Result<Vec<Guide>, String> {
     if raw.z_up != Some(false) {
         return Err("The bilateral guide trial requires a confirmed Y-up export.".into());
     }
-    if raw
-        .format_warnings
-        .iter()
-        .any(|w| w.code == "ciiRestraintSkipped")
-    {
-        return Err("The bilateral guide trial cannot verify skipped restraint types.".into());
-    }
     let mm = raw
         .units
         .filter(|u| u[0].is_finite() && u[0] > 0.)

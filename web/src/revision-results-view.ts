@@ -77,6 +77,9 @@ export function resultView(
   let flips = new Map<string, Axis[]>();
   let flipError = "";
 
+  // Even detached rows are expensive to populate in a large workbench
+  // document. Fill them in a separate document and adopt them together.
+  const rowDocument = document.implementation.createHTMLDocument();
   function render() {
     const distance = !component.hidden && component.value === "distance";
     const query = filter.value.trim().toLowerCase();
@@ -95,17 +98,18 @@ export function resultView(
     if (flips.size) summary.textContent += " · " + flips.size + " with sign reversal";
     if (flipError) summary.textContent += " · sign check unavailable: " + flipError;
     if (shown.length > 500) summary.textContent += " · first 500 shown, narrow the filter";
-    body.replaceChildren();
+    const fragment = rowDocument.createDocumentFragment();
     scroll.hidden = !shown.length;
     // Keep the scale fixed when narrowing the results.
     const peak = Math.abs(rows[0]?.delta ?? 0);
     for (const result of shown.slice(0, 500)) {
-      const row = body.insertRow();
+      const row = rowDocument.createElement("tr");
+      fragment.append(row);
       const target = result.target;
       const item = row.insertCell();
       item.title = result.name ?? "";
       if (target) {
-        const focus = document.createElement("button");
+        const focus = rowDocument.createElement("button");
         focus.type = "button";
         focus.className = "btn btn-xs";
         focus.textContent = result.item;
@@ -120,7 +124,7 @@ export function resultView(
       const flipped = flips.get(result.item);
       if (flipped) {
         row.dataset.reversed = flipped.join("");
-        const badge = document.createElement("span");
+        const badge = rowDocument.createElement("span");
         badge.className = "revision-flip";
         badge.textContent = "Reverses " + flipped.map(a => a.toUpperCase()).join(", ");
         badge.title = "A global component changes sign. The magnitude can be unchanged.";
@@ -140,14 +144,15 @@ export function resultView(
       }
       if (distance) row.dataset.direction = "distance";
       else if (result.delta > 0) row.cells[3].prepend("+");
-      const track = document.createElement("div");
+      const track = rowDocument.createElement("div");
       track.className = "revision-track";
       track.setAttribute("aria-hidden", "true");
-      const bar = document.createElement("span");
+      const bar = rowDocument.createElement("span");
       bar.style.width = (peak ? (distance ? 100 : 50) * (Math.abs(result.delta) / peak) : 0) + "%";
       track.append(bar);
       chart.append(track);
     }
+    body.replaceChildren(fragment);
   }
 
   function update() {

@@ -170,6 +170,8 @@ fn register_material(
 ///   (`CO-ORDS` + `SKEY ANCH`/`REST`/`GUID`/`STOP`/`SPRG`)
 /// - `MATERIALS` catalog section at the bottom of the file
 pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
+    piping_ir::validate::validate_support_targets(net)?;
+    piping_ir::validate::validate_bend_owners(net)?;
     if !net.stress_data.inline_components.is_empty() {
         piping_ir::validate::validate_operating_cases(net)?;
     }
@@ -190,6 +192,9 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
 
     let mut incident: BTreeMap<NodeId, Vec<usize>> = BTreeMap::new();
     let mut edge_lengths: Vec<f64> = Vec::with_capacity(net.edges.len());
+    // Owners were checked above. Keep each request until its ELBOW is committed,
+    // including at terminals, tees, equipment and weighted inline components.
+    let mut pending_bends = BTreeMap::new();
 
     for (idx, edge) in net.edges.iter().enumerate() {
         let Some(&pa) = node_pos.get(&edge.from) else {
@@ -211,11 +216,26 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
             ));
         }
         let len = norm3(sub3(pb, pa));
-        if len <= 1e-6 {
+        if !len.is_finite() || len <= 1e-6 {
             return Err(format!(
                 "Edge {} between nodes {} and {} has degenerate length ({:.6} m)",
                 edge.id, edge.from, edge.to, len
             ));
+        }
+        if let EdgeKind::Pipe {
+            bend_radius_m: Some(r),
+            ..
+        } = edge.kind
+        {
+            if !r.is_finite() {
+                return Err(format!(
+                    "PCF: non-finite bend radius on E{} at N{}.",
+                    edge.id, edge.to
+                ));
+            }
+            if r > 0.0 {
+                pending_bends.insert(edge.to, (edge.id, r));
+            }
         }
         edge_lengths.push(len);
         incident.entry(edge.from).or_default().push(idx);
@@ -238,7 +258,11 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
         };
         let center = node.position;
         // Fittings inferred from the centreline must never shorten a weighted span.
-        if inc.iter().any(|&i| net.stress_data.inline_components.contains_key(&net.edges[i].id)) {
+        if inc.iter().any(|&i| {
+            net.stress_data
+                .inline_components
+                .contains_key(&net.edges[i].id)
+        }) {
             continue;
         }
 
@@ -252,24 +276,11 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
                 EdgeKind::Pipe {
                     dn: dn1,
                     schedule: sch1,
-                    bend_radius_m: br1,
                     ..
                 },
-                EdgeKind::Pipe {
-                    dn: dn2,
-                    bend_radius_m: br2,
-                    ..
-                },
+                EdgeKind::Pipe { dn: dn2, .. },
             ) = (&e1.kind, &e2.kind)
             {
-                let bend_r = if e1.to == nid && br1.is_some() {
-                    *br1
-                } else if e2.to == nid && br2.is_some() {
-                    *br2
-                } else {
-                    None
-                };
-
                 let other1 = if e1.from == nid { e1.to } else { e1.from };
                 let other2 = if e2.from == nid { e2.to } else { e2.from };
                 let v1 = sub3(node_pos[&other1], center);
@@ -280,14 +291,14 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
                 let u2 = mul3(v2, 1.0 / len2);
                 let cos_theta = dot3(u1, u2).clamp(-1.0, 1.0);
 
-                if let Some(r) = bend_r.filter(|&r| r > 0.0) {
+                if let Some(&(_, r)) = pending_bends.get(&nid) {
                     let theta = cos_theta.acos();
                     let deflection = PI - theta;
                     if deflection > 1e-3 && deflection < PI - 1e-3 {
-                        let ideal_trim = r * (0.5 * deflection).tan();
-                        let max_trim = 0.45 * len1.min(len2);
-                        let trim = ideal_trim.min(max_trim);
-                        if trim >= MIN_FITTING_TRIM_M {
+                        // PCF readers recover the radius from the tangent points. Never
+                        // shorten a tangent to make the fitting appear to fit.
+                        let trim = r * (0.5 * deflection).tan();
+                        if trim.is_finite() && trim >= MIN_FITTING_TRIM_M {
                             if e1.from == nid {
                                 trim_from[i1] = trim;
                             } else {
@@ -317,6 +328,7 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
                                 ),
                             );
 
+                            pending_bends.remove(&nid);
                             elbows.push(PendingElbow {
                                 p1: add3(center, mul3(u1, trim)),
                                 dn1: *dn1,
@@ -463,6 +475,13 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
         }
     }
 
+    if let Some((&node, &(edge, radius))) = pending_bends.iter().next() {
+        return Err(format!(
+            "PCF cannot represent the {} mm bend radius on E{edge} at N{node}. A bend needs two non-collinear pipes without inline components and a tangent of at least {} mm.",
+            fmt_mm(radius), fmt_mm(MIN_FITTING_TRIM_M)
+        ));
+    }
+
     let mut out = String::with_capacity(4096);
 
     // 1. Header section
@@ -507,6 +526,7 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
         .clone()
         .filter(|(_, e)| matches!(e.kind, EdgeKind::Pump { .. }));
     let runs = edges.filter(|(_, e)| !matches!(e.kind, EdgeKind::Pump { .. }));
+    let minimum_mm = fmt_mm(MIN_FITTING_TRIM_M);
     for (idx, edge) in pumps.chain(runs) {
         let pa = node_pos[&edge.from];
         let pb = node_pos[&edge.to];
@@ -524,11 +544,42 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
                     };
                     writeln!(out, "{kind}").unwrap();
                     for p in [pa, pb] {
-                        writeln!(out, "    END-POINT {} {} {} {}", fmt_mm(p[0]), fmt_mm(p[1]), fmt_mm(p[2]), dn).unwrap();
+                        writeln!(
+                            out,
+                            "    END-POINT {} {} {} {}",
+                            fmt_mm(p[0]),
+                            fmt_mm(p[1]),
+                            fmt_mm(p[2]),
+                            dn
+                        )
+                        .unwrap();
                     }
                     writeln!(out, "    SCHEDULE {}", sanitize_token(schedule, "40")).unwrap();
                     writeln!(out, "    WEIGHT {}", component.mass_kg).unwrap();
-                } else if norm3(sub3(p_end, p_start)) >= MIN_FITTING_TRIM_M {
+                } else {
+                    // Both end fittings are known now. A norm alone accepts a
+                    // reversed pipe when the trims cross. Check the signed length
+                    // and the actual end points at PCF coordinate precision.
+                    let remaining = len - trim_from[idx] - trim_to[idx];
+                    let start = p_start.map(fmt_mm);
+                    let end = p_end.map(fmt_mm);
+                    let delta_mm = std::array::from_fn(|i| {
+                        end[i].parse::<f64>().unwrap_or(f64::NAN)
+                            - start[i].parse::<f64>().unwrap_or(f64::NAN)
+                    });
+                    let written = dot3(delta_mm, dir) / 1000.0;
+                    if !remaining.is_finite()
+                        || !written.is_finite()
+                        || remaining < MIN_FITTING_TRIM_M
+                        || written < MIN_FITTING_TRIM_M
+                    {
+                        return Err(format!(
+                            "PCF cannot preserve PIPE E{} (N{} to N{}). Trims of {} and {} mm leave {} mm of {} mm. At least {minimum_mm} mm of straight pipe is required.",
+                            edge.id, edge.from, edge.to, fmt_mm(trim_from[idx]), fmt_mm(trim_to[idx]),
+                            fmt_mm(remaining), fmt_mm(len)
+                        ));
+                    }
+
                     let mat_slug = sanitize_token(&edge.material, "CS");
                     let mat_desc = resolve_material_desc(net, &edge.material);
                     let code = register_material(
@@ -545,21 +596,10 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
                     writeln!(
                         out,
                         "    END-POINT {} {} {} {}",
-                        fmt_mm(p_start[0]),
-                        fmt_mm(p_start[1]),
-                        fmt_mm(p_start[2]),
-                        dn
+                        start[0], start[1], start[2], dn
                     )
                     .unwrap();
-                    writeln!(
-                        out,
-                        "    END-POINT {} {} {} {}",
-                        fmt_mm(p_end[0]),
-                        fmt_mm(p_end[1]),
-                        fmt_mm(p_end[2]),
-                        dn
-                    )
-                    .unwrap();
+                    writeln!(out, "    END-POINT {} {} {} {}", end[0], end[1], end[2], dn).unwrap();
                     writeln!(out, "    ITEM-CODE {}", code).unwrap();
                 }
             }
@@ -1242,6 +1282,144 @@ mod tests {
         assert_eq!(n_guid, 1);
         assert_eq!(n_stop, 1);
         assert_eq!(n_sprg, 1);
+    }
+
+    fn set_bend(net: &mut PipingNetwork, index: usize, radius: Option<f64>) {
+        let EdgeKind::Pipe { bend_radius_m, .. } = &mut net.edges[index].kind else {
+            unreachable!()
+        };
+        *bend_radius_m = radius;
+    }
+
+    fn offset(span: f64) -> PipingNetwork {
+        let mut net = sample_branching_network();
+        net.nodes.truncate(4);
+        net.edges.truncate(3);
+        net.nodes[1].support = SupportKind::Free;
+        net.nodes[3].support = SupportKind::Anchor;
+        net.nodes[2].position = [6.0, span, 2.0];
+        net.nodes[3].position = [12.0, span, 2.0];
+        set_bend(&mut net, 0, Some(0.2525));
+        set_bend(&mut net, 1, Some(0.2525));
+        net
+    }
+
+    fn assert_preserved(net: &PipingNetwork, count: usize) {
+        let pcf = export_pcf(net).unwrap();
+        assert_eq!(
+            pcf.lines().filter(|line| *line == "PIPE").count(),
+            net.edges.len()
+        );
+        let read = import_pcf(&pcf).unwrap();
+        let radii: Vec<_> = read
+            .network
+            .edges
+            .iter()
+            .filter_map(|edge| match &edge.kind {
+                EdgeKind::Pipe { bend_radius_m, .. } => *bend_radius_m,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(radii.len(), count);
+        assert!(radii.iter().all(|r| (*r - 0.2525).abs() < 1e-4));
+    }
+
+    #[test]
+    fn pcf_uses_both_nominal_tangents_and_keeps_a_positive_pipe_record() {
+        // Overlap, touching and 1 mm left, respectively.
+        for span in [0.400, 0.505, 0.506] {
+            let message = export_pcf(&offset(span)).unwrap_err();
+            assert!(
+                message.contains("PIPE E2") && message.contains("N2 to N3"),
+                "{message}"
+            );
+        }
+        // Include a 3 mm PIPE exactly at the existing export minimum.
+        for span in [0.508, 0.520, 0.600] {
+            let mut net = offset(span);
+            assert_preserved(&net, 2);
+            net.nodes.reverse();
+            net.edges.reverse();
+            assert_preserved(&net, 2);
+        }
+
+        // A single tangent may legitimately exceed 45% of the shared run.
+        let mut net = offset(0.300);
+        net.nodes.truncate(3);
+        net.edges.truncate(2);
+        net.nodes[2].support = SupportKind::Anchor;
+        set_bend(&mut net, 1, None);
+        assert_preserved(&net, 1);
+        // The zero radius on a second incoming pipe must not hide the request.
+        net.edges[1].from = 3;
+        net.edges[1].to = 2;
+        set_bend(&mut net, 1, Some(0.0));
+        net.edges.reverse();
+        assert_preserved(&net, 1);
+    }
+
+    #[test]
+    fn pcf_counts_a_reducer_or_tee_at_the_other_end() {
+        let mut net = offset(0.300);
+        set_bend(&mut net, 1, None);
+        net.nodes[3].position = [6.0, 3.0, 2.0];
+        let EdgeKind::Pipe { dn, .. } = &mut net.edges[2].kind else {
+            unreachable!()
+        };
+        *dn = 150;
+        assert!(export_pcf(&net).unwrap_err().contains("PIPE E2"));
+        net.nodes[2].position[1] = 0.320;
+        assert!(export_pcf(&net).unwrap().contains("REDUCER-CONCENTRIC"));
+
+        let mut net = offset(0.320);
+        set_bend(&mut net, 1, None);
+        let mut branch = net.nodes[3].clone();
+        branch.id = 5;
+        branch.position[0] = 0.0;
+        net.nodes.push(branch);
+        let mut edge = net.edges[2].clone();
+        edge.id = 4;
+        edge.to = 5;
+        net.edges.push(edge);
+        assert!(export_pcf(&net).unwrap_err().contains("PIPE E2"));
+        for node in &mut net.nodes[2..] {
+            node.position[1] = 0.400;
+        }
+        assert!(export_pcf(&net).unwrap().lines().any(|line| line == "TEE"));
+    }
+
+    #[test]
+    fn pcf_refuses_to_drop_declared_bends() {
+        let mut terminal = offset(0.6);
+        set_bend(&mut terminal, 2, Some(0.2));
+        let mut tee = sample_branching_network();
+        set_bend(&mut tee, 0, Some(0.2));
+        let mut inline = offset(0.6);
+        set_bend(&mut inline, 1, None);
+        inline.stress_data.inline_components.insert(
+            2,
+            piping_ir::model::InlineComponent {
+                kind: piping_ir::model::InlineKind::Flange,
+                mass_kg: 10.0,
+            },
+        );
+        let mut collinear = offset(0.6);
+        collinear.nodes[2].position = [7.0, 0.0, 2.0];
+        let mut tiny = offset(0.6);
+        set_bend(&mut tiny, 0, Some(0.001));
+        for (net, node) in [
+            (terminal, 4),
+            (tee, 2),
+            (inline, 2),
+            (collinear, 2),
+            (tiny, 2),
+        ] {
+            let message = export_pcf(&net).unwrap_err();
+            assert!(
+                message.contains("bend radius") && message.contains(&format!("N{node}")),
+                "{message}"
+            );
+        }
     }
 
     #[test]

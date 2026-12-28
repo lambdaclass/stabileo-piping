@@ -1,3 +1,4 @@
+import { diagnosticColumns, diagnosticValues } from "./surge-diagnostics.ts";
 import { massColumns, massValues } from "./surge-mass.ts";
 import { stressIssues, stressVerified, traceColumns, traceValues, type SurgeTrace } from "./surge-trace.ts";
 import { sha256Hex } from "./offline/snapshot.ts";
@@ -66,11 +67,11 @@ export function supportHistoryCsv(row:Reaction,side:LoadSide,data:Data,trace:Sur
   const count=index===undefined ? n : 1;
   if (index!==undefined && (!Number.isSafeInteger(index) || index<0 || index>=n)) throw Error("Invalid sample index.");
   const lines=["node_id,sample,time_s,fx_kn,fy_kn,fz_kn,mx_knm,my_knm,mz_knm,load_side,axes,scope,clock,full_modes,"+
-    "history_rows,export_rows,hydraulic_pass,column_separation,separation_time_s,stress_verified,stress_issues,load_mode_check,review_only,"+traceColumns+","+massColumns];
+    "history_rows,export_rows,hydraulic_pass,column_separation,separation_time_s,stress_verified,stress_issues,load_mode_check,review_only,"+traceColumns+","+massColumns+","+diagnosticColumns];
   const common=[side,"plantXYZ","dynamicOnly","midpoint",Array.isArray(h.frequenciesHz)?h.frequenciesHz.length:"",
     n,count,data.pass===true,!!sep && Object.keys(sep).length>0,Number.isFinite(sep?.timeS)?sep?.timeS:"",
     stressVerified(h),textCell(stressIssues(h)),
-    check==="review"||check==="withinThreshold"||check==="notCompared"?check:"unknown",true,traceValues(trace),massValues(h.modalMass)].join(",");
+    check==="review"||check==="withinThreshold"||check==="notCompared"?check:"unknown",true,traceValues(trace),massValues(h.modalMass),diagnosticValues(h.modalDiagnostics)].join(",");
   for (let i=index??0; i<(index??0)+count; i++)
     lines.push([row.nodeId,i+1,row.timesS[i],...signedReaction(row,i,side),common].join(","));
   return lines.join("\r\n")+"\r\n";

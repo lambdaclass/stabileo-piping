@@ -4,11 +4,10 @@ import json
 import unittest
 
 from check_loads import check_request, inspect
-from test_check_loads import sample
 from test_check_support_history import check
 from test_expected_run import record, sample_digest
 from test_modal_mass import field, MASS
-from test_run_settings import request, recordings
+from test_run_settings import recordings, request, sample
 
 
 class SupportVerdictTest(unittest.TestCase):

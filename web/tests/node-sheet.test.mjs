@@ -156,3 +156,27 @@ test("fixing a support typo never replaces an explicit blank with a numeric defa
   assert.throws(() => sheet.apply(filled), /Gap/);
   assert.deepEqual(paste(sheet,rows,0,4,"Guide").get(10).slice(5),["3","0.3",""]);
 });
+
+test("a filtered type-only fill keeps exact clearances when crossing a page", () => {
+  for (const [from,to,label] of [["guide","lineStop","Line stop"],["lineStop","guide","Guide"]]) {
+    const net = example();
+    for (const n of net.nodes) n.support.kind = from;
+    const before = structuredClone(net), sheet = nodeWorksheet(net);
+    const rows = net.nodes.filter((_, i) => i % 2);
+    const one = paste(sheet, rows, 58, 4, label);
+    const all = sheet.write(rows, one, pipeRange(58, 4, 62, 4));
+    const changed = paste(sheet, rows, 60, 5, "2.5", all);
+    for (const draft of [all, one, all, changed]) {
+      const expected = structuredClone(before);
+      const targets = rows.slice(58, draft === one ? 59 : 63);
+      for (const target of targets) {
+        const support = expected.nodes.find(n => n.id === target.id).support;
+        support.kind = to;
+        if (draft === changed && target === rows[60]) support.clearanceM = 0.0025;
+        assert.deepEqual(sheet.preview(draft).changes.get(target.id).support, support);
+      }
+      assert.deepEqual(sheet.apply(draft), expected);
+    }
+    assert.deepEqual(net, before);
+  }
+});

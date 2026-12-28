@@ -98,7 +98,7 @@ export function readInput(xml) {
         to: num(a.TO_NODE),
         rigid: children.some((c) => c.name === "RIGID"),
         delta: delta.map((k) => num(a[k]) ?? 0),
-        bend: b ? [1, 2, 3].map((i) => ({ node: num(b[`NODE${i}`]), angle: Number(b[`ANGLE${i}`]) }))
+        bend: b ? [1, 2, 3].map((i) => ({ node: num(b[`NODE${i}`]), angle: num(b[`ANGLE${i}`]) ?? 0 }))
           .filter((s) => s.node > 0) : null,
       });
       let block = 0;
@@ -262,7 +262,7 @@ export function readOutput(xml) {
 
 /** Median axial stretch over the closed-end pressure strain, in weight and pressure cases of the export.
  *  It observes one reference option: about 1 with pressure elongation, about 0 without it. */
-export function pressureStretch(input, cases) {
+export function pressureStretch(input, cases, surviving) {
   const bends = new Set(input.elements.filter((e) => e.bend).map((e) => e.to)),
     ratios = [];
   for (const c of cases) {
@@ -279,7 +279,11 @@ export function pressureStretch(input, cases) {
         b = c.motion.get(e.to),
         l = norm(e.delta),
         p = e[`PRESSURE${t.P[0]}`];
-      if (e.bend || e.rigid || bends.has(e.from) || !a || !b || !(p > 0) || !(l > 10 * e.DIAMETER)) continue;
+      // A reversed straight span has the same virtual corner. Neither end
+      // can supply motion if absorbed by a tangent during import.
+      if (e.bend || e.rigid || bends.has(e.from) || bends.has(e.to)) continue;
+      if (surviving && (!surviving.has(e.from) || !surviving.has(e.to))) continue;
+      if (!a || !b || !(p > 0) || !(l > 10 * e.DIAMETER)) continue;
       const D = e.DIAMETER,
         d = D - 2 * e.WALL_THICK;
       const strain = ((1 - 2 * (e.POISSONS ?? 0.292)) * p * d * d) / ((D * D - d * d) * e.MODULUS);

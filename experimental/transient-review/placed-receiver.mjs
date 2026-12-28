@@ -157,6 +157,15 @@ function modalEvidence(reported) {
   return { reported, reviewRequired };
 }
 const modalDiagnostics = modalEvidence(run.resolved?.modalDiagnostics);
+const hasDiagnosticColumns = "modal_diagnostics_columns" in run;
+need(!hasDiagnosticColumns || (run.modal_diagnostics_columns === true &&
+  run.resolved?.modalDiagnostics !== undefined), "invalid modal_diagnostics_columns marker");
+// The earlier run-only field cannot clear review without a CSV cross-check.
+if (!hasDiagnosticColumns) modalDiagnostics.reviewRequired = true;
+const d = modalDiagnostics.reported;
+const diagnosticColumns = ["modal_null_mode_count", "modal_finite_spectrum_reported", "modal_solver_diagnostics"];
+const diagnosticCells = d === null ? ["", "", ""] : [String(d.nullModeCount), String(d.finiteSpectrumReported),
+  d.solver.map(row => row.code + ":" + row.severity).join("|")];
 // The saved CSV contains support reactions, not damper forces. Only the
 // retained run can say which damper axes are represented by the modal bases.
 function damperEvidence() {
@@ -219,11 +228,12 @@ need(header.filter(key => key.startsWith("modal_mass_")).length === (hasMassColu
   "unexpected number of modal mass columns");
 const suffix = ["run_id", "network_sha256", "condition_id", "event", "event_edge_id"];
 if (hasMassColumns) suffix.push(...massColumns);
+if (hasDiagnosticColumns) suffix.push(...diagnosticColumns);
 need(header.slice(0, 13).join() === "node_id,sample,time_s,fx_kn,fy_kn,fz_kn,mx_knm,my_knm,mz_knm,load_side,axes,scope,clock" &&
   header.slice(13).join() === "full_modes,history_rows,export_rows,hydraulic_pass,column_separation,separation_time_s," +
     "stress_verified,stress_issues,load_mode_check,review_only," + suffix.join(), "unexpected history.csv columns");
 const col = Object.fromEntries(header.map((name, index) => [name, index]));
-const massStart = header.length - massKeys.length;
+const massStart = col.modal_mass_x;
 function matchesMass(cell, key) {
   if (mass == null) return cell === "";
   // Empty cells and nonzero decimals that underflow to zero must not stand
@@ -346,6 +356,8 @@ const plant = lines.map((line, i) => {
   need(c.length === header.length && c[col.condition_id] === trace.condition, "unexpected columns or condition");
   if (hasMassColumns) need(massKeys.every((key, j) => matchesMass(c[massStart + j], key)),
     "history.csv row " + (i + 1) + " has inconsistent modal mass");
+  if (hasDiagnosticColumns) need(diagnosticColumns.every((key, j) => c[col[key]] === diagnosticCells[j]),
+    "history.csv row " + (i + 1) + " has inconsistent modal diagnostics");
   need(c.slice(2, 9).every(decimal), "missing or invalid numeric field");
   need(c.slice(col.full_modes, col.run_id).every((v, j) => v === first[col.full_modes + j]),
     "history.csv row " + (i + 1) + " has inconsistent support checks");

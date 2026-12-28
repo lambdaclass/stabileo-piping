@@ -81,6 +81,9 @@ pub struct PipeModeSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModalAnalysisResult {
+    /// Diagnostics of the retained basis. Missing in legacy summaries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modal_diagnostics: Option<transient::ModalDiagnostics>,
     /// Optional display geometry, excluded from spectrum and transient summaries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape_mesh: Option<ShapeMesh>,
@@ -945,6 +948,7 @@ fn summarize_modal(
     }
 
     ModalAnalysisResult {
+        modal_diagnostics: Some(transient::ModalDiagnostics::from(raw)),
         shape_mesh: None,
         span_mesh_limited,
         modes,

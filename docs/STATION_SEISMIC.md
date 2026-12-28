@@ -96,3 +96,19 @@ The function throws on unsupported input or a failed check. It accepts one opera
 - Steel, equipment and foundations do not move. Floor amplification and relative support motion are missing.
 - The engine omits bending rotary inertia, which can overestimate bending frequencies.
 - Pipe stress, nozzles, supports and steel are not checked. Nothing here approves design, fabrication or construction.
+
+## Diagnostics by basis
+
+The station panel, JSON, command line and operating report identify five
+extractions. The 130-mode run supplies the cumulative mass. The 60- and
+90-mode runs for X and for Y supply the two horizontal refinement checks.
+Each row has its own solver record. The 90% target applies to X and Y.
+The reported 61.5% in Z is informational for this horizontal study. There
+is no vertical excitation.
+
+An excluded zero-frequency mode, a solver error or an unavailable record
+flags the affected basis for review. Solver warning codes and the finite
+spectrum notice remain visible even when the refinement columns say
+*Converged*. A code such as `KnownIssue` can cover several warnings. Read
+the detailed warnings before interpreting the amplitudes. The whole
+study stays on hold, including when both horizontal masses meet the target.

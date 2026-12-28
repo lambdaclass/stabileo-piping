@@ -1,3 +1,4 @@
+import { ReportViews } from "./report-views.ts";
 import type { ColorProperty, DrawingView, PipingViewer3D } from "./viewer3d.ts";
 import type { CutBox } from "./section-box.ts";
 import type { PipingNetwork, Vec3 } from "./types.ts";
@@ -12,7 +13,11 @@ export class ViewReview {
   private readonly list = el("saved-views") as HTMLSelectElement;
   private factor = 1;
 
-  constructor(private viewer: PipingViewer3D, private sync: (property?: ColorProperty) => void) {
+  readonly report: ReportViews;
+
+  constructor(private viewer: PipingViewer3D, private sync: (property?: ColorProperty) => void,
+    revision: () => string | undefined) {
+    this.report = new ReportViews(viewer, () => [this.list.value, this.views.get(this.list.value)], revision);
     const status = (message: string) => { el("view-message").textContent = message; };
     const fields = el("cut-fields");
     for (const [key, label] of [["center","Centre"],["size","Size"],["degrees","Rotate °"]]) {
@@ -85,6 +90,7 @@ export class ViewReview {
       status(warnings.length ? warnings.join(" ")+" Load the original reference separately." : "View restored.");
     };
     el("view-delete").onclick = () => {
+      this.report.remove(this.list.value);
       this.views.delete(this.list.value);
       this.persist();
     };
@@ -142,7 +148,7 @@ export class ViewReview {
 
   private renderList() {
     this.list.replaceChildren(...[...this.views.keys()].map(name => new Option(name,name)));
-    for (const id of ["saved-views","view-open","view-delete"]) el(id).toggleAttribute("disabled", !this.views.size);
+    for (const id of ["saved-views","view-open","view-delete","view-attach"]) el(id).toggleAttribute("disabled", !this.views.size);
   }
 
   private persist(name?: string) {

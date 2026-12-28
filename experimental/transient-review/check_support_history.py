@@ -11,7 +11,8 @@ import re
 import struct
 import sys
 
-from check_loads import MASS_COLUMNS, MassColumns, check_request, modal_evidence, unique_keys, valid_history_issues
+from check_loads import (DIAGNOSTIC_COLUMNS, MASS_COLUMNS, ModalColumns, check_request,
+                         modal_evidence, unique_keys, valid_history_issues)
 
 HEADER = ("node_id sample time_s fx_kn fy_kn fz_kn mx_knm my_knm mz_knm load_side axes scope "
           "clock full_modes history_rows export_rows hydraulic_pass column_separation separation_time_s "
@@ -95,7 +96,8 @@ def retained(stream, node):
 def rows(stream):
     reader = csv.reader(stream, strict=True)
     header = next(reader, None)
-    require(header in (HEADER, HEADER + MASS_COLUMNS), "invalid history schema or units")
+    require(header in (HEADER, HEADER + MASS_COLUMNS, HEADER + DIAGNOSTIC_COLUMNS,
+                       HEADER + MASS_COLUMNS + DIAGNOSTIC_COLUMNS), "invalid history schema or units")
     for cells in reader:
         require(len(cells) == len(header), "ragged history")
         yield dict(zip(header, cells))
@@ -104,7 +106,7 @@ def rows(stream):
 def inspect(expected_run, history, side, node, sample=None):
     require(side in SIDES and count(node), "invalid expected side or node")
     r, h = retained(expected_run, node)
-    mass = MassColumns(r)
+    mass = ModalColumns(r)
     flags, total = r["hydraulics"], h["rows"]
     expected = dict(node_id=str(node), load_side=side, axes="plantXYZ", scope="dynamicOnly", clock="midpoint",
                     full_modes=str(h["full_modes"]), history_rows=str(total), export_rows=str(total),

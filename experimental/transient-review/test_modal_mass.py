@@ -10,14 +10,15 @@ import unittest
 from check_loads import inspect
 from check_support_history import main as history_main
 from compare_measurements import compare, main as field_main
-from test_check_loads import TRACE, export, sample, timeline
+from test_check_loads import TRACE, export, timeline as legacy_timeline
 from test_check_support_history import check
 from test_compare_measurements import contract, measurement
 from test_expected_run import record
-from test_run_settings import recordings, request
+from test_run_settings import recordings, request, sample, timeline
 
 
 MASS = dict(x=.9, y=.95, z=1, target=.9)
+LEGACY_GRID = legacy_timeline().getvalue().replace(",0.6,", ",0.8,")
 GRID = timeline().getvalue().replace(",0.6,", ",0.8,")
 OBSERVED = measurement([(0, .1), (.8, -.2)])
 TERMS = contract(run_id=TRACE["run_id"], network_sha256=TRACE["network_sha256"], probe_node_id=7, samples=2)
@@ -73,7 +74,7 @@ class ModalMassTest(unittest.TestCase):
                     self.assertEqual(report["modal_mass_check"], "unknown")
                     self.assertTrue(report["review_required"])
         # Older records without settings remain readable on the new CLI path.
-        result, points = compare(GRID, OBSERVED, TERMS, record().getvalue())
+        result, points = compare(LEGACY_GRID, OBSERVED, TERMS, record().getvalue())
         self.assertEqual(points, compare(GRID, OBSERVED, TERMS)[1])
         self.assertTrue(result["review_required"])
 

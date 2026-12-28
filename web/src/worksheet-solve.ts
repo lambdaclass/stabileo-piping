@@ -1,8 +1,11 @@
+import type { SheetInputs } from "./support-sheets.ts";
+import type { SupportSheets } from "./reports.ts";
 import type { ImportSolveResult, TimedBundleResult } from "./engine.ts";
 import type { PipingNetwork } from "./types.ts";
 import type { ReportInfo } from "./report-info.ts";
 
 export type SolveRequest =
+  | ({kind:"sheets"} & SheetInputs)
   | {kind:"worksheet"; network:PipingNetwork}
   | {kind:"console"; network:{nodes:unknown[];edges:unknown[]}}
   | {kind:"restore"|"revision"|"edit"; network:PipingNetwork; importFormat?:string}
@@ -33,7 +36,12 @@ export function solveStoredInputs(kind:"restore"|"revision"|"edit", network:Pipi
   return run<TimedBundleResult & {solveError?:string}>({kind,network,importFormat},signal);
 }
 
+export function prepareSheets(inputs:SheetInputs, signal:AbortSignal) {
+  return run<SupportSheets>({kind:"sheets", ...inputs}, signal);
+}
+
 const messages = {
+  sheets: ["Preparing support loads…", "Calculating all conditions for this report. Stop to cancel the export.", "Stop export"],
   console: ["Checking returned network…", "The current model and undo history stay unchanged until you apply the checked revision.", "Stop check"],
   worksheet: ["Solving worksheet…", "The current model is unchanged. Stop to return to your draft.", "Stop calculation"],
   import: ["Importing and solving…", "Your current project and undo history stay intact until the import finishes.", "Stop import"],
@@ -44,7 +52,7 @@ const messages = {
 
 // A modal keeps the original project, undo stack and drafts intact until the
 // caller has checked the revision and accepted the complete worker response.
-function run<T extends TimedBundleResult>(job:SolveRequest, signal?:AbortSignal):Promise<T|undefined> {
+function run<T extends TimedBundleResult | SupportSheets>(job:SolveRequest, signal?:AbortSignal):Promise<T|undefined> {
   if (signal?.aborted) return Promise.resolve(undefined);
   return new Promise((resolve,reject)=>{
     const importing = job.kind === "import";
@@ -89,13 +97,25 @@ function run<T extends TimedBundleResult>(job:SolveRequest, signal?:AbortSignal)
     }
     const fail=()=>finish(undefined,Error(importing ? "Import interrupted. The current project is unchanged. Retry opening the file."
       : "Calculation interrupted. Check the engine and retry."));
-    worker.onerror=event=>{ event.preventDefault();fail(); };
+    worker.onerror=event=>{
+      event.preventDefault();
+      if (job.kind === "sheets") finish(undefined, Error("Support load worker interrupted. Check the engine and retry the export."));
+      else fail();
+    };
     worker.onmessageerror=fail;
     worker.onmessage=({data})=>{
       if (data?.stage==="reading") title.textContent="Reading file…";
       else if (data?.stage==="solving") title.textContent=importing && job.preview ? "Reading saved results…"
         : importing && job.reducerElements?.length ? "Solving with selected reducers…" : progress;
       else if (data?.error) finish(undefined,Error(data.error));
+      else if (job.kind==="sheets") {
+        const result:SupportSheets = data?.result;
+        const conditions = job.network.conditions;
+        if (Array.isArray(result?.sheets) && result.sheets.length === Math.max(1, conditions.length)
+          && result.sheets.every((s,i) => s?.conditionId === (conditions.length ? conditions[i].id : "DEFAULT") && Array.isArray(s?.supports) && Array.isArray(s?.cases))
+          && (result.sheets.length === 1 || result.envelope || result.envelopeStatus)) finish(data.result);
+        else finish(undefined, Error("Incomplete support sheets or unexpected operating conditions. Retry the export."));
+      }
       else if (data?.result?.bundle?.network && data.result.bundle.evaluation && Number.isFinite(data.result.solveMs) &&
         (!importing || (typeof data.result.format==="string" && Array.isArray(data.result.warnings)))) finish(data.result);
       else fail();

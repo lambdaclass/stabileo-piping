@@ -1,0 +1,49 @@
+{
+  "static": {
+    "forceResidualN": 1.0488088484353103e-05,
+    "momentResidualNm": 0.00014110000921236415
+  },
+  "reference": {
+    "finalWorkJ": 0.24162036760600997,
+    "relativeEnergyResidual": 1.4372549187747238e-06,
+    "freeEnergyRangeOverFinalWork": 1.4452005882036714e-06,
+    "anchorPrintDiscrepancyN": 0.008881880431393109,
+    "springLawDiscrepancyN": 2.83019434001258e-05
+  },
+  "coarse": {
+    "finalWorkJ": 0.2409178527810918,
+    "relativeEnergyResidual": 1.5016427629066605e-06,
+    "freeEnergyRangeOverFinalWork": 1.5130081158534345e-06,
+    "anchorPrintDiscrepancyN": 0.009851441975804232,
+    "springLawDiscrepancyN": 2.8301943395088952e-05
+  },
+  "largerStep": {
+    "finalWorkJ": 0.24160329296213853,
+    "relativeEnergyResidual": 2.751322419188419e-06,
+    "freeEnergyRangeOverFinalWork": 2.7268329616865565e-06,
+    "anchorPrintDiscrepancyN": 0.00869573458661695,
+    "springLawDiscrepancyN": 2.8301943395104642e-05
+  },
+  "meshChange": {
+    "N1_forceKn": 0.015544172648741415,
+    "N4_forceKn": 0.004677227766448551,
+    "N8_forceKn": 0.011792797108963634,
+    "N1_momentKnm": 0.00970717311952181,
+    "N8_momentKnm": 0.006351849674312344,
+    "N3_translationM": 0.010779389634629401,
+    "N4_translationM": 0.004671570045561605,
+    "N5_translationM": 0.004922020219164856,
+    "N6_translationM": 0.004411888141669208
+  },
+  "stepChangeAtEndpoints": {
+    "N1_forceKn": 0.005685290906337736,
+    "N4_forceKn": 0.00011087931729292363,
+    "N8_forceKn": 0.005218844961124077,
+    "N1_momentKnm": 0.0012771023667636407,
+    "N8_momentKnm": 0.0007225995004311384,
+    "N3_translationM": 0.00013291326512429507,
+    "N4_translationM": 0.0001513984451667477,
+    "N5_translationM": 4.624401131401521e-05,
+    "N6_translationM": 8.991105676361033e-05
+  }
+}

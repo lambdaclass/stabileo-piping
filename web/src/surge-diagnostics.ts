@@ -39,3 +39,13 @@ export function modalDiagnosticsSummary(value:unknown) {
     warning:reasons.length ? "Review modal basis · "+reasons.join(" · ") : ""
   };
 }
+
+// Keep solver order. The validated codes cannot include CSV delimiters,
+// colons or pipes. Three blanks denote absent evidence, not a clean solve.
+export const diagnosticColumns = "modal_null_mode_count,modal_finite_spectrum_reported,modal_solver_diagnostics";
+export function diagnosticValues(value: unknown): string {
+  const d = readModalDiagnostics(value);
+  if (!d) return ",,";
+  const entries = d.solver.map(s => s.code + ":" + s.severity).join("|");
+  return [d.nullModeCount, d.finiteSpectrumReported, entries].join(",");
+}

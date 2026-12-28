@@ -65,7 +65,7 @@ interface Port { tag: string; name: string; node: number; pump?: number }
 
 /** Same global frame for both families. Never reconstruct from an enveloped
  * reaction, a pump-local API component or a missing result. */
-export function nozzleSchedule(bundle: PipingBundle, u: Units, vessels: ReadonlyMap<number, string>): ReportTable {
+export function* nozzleRows(bundle: PipingBundle, vessels: ReadonlyMap<number, string>) {
   const { network } = bundle;
   const ports: Port[] = [];
   for (const edge of network.edges) {
@@ -79,17 +79,25 @@ export function nozzleSchedule(bundle: PipingBundle, u: Units, vessels: Readonly
     if (tag) ports.push({ tag, name: "Vessel", node: node.id });
   }
 
-  const rows: Cell[][] = [];
+  if (!ports.length) return;
   const cases = nozzleCases(bundle);
   for (const port of ports) {
     for (const {id, repeat, label, note, geometryNote, load} of cases(port.node, port.pump)) {
       const review = [note, geometryNote].filter(Boolean).join(" · ");
-      const values = [load?.fx, load?.fy, load?.fz, load?.mx, load?.my, load?.mz];
-      rows.push([{ text: port.tag }, { text: port.name }, { text: "N" + port.node, nozzleNode: port.node },
-        { text: id }, { text: label }, { text: repeat ? "μ = 0" : "Model" },
-        ...values.map((v, i) => ({ text: load ? u.fmt(i < 3 ? "force" : "moment", v, 4) : "—" })),
-        { text: review || "—", tone: review ? "warn" : "muted" }]);
+      yield { port, id, label, friction: repeat ? "μ = 0" : "Model", review, load };
     }
+  }
+}
+
+export function nozzleSchedule(bundle: PipingBundle, u: Units, vessels: ReadonlyMap<number, string>): ReportTable {
+  const { network } = bundle;
+  const rows: Cell[][] = [];
+  for (const { port, id, label, friction, review, load } of nozzleRows(bundle, vessels)) {
+    const values = [load?.fx, load?.fy, load?.fz, load?.mx, load?.my, load?.mz];
+    rows.push([{ text: port.tag }, { text: port.name }, { text: "N" + port.node, nozzleNode: port.node },
+      { text: id }, { text: label }, { text: friction },
+      ...values.map((v, i) => ({ text: load ? u.fmt(i < 3 ? "force" : "moment", v, 4) : "—" })),
+      { text: review || "—", tone: review ? "warn" : "muted" }]);
   }
   const hasNotes = rows.some(row => row.at(-1)?.tone === "warn");
   if (!hasNotes) for (const row of rows) row.pop();

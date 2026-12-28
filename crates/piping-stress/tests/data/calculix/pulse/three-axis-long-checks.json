@@ -1,0 +1,79 @@
+{
+  "static": {
+    "forceResidualN": 1.0488088484353103e-05,
+    "momentResidualNm": 0.00014110000921236415
+  },
+  "reference": {
+    "finalWorkJ": 0.24162036760600997,
+    "relativeEnergyResidual": 4.4161751113821645e-06,
+    "freeEnergyRangeOverFinalWork": 5.991259689288733e-06,
+    "anchorPrintDiscrepancyN": 0.010240723851034651,
+    "springLawDiscrepancyN": 2.8913664593274794e-05
+  },
+  "coarse": {
+    "finalWorkJ": 0.2409178527810918,
+    "relativeEnergyResidual": 4.433653761319797e-06,
+    "freeEnergyRangeOverFinalWork": 6.00121690544518e-06,
+    "anchorPrintDiscrepancyN": 0.010398693379484424,
+    "springLawDiscrepancyN": 2.8913664588359865e-05
+  },
+  "largerStep": {
+    "finalWorkJ": 0.24160329296213853,
+    "relativeEnergyResidual": 8.583647447222995e-06,
+    "freeEnergyRangeOverFinalWork": 1.1467484029010329e-05,
+    "anchorPrintDiscrepancyN": 0.013371223766219596,
+    "springLawDiscrepancyN": 2.8722813236241126e-05
+  },
+  "frequenciesHz": [
+    1.351607,
+    1.928604,
+    2.225607,
+    2.74339,
+    3.179003,
+    7.288831,
+    7.358173,
+    9.534487
+  ],
+  "coarseFrequenciesHz": [
+    1.352973,
+    1.930349,
+    2.226681,
+    2.754346,
+    3.190903,
+    7.300066,
+    7.36696,
+    9.549887
+  ],
+  "freeCycles": 1.32457486,
+  "momentum": {
+    "massKg": 628.082026300769,
+    "maxImpulseNs": 11.781419832259107,
+    "maxImpulseErrorNs": 0.00010683568036615456,
+    "relativeImpulseError": 9.068149839938998e-06,
+    "maxAngularImpulseNms": 96.08404380501612,
+    "maxOrbitalErrorNms": 0.019081325955968825,
+    "relativeOrbitalError": 0.00019858995521348648
+  },
+  "meshChange": {
+    "N1_forceKn": 0.07682355781838661,
+    "N4_forceKn": 0.03311613348626915,
+    "N8_forceKn": 0.056563684288443876,
+    "N1_momentKnm": 0.038949751697627905,
+    "N8_momentKnm": 0.03480597149636112,
+    "N3_translationM": 0.01701980139799452,
+    "N4_translationM": 0.037499737592603555,
+    "N5_translationM": 0.025265993057631286,
+    "N6_translationM": 0.0195606345191045
+  },
+  "stepChangeAtEndpoints": {
+    "N1_forceKn": 0.015442502783086405,
+    "N4_forceKn": 0.0008344964553764625,
+    "N8_forceKn": 0.008569664216632742,
+    "N1_momentKnm": 0.004858737687584696,
+    "N8_momentKnm": 0.003123053617423773,
+    "N3_translationM": 0.0003418219501289537,
+    "N4_translationM": 0.0009539873761996812,
+    "N5_translationM": 0.0004179015758148253,
+    "N6_translationM": 0.0004111901273591846
+  }
+}

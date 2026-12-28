@@ -1,10 +1,10 @@
 import { meshEvidence, meshSummary } from "./surge-mesh.ts";
 import { sha256Hex } from "./offline/snapshot.ts";
-import { modalDiagnosticsSummary } from "./surge-diagnostics.ts";
+import { diagnosticColumns, diagnosticValues, modalDiagnosticsSummary } from "./surge-diagnostics.ts";
 import { recordingNote } from "./surge-recording.ts";
 import { nozzleBendNote } from "./nozzle-schedule.ts";
 import { ignoredBendEvidence, type PipingNetwork } from "./types.ts";
-import { modalCoverage, modalVerdict } from "./modal-coverage.ts";
+import { modalCoverage, modalVerdict, type ModalBasis } from "./modal-coverage.ts";
 import { projectionWarning, type DamperMotion, type DamperSetting } from "./surge-dampers.ts";
 import { massColumns, massSummary, massValues } from "./surge-mass.ts";
 import { stressIssues, stressVerified, traceColumns, traceValues, type SurgeRun, type SurgeTrace } from "./surge-trace.ts";
@@ -422,7 +422,7 @@ export function surgeChart(out: HTMLElement, times: number[], series: { label: s
 type DownloadText = (name: string, content: string, mime: string) => void;
 
 // Repeat scope on every exported row so subsets retain the same diagnostics.
-const reviewColumns = traceColumns + ",export_rows,network_peak_stress_ratio,stress_verified,stress_issues,load_mode_check," + massColumns;
+const reviewColumns = traceColumns + ",export_rows,network_peak_stress_ratio,stress_verified,stress_issues,load_mode_check," + massColumns + "," + diagnosticColumns;
 function peakRatio(h: RecordData): number | null {
   const ratios = h.governingRatio;
   return Array.isArray(ratios) && ratios.length && ratios.every(r => Number.isFinite(r) && r >= 0)
@@ -430,17 +430,17 @@ function peakRatio(h: RecordData): number | null {
 }
 function reviewValues(h: RecordData, check: unknown, trace: SurgeTrace, count: number): string {
   const comparison = check === "review" || check === "withinThreshold" || check === "notCompared" ? check : "unknown";
-  return [traceValues(trace), count, peakRatio(h), stressVerified(h), stressIssues(h), comparison, massValues(h.modalMass)].join(",");
+  return [traceValues(trace), count, peakRatio(h), stressVerified(h), stressIssues(h), comparison, massValues(h.modalMass), diagnosticValues(h.modalDiagnostics)].join(",");
 }
 
 // The receiver can keep this small record separately from the CSVs. No model
 // geometry, input files, raw warning text or project paths are included.
-function runRecord(data: RecordData, h: RecordData, trace: SurgeTrace, run?: SurgeRun) {
+function runRecord(data: RecordData, h: RecordData, trace: SurgeTrace, run: SurgeRun) {
   const comparisons = reactionDifferences(h);
   const devices = (h.damperSummaries ?? []) as DeviceSummary[];
   const sep = record(data.columnSeparation);
   return {
-    format: "piping-load-review/v1", modal_mass_columns: true, run_id: trace.run, network_sha256: trace.revision,
+    format: "piping-load-review/v1", modal_mass_columns: true, modal_diagnostics_columns: true, run_id: trace.run, network_sha256: trace.revision,
     condition_id: spreadsheetText(trace.condition), event: trace.event, event_edge_id: trace.edge,
     stress_verified: stressVerified(h), stress_issues: stressIssues(h), network_peak_stress_ratio: peakRatio(h),
     structural_warning_count: Array.isArray(h.warnings) ? h.warnings.length : 0,
@@ -450,7 +450,7 @@ function runRecord(data: RecordData, h: RecordData, trace: SurgeTrace, run?: Sur
     ...run,
     ...(data.liquidBasis ? { liquid_basis: data.liquidBasis } : {}),
     ...(data.frozenLiquid ? { frozen_liquid: data.frozenLiquid } : {}),
-    ...supportRecords(data,h,run?.requested_supports),
+    ...supportRecords(data,h,run.requested_supports),
     hydraulics: {
       pass: data.pass === true,
       warnings: Array.isArray(data.warnings) ? data.warnings.length : 0,
@@ -618,7 +618,7 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
       ].filter(Boolean);
       setText(info, "p", ["Dynamic loads for review only", ...flags].join(" · "), flags.length ? "trace-warning" : "");
       label.title = `Run ${trace.run} · Network SHA-256 ${trace.revision}`;
-      if (download) {
+      if (download && run) {
         const button = setText(label, "button", "Export run record JSON", "btn btn-xs") as HTMLButtonElement;
         button.type = "button";
         button.title = "Keep separately to check the expected run, CSV row counts and hydraulic flags.";
@@ -1088,7 +1088,7 @@ function renderStructuralHistory(out: HTMLElement, h: RecordData, nodeName: (id:
   }
 }
 
-function showCoverage(out: HTMLElement, kind: "DLF" | "Spectrum", basis: RecordData): boolean {
+function showCoverage(out: HTMLElement, kind: ModalBasis, basis: RecordData): boolean {
   const { review, text } = modalCoverage(kind, basis);
   setText(out, "p", text, "modal-coverage " + (review ? "issue-row warn" : "result-summary"));
   return review;
@@ -1505,6 +1505,7 @@ export function renderCommandResult(command: NetworkCommand, payload: unknown, o
   let updatedNetwork: unknown;
   switch (command) {
     case "renderIsometricSvg": {
+      renderWarnings(out, data.warnings);
       const text = contentText(payload, "svg");
       const mime = "image/svg+xml";
       const img = document.createElement("img");
@@ -1533,6 +1534,7 @@ export function renderCommandResult(command: NetworkCommand, payload: unknown, o
       renderWarnings(out, data.warnings);
       return { download: { label: "Download CII", extension: "cii", mime: "text/plain;charset=us-ascii", text: contentText(payload, "cii") } };
     case "solveModal":
+      showCoverage(out, "Modal", data);
       renderModalAnalysis(out, data);
       break;
     case "auditStress":

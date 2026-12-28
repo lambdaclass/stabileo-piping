@@ -408,17 +408,44 @@ pub(crate) fn finalize_network(
             None,
         ));
         for component in &components {
-            if !net
-                .nodes
-                .iter()
-                .any(|n| component.contains(&n.id) && n.support != SupportKind::Free)
-            {
+            let nodes: Vec<_> = net.nodes.iter().filter(|n| component.contains(&n.id)).collect();
+            if nodes.iter().all(|n| n.support == SupportKind::Free) {
                 warnings.push(ImportWarning::new(
                     "ciiUnrestrainedComponent",
                     format!(
                         "A disconnected component ({} nodes) has no structural supports",
                         component.len()
                     ),
+                    None,
+                ));
+                continue;
+            }
+            // Collinear translations alone cannot prevent spin about the run.
+            // A CNODE may tie this group to another component, so do not infer
+            // a free rotation from pipe connectivity alone in that case.
+            let linked = net.stress_data.node_links.iter()
+                .any(|l| component.contains(&l.a) || component.contains(&l.b));
+            if linked || nodes.iter().any(|n| {
+                matches!(n.support, SupportKind::Anchor)
+                    || matches!(n.support, SupportKind::Flexible { k_rot_knm_rad, .. }
+                        if k_rot_knm_rad.iter().any(|&k| k != 0.0))
+                    || net.stress_data.fixed_dofs.get(&n.id).is_some_and(|d| d[3..].contains(&true))
+            }) {
+                continue;
+            }
+            let origin = nodes[0].position;
+            let Some(axis) = nodes.iter().map(|n| sub3(n.position, origin))
+                .find(|&v| norm3(v) > 1e-9) else { continue };
+            if nodes.iter().all(|n| norm3(cross3(axis, sub3(n.position, origin))) <= 1e-9 * norm3(axis)) {
+                let mut ids: Vec<_> = component.iter().copied().collect();
+                ids.sort_unstable();
+                let mut names = ids.iter().take(8).map(|id| format!("N{id}")).collect::<Vec<_>>().join(", ");
+                if ids.len() > 8 {
+                    names.push_str(", …");
+                }
+                warnings.push(ImportWarning::new(
+                    "ciiFreeRotation",
+                    format!("Separate straight run ({names}) has no rotational restraint. Check its connections and rotation about the pipe axis in the source model."),
                     None,
                 ));
             }

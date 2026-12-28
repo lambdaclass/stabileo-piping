@@ -192,7 +192,7 @@ test("filtered paste undo restores both tags without shortening an earlier guide
   assert.deepEqual((await save(page)).network, edited);
 });
 
-test("undo after a paste across pages preserves every hidden cell and the earlier gap", async t => {
+async function longWorksheet(t, prepare) {
   const page = await open(t);
   page.setDefaultTimeout(20000);
   const { network: net } = JSON.parse(readFileSync(new URL("../../docs/examples/blocked-corridor.json", import.meta.url)));
@@ -205,6 +205,7 @@ test("undo after a paste across pages preserves every hidden cell and the earlie
     hydraulic:i===0 ? net.nodes[0].hydraulic : {kind:"junction",demand_m3_s:i===count-1 ? .003 : 0},
     support:i===1 ? {kind:"guide",clearance_m:.003,friction:0} : i===count-1 || i%8===0 ? {kind:"anchor"} : {kind:"free"}
   }));
+  prepare?.(net);
   await page.setInputFiles("#file-upload",{name:"demo.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify({network:net}))});
   await page.waitForFunction(()=>document.querySelector("#network-title").textContent.includes("Long worksheet"));
   await ready(page);
@@ -212,6 +213,52 @@ test("undo after a paste across pages preserves every hidden cell and the earlie
   await page.click("#tab-button-supports");
   await page.click("#btn-node-sheet");
   const sheet = page.locator("#node-sheet"), cell = name => sheet.getByLabel(name,{exact:true});
+  return { page, original, sheet, cell };
+}
+
+test("pasting across pages shows the active cell and resets both preview and grid scrolling", async t => {
+  const { page, original, sheet, cell } = await longWorksheet(t);
+  await page.setViewportSize({ width: 1440, height: 960 });
+  const grid = sheet.locator(".sheet-scroll"), preview = sheet.locator(".node-changes");
+  const top = list => list.evaluate(el => el.scrollTop);
+  const first = async () => {
+    assert.equal(await top(preview), 0);
+    assert.match(await preview.locator("button").first().textContent(), /^N2(?=Tag)/);
+  };
+  const tag = cell("N119 Tag");
+  await cell("N2 Tag").focus();
+  await paste(cell("N2 Tag"), Array.from({length:118}, (_,i) => "PS-" + (102+i)).join("\n"));
+  assert.match(await sheet.locator(".sheet-selection").innerText(), /N2 → N119.*118 × 1/);
+  assert.ok(await top(grid) > 0);
+  assert.ok(await tag.evaluate(el => {
+    const box = el.closest(".sheet-scroll").getBoundingClientRect(), cell = el.getBoundingClientRect();
+    return document.activeElement === el && cell.top >= box.top && cell.bottom <= box.bottom;
+  }));
+  await first();
+  await shot(page, "batch-layout");
+  await preview.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  assert.ok(await top(preview) > 0);
+  await sheet.locator('[data-action="more"]').click();
+  assert.equal(await top(preview), 0);
+  assert.match(await preview.locator("button").first().textContent(), /^N42(?=Tag)/);
+  await preview.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  assert.ok(await top(preview) > 0);
+  await tag.fill("PS-219A");
+  await first();
+  await page.keyboard.press("Control+z");
+  assert.equal(await tag.inputValue(), "PS-219");
+  await page.keyboard.press("Control+Shift+z");
+  assert.equal(await tag.inputValue(), "PS-219A");
+  assert.ok(await tag.evaluate(el => document.activeElement === el));
+  await sheet.locator('[data-action="prev"]').click();
+  assert.equal(await top(grid), 0);
+  assert.equal(await cell("N2 Tag").inputValue(), "PS-102");
+  await sheet.locator('[data-action="cancel"]').click();
+  assert.deepEqual((await save(page)).network, original);
+});
+
+test("undo after a paste across pages preserves every hidden cell and the earlier gap", async t => {
+  const { page, original, sheet, cell } = await longWorksheet(t);
   await cell("Filter nodes").fill("batch");
   await cell("N2 Gap · mm").focus();
   await page.keyboard.type("65");
@@ -437,4 +484,43 @@ test("extend a filtered selection from the focused support after undo and redo",
   await page.click("#btn-undo");
   await ready(page);
   assert.deepEqual((await save(page)).network, original);
+});
+
+test("guide to line stop across filtered pages shows the gap direction and preserves stored metres", async t => {
+  const ids = [118,120,122,124,126,128,130];
+  const {page,original,sheet,cell} = await longWorksheet(t, net => {
+    for (const id of ids) net.nodes[id-1].support = {
+      kind:"guide", clearance_m:0.0012345678901234567 + (id-118)*0.0001, friction:0,
+    };
+  });
+  await page.setViewportSize({width:1480,height:990});
+  const expected = structuredClone(original);
+  for (const id of ids) expected.nodes[id-1].support.kind = "lineStop";
+  const gap = original.nodes[117].support.clearance_m;
+  assert.notEqual(gap, Number((gap*1000).toPrecision(14))/1000);
+  await cell("Filter nodes").fill("batch");
+  const source = cell("N118 Support");
+  await source.focus();
+  await paste(source, "Line stop");
+  await source.focus();
+  for (let i=1; i<ids.length; i++) await page.keyboard.press("Shift+ArrowDown");
+  await sheet.getByRole("button",{name:"Fill range"}).click();
+  const rows = sheet.locator(".node-changes button");
+  assert.equal(await rows.count(),ids.length);
+  for (const id of ids) {
+    const row = rows.filter({hasText:"N"+id});
+    assert.match(await row.innerText(), /lateral → axial/);
+    assert.ok((await row.innerText()).includes(String(+(original.nodes[id-1].support.clearance_m*1000).toPrecision(14))+" mm"));
+  }
+  await shot(page,"gap-direction");
+  await sheet.getByRole("button",{name:"Apply & solve"}).click();
+  await sheet.waitFor({state:"detached"});
+  await ready(page);
+  assert.deepEqual((await save(page)).network,expected);
+  await page.click("#btn-undo");
+  await ready(page);
+  assert.deepEqual((await save(page)).network,original);
+  await page.click("#btn-redo");
+  await ready(page);
+  assert.deepEqual((await save(page)).network,expected);
 });

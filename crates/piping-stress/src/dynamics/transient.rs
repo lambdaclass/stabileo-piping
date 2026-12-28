@@ -200,8 +200,8 @@ impl Envelope {
 }
 
 /// A viscous device between a pipe node and ground: force −c·sign(v)·max(|v| − v₀, 0) along
-/// `axis`. Not the model's snubbers ([`piping_ir::Snubber`]), which lock rigidly and are part
-/// of the modal stiffness here too.
+/// `axis`. Model snubbers ([`piping_ir::Snubber`]) contribute their specified axial stiffness
+/// or the rigid default to the modal basis.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Damper {
@@ -421,15 +421,15 @@ pub struct ModalMass {
 }
 
 /// Stable engine code and severity, without parsing the diagnostic message.
-#[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ModalDiagnosticCode {
     pub code: String,
-    pub severity: &'static str,
+    pub severity: String,
 }
 
-/// Evidence from the final modal solve used for integration. Missing on
-/// legacy histories. This is separate from stress and load verification.
-#[derive(Serialize)]
+/// Evidence from the final modal solve used by this analysis.
+/// This is separate from stress and load verification.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModalDiagnostics {
     pub null_mode_count: usize,
@@ -453,7 +453,7 @@ impl From<&ModalResult3D> for ModalDiagnostics {
             };
             solver.push(ModalDiagnosticCode {
                 code: format!("{:?}", diagnostic.code),
-                severity,
+                severity: severity.to_string(),
             });
         }
         solver.sort_unstable();
@@ -1590,4 +1590,15 @@ fn modal_evidence_retains_null_modes_and_severity_without_messages() {
             {"code": "KnownIssue", "severity": "warning"}
         ]
     }));
+
+    // Modal and response spectrum summaries must use the exact same
+    // conversion, including the count of modes excluded before integration.
+    let summary = summarize_modal(&raw, &ModalOptions::default(), false, &mut Vec::new());
+    let mut wire = serde_json::to_value(&summary).unwrap();
+    assert_eq!(wire["modalDiagnostics"], diagnostics);
+    assert_eq!(serde_json::from_value::<ModalAnalysisResult>(wire.clone()).unwrap(), summary);
+    wire.as_object_mut().unwrap().remove("modalDiagnostics");
+    let legacy: ModalAnalysisResult = serde_json::from_value(wire).unwrap();
+    assert!(legacy.modal_diagnostics.is_none());
+    assert!(serde_json::to_value(legacy).unwrap().get("modalDiagnostics").is_none());
 }

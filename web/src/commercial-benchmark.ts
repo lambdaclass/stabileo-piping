@@ -94,6 +94,9 @@ export type EndFactors = {
   axial: number;
   torsion: number;
   withReportedBendingMpa: number | null;
+  withUnitFactorsMpa?: number;
+  adjacentSection?: { toward: number; odMm: number; wallMm: number; stressMpa: number };
+  historicalTee?: { factor: number; stressMpa: number };
 };
 export type ComparisonCase = {
   loadGaps?: string[];
@@ -121,15 +124,20 @@ type Guide = {
   axial: number[];
   friction: number;
 };
+type ExportAxis = "X" | "Y" | "Z";
 type ReplayBasis = {
-  gravity: { caseNumber: number; restraints: number; resultantN: [number, number, number]; axis: "Y" | "Z" | null }[];
+  gravityConvention?: { axes: "caesarGlobalXYZ"; side: "onRestraint"; unit: "N" };
+  gravity: {
+    caseNumber: number; restraints: number; resultantN: [number, number, number]; axis: "Y" | "Z" | null;
+    diagnostics?: {positiveVertical: boolean; transverseAxes: ExportAxis[]; tiedAxes: ExportAxis[]};
+  }[];
   pressureStretch: {
     cases: { caseNumber: number; pressureSlot: number; samples: number; medianRatio: number }[];
     pooledRatio: number | null;
     conflicting: boolean;
   };
   bourdonEnabled: boolean;
-  bends: { edition: number | null; declaredCases: number[]; undatedCases: number[] };
+  bends: { edition: number | null; declaredCases: number[]; undatedCases: number[]; mechanicalOnlyCodes?: string[] };
 };
 
 // The comparison with these reference quantities cannot independently
@@ -143,26 +151,60 @@ export function replayEvidence(r: Report) {
   const axis = r.vertical + "-up" + (gravity.some(g => g.axis) ? " inferred" : " assumed");
   const bourdon = "Bourdon " + (bourdonEnabled ? "on" : "off") +
     (stretch.pooledRatio === null ? " by default" : " inferred");
-  const code = bends.edition === null ? "Default bend options" : "B31.3-" + bends.edition + " bends";
-  const title = ["Replay settings", axis, bourdon, code].join(" · ");
+  const excluded = bends.mechanicalOnlyCodes ?? [];
+  const mechanicalOnly = excluded.length > 0;
+  const code = mechanicalOnly ? "Mechanical comparison only · Stress withheld" :
+    bends.edition === null ? "Default bend options" : "B31.3-" + bends.edition + " bends";
+  const withheld = r.notes.filter(n => n.startsWith("Gravity inference withheld for L"));
+  // Show the affected support beside the axis, even if the omitted reaction
+  // also disappeared from the reference and there are no unmatched rows.
+  const placement = r.notes.filter(n => /^(ciiRestraintSkipped|ciiSkewed|ciiConnected|Short element) · /.test(n));
+  const coverage = !withheld.length ? "" : " · Gravity tables excluded: " + withheld.length;
+  const convention = data.gravityConvention;
+  const known = convention?.axes === "caesarGlobalXYZ" && convention.side === "onRestraint" && convention.unit === "N";
+  let checkGravity = false;
+  const sums = gravity.map(g => {
+    // Keep the original precision so a close second component is distinguishable from a tie.
+    const line = "L" + g.caseNumber + " · " + g.restraints + " restraints · ΣF (X, Y, Z) = (" +
+      g.resultantN.join(", ") + ") N · " + (g.axis ?? "no axis");
+    if (!g.axis) return line;
+    const d = g.diagnostics;
+    const flags: string[] = [];
+    if (!known || !d) flags.push("sign and axis diagnostics unavailable");
+    else {
+      if (d.tiedAxes.length) flags.push("exact tie in absolute values on " + d.tiedAxes.join(" / "));
+      if (d.positiveVertical) flags.push("upward resultant on +" + g.axis);
+      if (d.transverseAxes.length) flags.push("transverse components on " + d.transverseAxes.join(" / "));
+    }
+    if (!flags.length) return line;
+    checkGravity = true;
+    return line + " · " + flags.join(" · ");
+  });
+  const title = ["Replay settings", axis, bourdon, code].join(" · ") + coverage + (checkGravity ? " · Check gravity" : "");
   const lines = [
     gravity.some(g => g.axis)
       ? "Vertical axis from the largest absolute component of the restraint sum. Check its sign, magnitude and report coverage."
       : "Vertical axis from input restraint codes. No usable sustained reaction sum.",
-    ...gravity.map(g => "L" + g.caseNumber + " · " + g.restraints + " restraints · ΣF (X, Y, Z) = (" +
-      g.resultantN.map(fmt).join(", ") + ") N · " + (g.axis ?? "no axis")),
+    ...withheld,
+    ...placement.slice(0, 3),
+    ...(placement.length > 3 ? [(placement.length - 3) + " more placement warnings in the import notes."] : []),
+    ...(gravity.length && known ? ["Pipe on restraints in the original CAESAR II global axes, before rotation to plant coordinates."] : []),
+    ...sums,
+    ...(checkGravity ? ["Confirm the vertical axis and load convention in the source job. Weight alone would give a downward sum. Other actions may contribute."] : []),
     stretch.pooledRatio === null
       ? "No usable pressure stretch. Confirm pressure elongation in the source job."
       : "Bourdon uses the reference translations. Pooled upper median " + fmt(stretch.pooledRatio) +
         " × closed-cylinder strain. Above 0.5 selects on. This does not establish the original setting.",
     ...stretch.cases.map(c => "L" + c.caseNumber + " · P" + c.pressureSlot + " · " + c.samples +
       " straight spans · upper median " + fmt(c.medianRatio) + " ×"),
+    mechanicalOnly ? "Stress comparison withheld for all cases (" + excluded.join(", ") +
+      "). Mechanical results use default bend options. Check flexibility against the source job." :
     bends.edition === null ? "No explicit edition on the compared stress tables. Confirm the bend options." :
       code + " applied throughout. Explicit edition in " + numbers(bends.declaredCases) + ".",
   ];
   if (bends.undatedCases.length) lines.push("Missing or undated CODE in " + numbers(bends.undatedCases) + ".");
   if (stretch.conflicting) lines.unshift("Pressure cases disagree on Bourdon. Check the source job before interpreting differences.");
-  return { title, lines, conflicting: stretch.conflicting };
+  return { title, lines, mechanicalOnly, checkGravity, conflicting: stretch.conflicting, gravityWithheld: withheld.length > 0 };
 }
 
 export type Report = {

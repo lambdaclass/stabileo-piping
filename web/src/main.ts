@@ -1,4 +1,7 @@
+import { GridEditors } from "./run-editors.ts";
+import { boundaryValue, hydraulicLabel, hydraulicValue, requestBoundary } from "./hydraulic-boundary.ts";
 import { importedReducers } from "./imported-reducer.ts";
+import { ResultRows } from "./result-rows.ts";
 import { ReportWindow } from "./report-window.ts";
 import { editStrainer } from "./strainer-view.ts";
 import { recordMismatch } from "./calculation-record.ts";
@@ -9,6 +12,8 @@ import { openCommercialBenchmark } from "./commercial-benchmark-view.ts";
 import { bindNavigationTiming } from "./viewer-timing.ts";
 import { DEFAULT_LIGHTING, formatLighting, isDefaultLighting, type LightingKey } from "./viewer-lighting.ts";
 import { openProjectStudies } from "./project-studies.ts";
+import { discoverCatalog } from "./mcp-catalog.ts";
+import { fullPrint, omittedFindings, openPrintTemplate, printPlan, printScope } from "./print-template.ts";
 import { openStationStudies } from "./station-studies.ts";
 import { setStopRate } from "./line-stop-input.ts";
 import { replacePlan } from "./line-plan.ts";
@@ -21,7 +26,8 @@ import { restoreLineSpecs, restoreLoopLine, restoreSupportLines } from "./line-s
 import { drawPipe } from "./draw-pipe-view.ts";
 import { pipeSheet } from "./pipe-sheet-view.ts";
 import { describeReturn, returnedNetwork } from "./console-network.ts";
-import { checkReturnedNetwork, importProject, largeModel, solveStoredInputs, solveWorksheet } from "./worksheet-solve.ts";
+import { computeSheets } from "./support-sheets.ts";
+import { checkReturnedNetwork, importProject, largeModel, prepareSheets, solveStoredInputs, solveWorksheet } from "./worksheet-solve.ts";
 import { draftStore, draftKey } from "./node-recovery.ts";
 import { nodeSheet } from "./node-sheet-view.ts";
 import { inlineSupport } from "./node-sheet.ts";
@@ -67,7 +73,7 @@ import { rackReport } from "./rack-report.ts";
 import { ClearanceReview } from "./clearance.ts";
 import { ViewReview } from "./view-review.ts";
 import { editEdgeHydraulics, editFluid } from "./process-hydraulics.ts";
-import { importedBendEdits, isArcPiece, joinStressData, pointReference, pruneStressData, sameStressData, splitStressData } from "./stress-data";
+import { editRigidSnubbers, importedBendEdits, isArcPiece, joinStressData, pointReference, pruneStressData, rigidSnubberAxis, sameStressData, splitStressData } from "./stress-data";
 import { previewSupports, type SupportPreview } from "./support-preview.ts";
 import "./styles.css";
 import "./workbench.css";
@@ -554,7 +560,7 @@ class PipingWorkbenchApp {
   private restoreProject = false;
   private renderedEditorKey = "";
   private solveTimer: number | null = null;
-  private mcpLoaded = false;
+  private mcpCatalog: "idle" | "loading" | "ready" = "idle";
   private consoleGeneration = 0;
 
   // Load cases & reports
@@ -589,10 +595,13 @@ class PipingWorkbenchApp {
   private readonly strokeReview = new StrokeReview();
   private readonly scheduledVessels = new Map<number, string>();
   private readonly reportWindow = new ReportWindow();
+  private readonly resultRows = new ResultRows(body => this.syncRowSelection(body));
   private reportId: ReportId = "summary";
   private reportCase = SELECTED_CASE;
-  /** Support load sheets of `bundle`, computed when the report is first opened. */
-  private supportSheets: { bundle: PipingBundle; state: SupportSheets } | null = null;
+  /** One calculation per solved bundle, shared by the view, print and CSV. */
+  private supportSheets: { bundle: PipingBundle; state: SupportSheets; controller: AbortController; pending?: Promise<void> } | null = null;
+  private reportRequest = 0;
+  private printTemplate = fullPrint;
   /** Structural model (Stabileo model code) the support loads are attached to. */
   private savedLinks?: SupportLinks;
   private linkRead = 0;
@@ -658,6 +667,11 @@ class PipingWorkbenchApp {
       }
       this.syncDisplayControls();
       this.syncIsolation();
+    }, () => {
+      if (this.solveState !== "solved" || this.pendingDesign || this.importController ||
+          this.pendingReference === this.referenceRead ||
+          this.history.current?.snapshot !== snapshotNetwork(this.bundle.network)) return;
+      return JSON.stringify([this.history.current.revision, this.units.system, this.reportInfo, this.viewer.reportGeometry()]);
     });
     // Dev-only handle for browser automation (screenshots, FPS); Vite strips it from builds.
     if ((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV) {
@@ -734,7 +748,9 @@ class PipingWorkbenchApp {
     if (init.mode === "wasm") {
       engine.materialCatalog().then((list) => (this.materialCatalog = list), () => undefined);
     }
-    if (init.mode === "wasm") void this.loadMcpCatalog();
+    // A user can open Automation before WASM settles. Otherwise leave its
+    // schema discovery and tool buttons until the console is actually used.
+    if (!byId("mcp-modal").hidden) void this.loadMcpCatalog();
 
     let raw: string | null = null;
     if (init.mode === "wasm") {
@@ -1288,7 +1304,7 @@ class PipingWorkbenchApp {
     byId<HTMLButtonElement>("btn-open-mcp").addEventListener("click", () => {
       this.clearConsoleResult();
       this.openModal("mcp-modal");
-      if (!this.mcpLoaded) void this.loadMcpCatalog();
+      if (engine.ready) void this.loadMcpCatalog();
     });
 
     for (const tab of DOCK_TABS) {
@@ -1552,9 +1568,11 @@ class PipingWorkbenchApp {
       const row = el.closest("tr");
       const next = row?.nextElementSibling?.querySelector<HTMLInputElement>(`[data-edit="${el.dataset.edit}"]`);
       this.pendingCellFocus = next ? `${el.dataset.edit}:${next.dataset.edge}` : undefined;
+      const generation = this.solveGeneration;
       el.blur();
-      if (!next) return;
-      if (el.value === el.defaultValue) {
+      // An equivalent spelling (0,24 for 0.240) triggers change but no
+      // solve. Focus now so a later edit cannot inherit this request.
+      if (next && this.pendingCellFocus && generation === this.solveGeneration) {
         this.pendingCellFocus = undefined;
         next.focus();
         next.select();
@@ -2210,6 +2228,8 @@ class PipingWorkbenchApp {
 
   private openDockTool(tool: DockTool, title: string): void {
     this.viewer.clearMode();
+    if (this.dockTool === "command" && tool !== "command" && byId("command-result").querySelector(".revision-comparison"))
+      byId("command-result").replaceChildren();
     this.dockTool = tool;
     for (const section of byId("tab-tool").querySelectorAll<HTMLElement>(".dock-tool")) {
       section.hidden = section.id !== `${tool}-tool`;
@@ -3559,11 +3579,14 @@ class PipingWorkbenchApp {
   }
 
   private async loadMcpCatalog(): Promise<void> {
+    if (this.mcpCatalog !== "idle") return;
+    this.mcpCatalog = "loading";
     const countEl = byId<HTMLElement>("mcp-tool-count");
     const listEl = byId<HTMLElement>("mcp-tools-list");
+    countEl.textContent = "Discovering tools…";
+    listEl.replaceChildren();
     try {
-      const manifest = await engine.describeTools();
-      this.mcpLoaded = true;
+      const manifest = await discoverCatalog();
       countEl.textContent = `${manifest.tools.length} tools · ${manifest.protocol}`;
       byId<HTMLButtonElement>("btn-open-mcp").title = `MCP catalog · ${manifest.tools.length} tools · Live JSON console`;
       listEl.innerHTML = manifest.tools
@@ -3589,7 +3612,13 @@ class PipingWorkbenchApp {
           byId<HTMLElement>("mcp-schema-output").textContent = JSON.stringify(tool.inputSchema, null, 2) ?? "";
         });
       });
+      this.mcpCatalog = "ready";
     } catch {
+      this.mcpCatalog = "idle";
+      if (engine.mode === "wasm") {
+        countEl.textContent = "Tool discovery failed. Reopen Automation to retry.";
+        return;
+      }
       countEl.textContent = "WASM required";
       listEl.innerHTML = `<p class="empty-hint" style="padding:8px">Build the WASM module to discover and invoke MCP tools live.</p>`;
     }
@@ -3808,7 +3837,9 @@ class PipingWorkbenchApp {
 
   private loadBundle(bundle: PipingBundle, preserveCamera: boolean, solveMs: number, inheritNotes = !this.historyResetPending, solveError?: string, restoringHistory = false, saved?: AutosavedModel, replacement = false): void {
     document.querySelector<HTMLDialogElement>("#shoe-sheets[open]")?.close();
+    this.viewReview.report.invalidate();
     this.reportWindow.clear("Loading the model…");
+    this.resetSupportSheets();
     this.cancelPendingSolve();
     this.clearPreviousChecks();
     // Undo/redo has already moved the history cursor. A new route starts its own provenance.
@@ -3827,6 +3858,8 @@ class PipingWorkbenchApp {
       this.band = undefined;
       this.nozzleMode = "off";
       this.viewer.setStressBand();
+      this.printTemplate = fullPrint;
+      byId("print-selection").hidden = true;
       this.viewReview.reset(bundle.network);
       this.explorer.resetFilters();
       document.querySelector<HTMLButtonElement>('[data-inspect="all"]')!.click();
@@ -3848,6 +3881,7 @@ class PipingWorkbenchApp {
     this.scheduledVessels.clear();
     byId<HTMLFormElement>("nozzle-assign").reset();
     this.previewSource = undefined;
+    this.resultRows.clear();
     this.bundle = bundle;
     this.runs.setNetwork(bundle.network);
     this.setGroupPicking(false);
@@ -4055,9 +4089,12 @@ class PipingWorkbenchApp {
     this.viewer.move.close();
     byId<HTMLButtonElement>("btn-move-node").disabled = ["loading","solving","ready","preview"].includes(state);
     if(state!=="solved") document.querySelector<HTMLDialogElement>("#shoe-sheets[open]")?.close();
+    document.querySelector<HTMLDialogElement>("#print-template[open]")?.close();
     this.solveState = state;
     if (state !== "solved") {
-      this.supportSheets = null;
+      this.viewReview.report.invalidate();
+      byId("command-result").querySelector(".revision-comparison")?.dispatchEvent(new Event("revisioninvalidated"));
+      this.resetSupportSheets();
       this.exportRevision++;
       window.clearTimeout(this.stabileoTimer);
       document.querySelector<HTMLDialogElement>("#structure-exchange[open]")?.close();
@@ -4107,7 +4144,7 @@ class PipingWorkbenchApp {
       chip.title = problem ?? "Open solve error";
       byId("engine-status-text").textContent = "Geometry only · no coupled results";
     }
-    for (const id of ["btn-report-window", "btn-report-csv", "btn-report-csv-all", "btn-report-print"]) byId<HTMLButtonElement>(id).disabled = !hasResults;
+    for (const id of ["btn-report-window", "btn-report-csv", "btn-report-csv-all", "btn-report-print", "btn-report-template"]) byId<HTMLButtonElement>(id).disabled = !hasResults;
     byId<HTMLButtonElement>("btn-solve").disabled = !!this.pendingDesign || state === "solving" || state === "loading";
     for (const id of ["btn-export-md", "btn-export-html", "btn-dl-md-2", "btn-dl-html-2", "btn-copy-md"]) {
       byId<HTMLButtonElement>(id).disabled = !hasResults || !this.bundle.report;
@@ -4200,6 +4237,7 @@ class PipingWorkbenchApp {
     this.renderLineGrid();
     if (this.pendingCellFocus) {
       const [field, edge] = this.pendingCellFocus.split(":");
+      this.runEditors?.prepare(Number(edge));
       const cell = document.querySelector<HTMLInputElement>(`#line-table [data-edit="${field}"][data-edge="${edge}"]`);
       this.pendingCellFocus = undefined;
       cell?.focus();
@@ -4207,6 +4245,7 @@ class PipingWorkbenchApp {
     }
     if (this.pendingPointFocus) {
       const [axis, point] = this.pendingPointFocus.split(":");
+      this.pointEditors?.prepare(Number(point));
       const cell = document.querySelector<HTMLInputElement>(`#points-table [data-axis="${axis}"][data-point="${point}"]`);
       this.pendingPointFocus = undefined;
       cell?.focus();
@@ -4215,6 +4254,9 @@ class PipingWorkbenchApp {
   }
 
   private renderedLine?: string;
+  private runEditors?: GridEditors;
+  private pointEditors?: GridEditors;
+  private supportEditors?: GridEditors;
 
   private renderLineGrid(): void {
     // A repeated solve changes results but often leaves every input unchanged.
@@ -4235,72 +4277,103 @@ class PipingWorkbenchApp {
     const num = (value: number | undefined, digits = 2) => value?.toFixed(digits) ?? "—";
     const numCell = (value: number | undefined) => `<td class="num">${num(value)}</td>`;
     // Spreadsheet-style input: offsets, DN and schedule are edited in place.
-    this.setGridRows("line-table", network.edges.map((edge) => {
+    this.runEditors ??= new GridEditors(byId<HTMLTableElement>("line-table"), 3, "runs");
+    this.runEditors.render(network.edges.map((edge) => {
       const start = nodes.get(edge.from);
       const end = nodes.get(edge.to);
-      const offsets = start && end ? end.position.map((value, i) => {
-        const v = value - start.position[i];
-        return `<td class="num"><input class="cell-input" type="text" inputmode="decimal" spellcheck="false" data-edit="${"xyz"[i]}" data-edge="${edge.id}"
-          value="${inputNumber(v, 3)}" aria-label="Δ${"XYZ"[i]} of E${edge.id} (m)" /></td>`;
-      }).join("") : numCell(undefined).repeat(3);
+      // Snapshot only the editable values. The model may change while a solve is pending.
+      const delta = start && end ? end.position.map((v, i) => v - start.position[i]) : undefined;
+      const id = edge.id;
+      const { dn, schedule } = edge.kind;
+      const support = end && { ...end.support };
       const bend = edge.kind.kind === "pipe" ? edge.kind.bendRadiusM : undefined;
       const lock = network.stressData?.inlineComponents?.[edge.id]
         ? 'disabled title="Size locked by a recorded inline component."' : "";
       const dnLock = edge.strainer ? 'disabled title="Remove the strainer before resizing this run."' : lock;
-      const dnSelect = `<select class="cell-input" ${dnLock} data-edit="dn" data-edge="${edge.id}" aria-label="DN of E${edge.id}">${
-        [...new Set<number>([...STANDARD_DNS, edge.kind.dn])].sort((a, b) => a - b)
-          .map((d) => `<option value="${d}"${d === edge.kind.dn ? " selected" : ""}>${d}</option>`).join("")}</select>`;
-      const schSelect = `<select class="cell-input" ${lock} data-edit="sch" data-edge="${edge.id}" aria-label="Schedule of E${edge.id}">${
-        [...new Set<string>([...STANDARD_SCHEDULES, edge.kind.schedule])]
-          .map((s) => `<option value="${escapeHtml(s)}"${s === edge.kind.schedule ? " selected" : ""}>${escapeHtml(s)}</option>`).join("")}</select>`;
-      return `<tr class="clickable" data-select-edge="${edge.id}">
+      return {
+        left: `<tr class="clickable" data-select-edge="${edge.id}">
         <td>${this.rowButton(`E${edge.id}`, edge.name ?? edge.kind.kind)}</td>
-        <td>N${edge.from}</td><td>N${edge.to}</td>${offsets}<td class="num">${dnSelect}</td>
+        <td>N${edge.from}</td><td>N${edge.to}</td>`,
+        cells: () => {
+          const offsets = delta ? delta.map((v, i) => {
+            return `<td class="num"><input class="cell-input" type="text" inputmode="decimal" spellcheck="false" data-edit="${"xyz"[i]}" data-edge="${id}"
+              value="${inputNumber(v, 3)}" aria-label="Δ${"XYZ"[i]} of E${id} (m)" /></td>`;
+          }).join("") : numCell(undefined).repeat(3);
+          const dnSelect = `<select class="cell-input" ${dnLock} data-edit="dn" data-edge="${id}" aria-label="DN of E${id}">${
+            [...new Set<number>([...STANDARD_DNS, dn])].sort((a, b) => a - b)
+              .map((d) => `<option value="${d}"${d === dn ? " selected" : ""}>${d}</option>`).join("")}</select>`;
+          const schSelect = `<select class="cell-input" ${lock} data-edit="sch" data-edge="${id}" aria-label="Schedule of E${id}">${
+            [...new Set<string>([...STANDARD_SCHEDULES, schedule])]
+              .map((s) => `<option value="${escapeHtml(s)}"${s === schedule ? " selected" : ""}>${escapeHtml(s)}</option>`).join("")}</select>`;
+          return `${offsets}<td class="num">${dnSelect}</td>
         <td>${schSelect}</td><td class="num">${bend ? num(bend * 1000, 0) : "—"}</td>
-        <td>${end ? supportCell(edge.id, end.support) : "—"}</td></tr>`;
-    }), 10, "No runs in this line.");
-    this.setGridRows("points-table", network.nodes.map((node) => `<tr class="clickable" data-select-node="${node.id}">
-      <td>${this.rowButton(`N${node.id}`)}</td><td><input class="cell-input" type="text" spellcheck="false" data-point-name="${node.id}"
-        value="${escapeHtml(node.name ?? "")}" aria-label="Tag of N${node.id}" /></td>
-      ${node.position.map((v, i) => `<td class="num"><input class="cell-input" type="text" inputmode="decimal" spellcheck="false"
-        data-point="${node.id}" data-axis="${i}" value="${inputNumber(v, 3)}" aria-label="${"XYZ"[i]} of N${node.id} (m)" /></td>`).join("")}
-      <td>${escapeHtml(supportLabel(node.support))}</td>
-      <td>${escapeHtml([...formatLoadComponents(node.externalLoadKn),
+        <td>${support ? supportCell(id, support) : "—"}</td>`;
+        },
+      };
+    }), largeModel(network));
+    this.pointEditors ??= new GridEditors(byId<HTMLTableElement>("points-table"), 1, "points");
+    this.pointEditors.render(network.nodes.map(node => {
+      const {id, name} = node;
+      const position = [...node.position];
+      const support = supportLabel(node.support);
+      const loads = [...formatLoadComponents(node.externalLoadKn),
         ...(node.imposedDisplacementM ?? []).map((v, k) => (v ? `D${"XYZ"[k]} ${v * 1000} mm` : "")).filter(Boolean)]
-        .join(" · ") || "—")}</td></tr>`),
-    7, "No points in this line.");
+        .join(" · ") || "—";
+      return {
+        left: `<tr class="clickable" data-select-node="${id}">
+      <td>${this.rowButton(`N${id}`)}</td>`,
+        cells: () => `<td><input class="cell-input" type="text" spellcheck="false" data-point-name="${id}"
+        value="${escapeHtml(name ?? "")}" aria-label="Tag of N${id}" /></td>
+      ${position.map((v, i) => `<td class="num"><input class="cell-input" type="text" inputmode="decimal" spellcheck="false"
+        data-point="${id}" data-axis="${i}" value="${inputNumber(v, 3)}" aria-label="${"XYZ"[i]} of N${id} (m)" /></td>`).join("")}
+      <td>${escapeHtml(support)}</td>
+      <td>${escapeHtml(loads)}</td>`,
+      };
+    }), largeModel(network));
   }
 
   private renderSupportGrid(): void {
     const { network } = this.bundle;
     const restraints = network.nodes.filter((node) => node.support.kind !== "free");
     // Tag, type, gap, friction and rate are edited in place, like the Line tables.
-    const supInput = (node: PipingNode, field: string, value: number | string, label: string, numeric = true) =>
+    const supInput = (id: number, field: string, value: number | string, label: string, numeric = true) =>
       `<input class="cell-input${numeric ? " num" : ""}" type="text" ${numeric ? 'inputmode="decimal"' : ""} spellcheck="false"
-        data-sup-node="${node.id}" data-sup="${field}" ${field === "axial" ? 'placeholder="Auto"' : ""} value="${escapeHtml(String(value))}" aria-label="${escapeHtml(label)} of N${node.id}" />`;
+        data-sup-node="${id}" data-sup="${field}" ${field === "axial" ? 'placeholder="Auto"' : ""} value="${escapeHtml(String(value))}" aria-label="${escapeHtml(label)} of N${id}" />`;
     const kinds: [string, string][] = [["free", "Free"], ["anchor", "Anchor"], ["rest", "Rest"], ["guide", "Guide"], ["lineStop", "Line Stop"], ["spring", "Spring"]];
-    this.setGridRows("supports-table", restraints.map((node) => {
-      const s = node.support;
-      const kindCell = kinds.some(([k]) => k === s.kind)
-        ? `<select class="cell-input" data-sup-node="${node.id}" data-sup="kind" aria-label="Support type of N${node.id}">${
-          kinds.map(([k, label]) => `<option value="${k}"${k === s.kind ? " selected" : ""}>${label}</option>`).join("")}</select>`
-        : escapeHtml(supportLabel(s));
-      const gap = s.kind === "guide" || s.kind === "lineStop" ? supInput(node, "gap", inputNumber((s.clearanceM ?? 0) * 1000, 1), "Gap (mm)") : "—";
-      const friction = s.kind === "rest" || s.kind === "guide" || s.kind === "lineStop" ? supInput(node, "friction", inputNumber(s.friction ?? 0, 2), "Friction") : "—";
-      const rate = s.kind === "spring" ? supInput(node, "rate", s.rateKnM, "Rate (kN/m)")
-        : s.kind === "lineStop" ? supInput(node, "axial", network.stressData?.lineStopStiffnessKnM?.[node.id] ?? "", "Axial stiffness (kN/m)")
-        : "—";
-      return `<tr class="clickable" data-select-node="${node.id}"><td>${this.rowButton(`N${node.id}`)}</td>
-        <td>${supInput(node, "name", node.name ?? "", "Tag", false)}</td><td>${kindCell}</td>
-        <td class="num">${gap}</td><td class="num">${friction}</td><td class="num">${rate}</td></tr>`;
-    }), 6, "No supports in this line.");
+    this.supportEditors ??= new GridEditors(byId<HTMLTableElement>("supports-table"), 1, "supports");
+    this.supportEditors.render(restraints.map(node => {
+      const {id, name} = node;
+      const s = {...node.support};
+      const stiffness = network.stressData?.lineStopStiffnessKnM?.[id];
+      const left = `<tr class="clickable" data-select-node="${id}"><td>${this.rowButton(`N${id}`)}</td>`;
+      const cells = () => {
+        const kindCell = kinds.some(([k]) => k === s.kind)
+          ? `<select class="cell-input" data-sup-node="${id}" data-sup="kind" aria-label="Support type of N${id}">${
+            kinds.map(([k, label]) => `<option value="${k}"${k === s.kind ? " selected" : ""}>${label}</option>`).join("")}</select>`
+          : escapeHtml(supportLabel(s));
+        const gap = s.kind === "guide" || s.kind === "lineStop" ? supInput(id, "gap", inputNumber((s.clearanceM ?? 0) * 1000, 1), "Gap (mm)") : "—";
+        const friction = s.kind === "rest" || s.kind === "guide" || s.kind === "lineStop" ? supInput(id, "friction", inputNumber(s.friction ?? 0, 2), "Friction") : "—";
+        const rate = s.kind === "spring" ? supInput(id, "rate", s.rateKnM, "Rate (kN/m)")
+          : s.kind === "lineStop" ? supInput(id, "axial", stiffness ?? "", "Axial stiffness (kN/m)")
+          : "—";
+        return `
+        <td>${supInput(id, "name", name ?? "", "Tag", false)}</td><td>${kindCell}</td>
+        <td class="num">${gap}</td><td class="num">${friction}</td><td class="num">${rate}</td>`;
+      };
+      return {left, cells};
+    }), restraints.length >= 200);
   }
 
   private changeSupport(node: PipingNode, value: string): boolean {
     const net = this.bundle.network;
     try {
       const next = inlineSupport(net, node, value);
-      if (node.support.kind === "lineStop" && next.kind !== "lineStop") setStopRate(net, node.id, "");
+      if (node.support.kind === "lineStop" && next.kind !== "lineStop") {
+        const rate = net.stressData?.lineStopStiffnessKnM?.[node.id];
+        setStopRate(net, node.id, "");
+        if (rate !== undefined) this.toast("warn", `N${node.id} · Line stop replaced`,
+          `Removed its axial stiffness of ${rate} kN/m. Undo to restore the stop and its rate.`);
+      }
       node.support = next;
       return true;
     } catch (error) {
@@ -4620,6 +4693,7 @@ class PipingWorkbenchApp {
     });
     byId<HTMLButtonElement>("btn-units").addEventListener("click", () => {
       this.sideReview.close();
+      this.viewReview.report.invalidate();
       this.units = new Units(this.units.system === "SI" ? "English" : "SI");
       try {
         window.localStorage.setItem(UNITS_KEY, this.units.system);
@@ -4659,14 +4733,11 @@ class PipingWorkbenchApp {
       this.renderReports();
     });
     byId<HTMLButtonElement>("btn-report-csv").addEventListener("click", () => {
+      if (this.reportId === "supportLoads") return void this.outputReports("sheet");
       const tables = buildReport(this.reportId, this.bundle, this.caseSet, this.units, this.reportCaseKeys(), this.currentSupportSheets(), this.scheduledVessels, this.strokeReview.limits);
       downloadText(`${slugify(this.bundle.network.name)}-${this.reportId}.csv`, tablesToCsv(tables), "text/csv;charset=utf-8");
     });
-    byId<HTMLButtonElement>("btn-report-csv-all").addEventListener("click", () => {
-      const keys = this.caseSet.cases.map((c) => c.key);
-      const tables = REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys, this.currentSupportSheets(), this.scheduledVessels, this.strokeReview.limits));
-      downloadText(`${slugify(this.bundle.network.name)}-stress-report.csv`, tablesToCsv(tables), "text/csv;charset=utf-8");
-    });
+    byId<HTMLButtonElement>("btn-report-csv-all").addEventListener("click", () => void this.outputReports("csv"));
     byId("nozzle-assign").addEventListener("submit", event => {
       event.preventDefault();
       const id = Number(byId<HTMLSelectElement>("nozzle-point").value);
@@ -4825,7 +4896,15 @@ class PipingWorkbenchApp {
       const body = plant.length === 1 ? plant[0] : plant;
       downloadText(`${slugify(this.bundle.network.name)}-support-loads.json`, JSON.stringify(body, null, 2), "application/json");
     });
-    byId<HTMLButtonElement>("btn-report-print").addEventListener("click", () => this.printReports());
+    byId("btn-report-template").onclick = () => {
+      openPrintTemplate(this.printTemplate, this.caseSet, next => {
+        this.printTemplate = next;
+        this.reportRequest++;
+        byId("print-root").replaceChildren();
+        this.showPrintSelection();
+      });
+    };
+    byId<HTMLButtonElement>("btn-report-print").addEventListener("click", () => void this.outputReports("print"));
     window.addEventListener("afterprint", () => document.body.classList.remove("printing-report"));
     this.renderUnitsStatus();
     this.renderSupportLegend();
@@ -5021,7 +5100,7 @@ class PipingWorkbenchApp {
     if (at >= 0) this.occasionalRuns[at] = record;
     else this.occasionalRuns.push(record);
     // The support load sheet takes its W and E columns from these runs.
-    this.supportSheets = null;
+    this.resetSupportSheets();
   }
 
   private selectedCase(): LoadCase | undefined {
@@ -5029,6 +5108,7 @@ class PipingWorkbenchApp {
   }
 
   private rebuildCases(): void {
+    document.querySelector<HTMLDialogElement>("#print-template[open]")?.close();
     this.caseSet = buildLoadCases(this.bundle, this.occasionalRuns, this.hydroResult);
     if (!this.caseSet.cases.some((c) => c.key === this.selectedCaseKey)) {
       this.selectedCaseKey = defaultCaseKey(this.bundle, this.caseSet);
@@ -5321,7 +5401,8 @@ class PipingWorkbenchApp {
       </tr>`;
     }), 6, "No load cases.");
     byId("basic-loads").innerHTML = set.basic.length
-      ? `Basic loads: ${set.basic.map((b) => `<code title="${escapeHtml(b.description)}">${escapeHtml(b.name)}</code> ${escapeHtml(b.description)}`).join(" · ")}`
+      ? `Basic loads: ${set.basic.map((b) => `<code title="${escapeHtml(b.description)}">${escapeHtml(b.name)}</code> ${escapeHtml(b.description)}`).join(" · ")}` +
+        (set.actionNote ? `<br>${escapeHtml(set.actionNote)}` : "")
       : "";
   }
 
@@ -5357,7 +5438,7 @@ class PipingWorkbenchApp {
     const points = lc?.displacements ?? [];
     const motion = lc?.displacementCombo ? `${lc.name} ${lc.type} · ${lc.displacementCombo}` : caseLabel;
     byId("displacements-meta").textContent = points.length ? `${motion} · ${points.length} points` : motion;
-    byId<HTMLTableElement>("displacements-table").tBodies[0].innerHTML = points.length
+    this.resultRows.render(byId("displacements-table"), largeModel(this.bundle.network), () => points.length
       ? points.map((d) => {
         const node = nodeMap.get(d.nodeId);
         return `<tr class="clickable" data-select-node="${d.nodeId}">
@@ -5365,7 +5446,7 @@ class PipingWorkbenchApp {
           ${d.disp.translationM.map((v) => `<td class="num">${u.fmt("displacement", v)}</td>`).join("")}
           ${d.disp.rotationRad.map((v) => `<td class="num">${u.fmt("rotation", v)}</td>`).join("")}</tr>`;
       }).join("")
-      : `<tr><td colspan="8" class="empty-hint">${escapeHtml(lc?.displacementsNA ?? "No displacements reported.")}</td></tr>`;
+      : `<tr><td colspan="8" class="empty-hint">${escapeHtml(lc?.displacementsNA ?? "No displacements reported.")}</td></tr>`);
     this.syncTableSelection();
   }
 
@@ -5391,6 +5472,7 @@ class PipingWorkbenchApp {
     if (data && this.history.current?.snapshot === snapshotNetwork(this.bundle.network)) this.rememberCatalog();
     this.clearance.clear();
     this.viewer.setCatalog(data);
+    this.viewReview.report.invalidate();
     if(this.showSupportLegend) this.renderSupportLegend();
     if (this.mode === "property") this.renderLegend();
     byId("catalog-status").textContent=data ? [data.spec,data.source,data.revision,data.valves.length+" valves",
@@ -5685,7 +5767,7 @@ class PipingWorkbenchApp {
   }
 
   /** Re-exports the computed sheets with the current placement and structural model (no solve). */
-  private refreshStabileoExports(): void {
+  private refreshStabileoExports(): Promise<void> | undefined {
     this.invalidateStabileoExports();
     const state = this.currentSupportSheets();
     if (!state?.sheets.length || this.readingLoadModel || !this.validStabileoPlacement()) return;
@@ -5693,7 +5775,7 @@ class PipingWorkbenchApp {
     const options = this.stabileoOptions();
     const sheets = state.sheets;
     const blocked = sheets.find(s => s.transferIssue || !s.converged || s.initialStiffnessOnly !== false);
-    void (async () => {
+    return (async () => {
       if (blocked) {
         state.exportStatus = "Stabileo export unavailable. " + (blocked.transferIssue ?? "Review support loads.");
       } else if (options?.structuralModel !== undefined && !options.structuralModel.trim()) {
@@ -5731,57 +5813,61 @@ class PipingWorkbenchApp {
     return this.solveState === "solved" && this.supportSheets?.bundle === this.bundle ? this.supportSheets.state : undefined;
   }
 
-  /** Computes the support load sheet of every operating condition once per solved bundle. */
-  private ensureSupportSheets(): void {
-    if (this.solveState !== "solved" || this.currentSupportSheets()) return;
+  private resetSupportSheets(): void {
+    this.supportSheets?.controller.abort();
+    this.supportSheets = null;
+  }
+
+  private ensureSupportSheets(exporting = false): Promise<void> | undefined {
+    if (this.solveState !== "solved") return;
+    if (this.currentSupportSheets()) {
+      if (!exporting || this.supportSheets?.pending || !this.supportSheets?.state.status)
+        return this.supportSheets?.pending;
+      // A failed worker can be retried by an explicit request. Rendering
+      // its diagnostic must not start another calculation by itself.
+      this.resetSupportSheets();
+    }
     const bundle = this.bundle;
     const state: SupportSheets = { sheets: [], status: "Computing the support load sheet…" };
-    this.supportSheets = { bundle, state };
-    const count = Math.max(1, bundle.network.conditions.length);
-    void (async () => {
+    const controller = new AbortController();
+    this.supportSheets = { bundle, state, controller };
+    const inputs = {
+      network: bundle.network,
+      omitted: this.occasionalRuns.filter(run => run.result.verified !== true).map(run => run.title),
+      occasional: this.occasionalRuns.filter(run => run.result.verified === true).map(run => ({
+        kind: run.kind === "WIN" ? ("wind" as const) : ("seismic" as const),
+        result: run.result,
+      })),
+    };
+    return this.supportSheets.pending = (async () => {
       try {
-        const sheets = [];
-        // Pure occasional reactions use the 21 °C modulus, so a wind or seismic run of one
-        // condition is the same W or E column in every condition's sheet.
-        const omitted = this.occasionalRuns.filter(run => run.result.verified !== true).map(run => run.title);
-        const occasional = this.occasionalRuns.filter(run => run.result.verified === true).map((run) => ({
-          kind: run.kind === "WIN" ? ("wind" as const) : ("seismic" as const),
-          result: run.result,
-        }));
-        for (let i = 0; i < count; i++) {
-          const sheet = await engine.supportLoadSheet(bundle.network, i, occasional);
-          if (omitted.length) {
-            sheet.warnings.push(`Unverified occasional cases omitted from the sheet and transfers: ${omitted.join(", ")}.`);
-            // The original bare fragment predates this warning. Rebuild its header too.
-            if (sheet.stabileoFragment) {
-              try {
-                sheet.stabileoFragment = (await engine.exportStabileoLoads(sheet, {})).fragment;
-              } catch (err) {
-                delete sheet.stabileoFragment;
-                sheet.transferIssue = err instanceof Error ? err.message : String(err);
-              }
-            }
-          }
-          sheets.push(sheet);
+        const result = exporting && largeModel(bundle.network)
+          ? await prepareSheets(inputs, controller.signal) : await computeSheets(inputs);
+        if (this.currentSupportSheets() !== state) return;
+        if (!result) {
+          this.reportRequest++;
+          state.status = "Support load preparation stopped. Retry the export to calculate the sheets.";
+          this.renderReports();
+          this.toast("warn", "Report cancelled", "Preparation stopped. No report was produced.");
+          return;
         }
-        state.sheets = sheets;
+        Object.assign(state, result);
         state.status = undefined;
-        if (sheets.length > 1) {
-          try {
-            state.envelope = await engine.supportLoadEnvelope(sheets);
-          } catch (err) {
-            state.envelopeStatus = `Support load envelope not available: ${err instanceof Error ? err.message : String(err)}`;
-          }
-        }
-        if (this.currentSupportSheets() === state) this.refreshStabileoExports();
+        await this.refreshStabileoExports();
       } catch (err) {
-        state.status = `Support load sheet not available: ${err instanceof Error ? err.message : String(err)}`;
+        const message = err instanceof Error ? err.message : String(err);
+        if (state.sheets.length) {
+          state.exports = undefined;
+          state.exportStatus = `Stabileo export not available: ${message}`;
+        } else state.status = `Support load sheet not available: ${message}`;
       }
-      if (this.bundle === bundle) {
+      if (this.currentSupportSheets() === state) {
         this.renderReports();
         if (this.showSupportLegend) this.renderSupportLegend();
       }
-    })();
+    })().finally(() => {
+      if (this.supportSheets?.state === state) this.supportSheets.pending = undefined;
+    });
   }
 
   private renderNozzlePicker(): void {
@@ -5844,9 +5930,17 @@ class PipingWorkbenchApp {
       "JSON stays in plant axes.";
   }
 
+  private showPrintSelection(): void {
+    const selection = byId("print-selection");
+    const plan = printPlan(this.printTemplate, this.caseSet);
+    selection.hidden = plan.complete && !this.printTemplate.name;
+    selection.textContent = ["Print / PDF", plan.label, plan.detail, plan.warning].filter(Boolean).join(" · ");
+  }
+
   private renderReports(): void {
     // An unsuccessful edit can leave the previous evaluation on the mutated network.
     if (this.solveState !== "solved" && this.solveState !== "preview") return;
+    this.showPrintSelection();
     const pressureOption = byId("report-select").querySelector<HTMLOptionElement>('option[value="pressureRanges"]');
     if (pressureOption) {
       pressureOption.hidden = !this.hasPressureChanges;
@@ -5896,17 +5990,68 @@ class PipingWorkbenchApp {
     }
   }
 
-  /** Every report for every case on one printable page (the browser can save it as PDF). */
-  private printReports(): void {
+  /** Keep the ready path synchronous. Never finish an earlier request on a new revision. */
+  private async outputReports(kind:"csv" | "sheet" | "print"): Promise<void> {
     if (this.solveState !== "solved" && this.solveState !== "preview") return;
-    const keys = this.caseSet.cases.map((c) => c.key);
+    const request = ++this.reportRequest;
+    const {bundle, caseSet, units, reportInfo, loadModelRead, linkRead} = this;
+    const plan = kind === "print" ? printPlan(this.printTemplate, caseSet) : undefined;
+    const needsSheets = !plan || plan.reports.some(report => report.id === "supportLoads");
+    const pending = needsSheets ? this.ensureSupportSheets(true) : undefined;
+    const sheets = needsSheets ? this.currentSupportSheets() : undefined;
+    if (pending) {
+      await pending;
+      if (request !== this.reportRequest) return;
+      if (this.currentSupportSheets() !== sheets || this.bundle !== bundle ||
+          this.caseSet !== caseSet || this.units !== units || this.reportInfo !== reportInfo ||
+          this.loadModelRead !== loadModelRead || this.linkRead !== linkRead) {
+        this.toast("warn", "Report cancelled", "Report inputs changed during preparation. Check the current revision and try again.");
+        return;
+      }
+    }
+    if (sheets && (this.readingLoadModel || sheets.exportStatus === "Updating Stabileo export…")) {
+      this.toast("warn", "Support loads", "Wait for the structural destination to finish updating and try again.");
+      return;
+    }
+    const source = sheets ?? {sheets: [], status: "Static preview. Solve the model to calculate support load sheets."};
+    const keys = caseSet.cases.map(c => c.key);
+    const reports = plan?.reports ?? REPORTS.filter(r => kind !== "sheet" || r.id === "supportLoads");
+    const tables = reports.flatMap(r => buildReport(r.id, bundle, caseSet, units,
+      plan && r.perCase ? plan.keys : keys, source, this.scheduledVessels, this.strokeReview.limits));
+    if (!plan) {
+      const name = kind === "sheet" ? "supportLoads" : "stress-report";
+      downloadText(`${slugify(bundle.network.name)}-${name}.csv`, tablesToCsv(tables), "text/csv;charset=utf-8");
+      return;
+    }
     const root = byId("print-root");
+    const stamp = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
+    const info = this.reportInfo;
+    const reference = [info?.project, info?.documentNo, info?.revision && "Rev " + info.revision]
+      .filter(Boolean).join(" · ");
+    let figures: HTMLElement[];
+    try {
+      const identity = [this.bundle.network.name, reference, this.units.system, stamp].filter(Boolean).join(" · ");
+      figures = this.viewReview.report.figures(identity);
+    } catch (error) {
+      this.toast("warn", "Check attached views", error instanceof Error ? error.message : "Review views in Reports.");
+      return;
+    }
     const { stress } = this.bundle.evaluation;
-    const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
     root.innerHTML = `<h1>${escapeHtml(this.bundle.network.name)} — ASME B31.3 stress report</h1>
-      <p class="print-meta">Stabileo Piping (engine ${escapeHtml(engine.version)}) · ${stamp} · units ${this.units.system} (${escapeHtml(this.units.describe())})
+      <p class="print-meta">${reference ? escapeHtml(reference) + " · " : ""}Stabileo Piping (engine ${escapeHtml(engine.version)}) · ${stamp} · units ${this.units.system} (${escapeHtml(this.units.describe())})
         · ${designSummary(this.bundle.evaluation).label} ${sifReview(stress.unverifiedSifNodes)} ${ignoredBendReview(stress.ignoredBendNodes)}</p>
-      ${REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys, this.currentSupportSheets(), this.scheduledVessels, this.strokeReview.limits)).map((t) => tableToHtml(t, stressRatioColor, "h2")).join("")}`;
+      ${tables.map((t) => tableToHtml(t, stressRatioColor, "h2")).join("")}`;
+    if (this.solveState === "preview") {
+      root.querySelector(".print-meta")!.prepend("Static preview · Saved results without a new calculation · ");
+    }
+    const issues = [...collectIssues(bundle), ...this.inputIssues];
+    for (const { title, result } of this.occasionalRuns) {
+      for (const message of result.warnings) issues.push({severity:"warn", source:"OCC · " + title, message});
+    }
+    for (const message of this.hydroResult?.warnings ?? []) issues.push({severity:"warn", source:"HYD", message});
+    const findings = omittedFindings(plan, bundle, caseSet, units, this.scheduledVessels, this.strokeReview.limits);
+    root.querySelector(".print-meta")!.after(printScope(plan, issues, findings, this.printTemplate.titleFields ? info : undefined));
+    root.append(...figures);
     document.body.classList.add("printing-report");
     window.print();
   }
@@ -6349,8 +6494,7 @@ class PipingWorkbenchApp {
     byId("hydraulic-fluid-name").textContent = network.fluid.name;
     const number = (value: number | undefined, digits: number, suffix = "") =>
       value === undefined ? "—" : value.toFixed(digits) + suffix;
-    const nodeMap = new Map(network.nodes.map((n) => [n.id, n]));
-    const edgeMap = new Map(network.edges.map((e) => [e.id, e]));
+    const defer = largeModel(network);
 
     byId<HTMLElement>("hydraulics-meta").textContent =
       `${hyd.iterations ?? "—"} iter · v_max ${evaluation.maxVelocityMS.toFixed(2)} m/s`;
@@ -6368,14 +6512,15 @@ class PipingWorkbenchApp {
       : "Hydraulic reference unavailable. Recalculate to see the liquid properties.";
 
     byId("hydraulic-pressure-heading").textContent = `P (${this.units.label("pressure")})`;
-    const nodesBody = byId<HTMLTableElement>("hydraulics-nodes-table").tBodies[0];
-    nodesBody.innerHTML = hyd.nodes
-      .map((nh) => {
-        const node = nodeMap.get(nh.nodeId);
-        const name = node?.name ?? `N${nh.nodeId}`;
-        const kind = node?.hydraulic.kind ?? "junction";
-        const z = nh.elevationM ?? node?.position[2] ?? 0;
-        return `
+    this.resultRows.render(byId("hydraulics-nodes-table"), defer, () => {
+      const nodeMap = new Map(network.nodes.map((n) => [n.id, n]));
+      return hyd.nodes
+        .map((nh) => {
+          const node = nodeMap.get(nh.nodeId);
+          const name = node?.name ?? `N${nh.nodeId}`;
+          const kind = node?.hydraulic.kind ?? "junction";
+          const z = nh.elevationM ?? node?.position[2] ?? 0;
+          return `
           <tr class="clickable" data-select-node="${nh.nodeId}">
             <td>${this.rowButton(`N${nh.nodeId}`, name)}</td>
             <td>${escapeHtml(kind)}</td>
@@ -6383,21 +6528,23 @@ class PipingWorkbenchApp {
             <td class="num">${this.units.fmt("pressure", nh.pressurePa)}</td>
             <td class="num">${z.toFixed(2)}</td>
           </tr>`;
-      })
-      .join("");
+        })
+        .join("");
+    });
 
-    const edgesBody = byId<HTMLTableElement>("hydraulics-edges-table").tBodies[0];
-    const pipeLoss = displayedPipeLosses(this.bundle);
-    edgesBody.innerHTML = hyd.edges
-      .map((eh) => {
-        const edge = edgeMap.get(eh.edgeId);
-        const name = edge?.name ?? `E${eh.edgeId}`;
-        const dn = edge ? edge.kind.dn : 0;
-        const local = eh.fluidState;
-        const stateTitle = local ? `Properties at ${local.temperatureC.toFixed(2)} °C and ${(local.pressureAbsPa / 1000).toFixed(2)} kPa abs` : "";
-        const plainValve = edge?.kind.kind === "valve" && !edge.kind.control ? edge.kind : undefined;
-        const dpPa = plainValve ? eh.isolationDpPa : eh.valve?.dpPa;
-        return `
+    this.resultRows.render(byId("hydraulics-edges-table"), defer, () => {
+      const edgeMap = new Map(network.edges.map((e) => [e.id, e]));
+      const pipeLoss = displayedPipeLosses(this.bundle);
+      return hyd.edges
+        .map((eh) => {
+          const edge = edgeMap.get(eh.edgeId);
+          const name = edge?.name ?? `E${eh.edgeId}`;
+          const dn = edge ? edge.kind.dn : 0;
+          const local = eh.fluidState;
+          const stateTitle = local ? `Properties at ${local.temperatureC.toFixed(2)} °C and ${(local.pressureAbsPa / 1000).toFixed(2)} kPa abs` : "";
+          const plainValve = edge?.kind.kind === "valve" && !edge.kind.control ? edge.kind : undefined;
+          const dpPa = plainValve ? eh.isolationDpPa : eh.valve?.dpPa;
+          return `
           <tr class="clickable" data-select-edge="${eh.edgeId}">
             <td>${this.rowButton(`E${eh.edgeId}`, name)}</td>
             <td class="num">${dn || "—"}</td>
@@ -6412,8 +6559,9 @@ class PipingWorkbenchApp {
             <td>${plainValve ? (plainValve.open ? "Isolation · open" : "Isolation · closed") : valveStatusCell(eh.valve)}</td>
             <td class="num">${number(dpPa === undefined ? undefined : dpPa / 1000, 1)}</td>
           </tr>`;
-      })
-      .join("");
+        })
+        .join("");
+    });
 
     const unverified = new Set(this.bundle.evaluation.issues?.filter(i => i.source === "npsh" && i.severity === "fail").map(i => i.edgeId));
     const pumpsBody = byId<HTMLTableElement>("hydraulics-pumps-table").tBodies[0];
@@ -6702,6 +6850,11 @@ class PipingWorkbenchApp {
           kind.insulationThicknessM = number / 1000;
           if (number > 0 && kind.insulationDensityKgM3 == null) kind.insulationDensityKgM3 = 128;
         } else if (id === "ed-e-bend") {
+          if (number > 0) {
+            const owner = net.edges.find(other => other.id !== edge.id && other.to === edge.to &&
+              other.kind.kind === "pipe" && (other.kind.bendRadiusM ?? 0) > 0);
+            if (owner) return reject(`N${edge.to} already has a bend on E${owner.id}. Edit the radius and bend properties there.`);
+          }
           kind.bendRadiusM = number || undefined;
           if (!number && net.stressData?.miterBends) delete net.stressData.miterBends[edgeId];
           this.renderSelectedEditor(false);
@@ -6906,8 +7059,8 @@ class PipingWorkbenchApp {
       for (const n of current.nodes) {
         if (used.has(n.id)) continue;
         const ref = pointReference(current, n.id);
-        if (ref || n.externalLoadKn || n.imposedDisplacementM) {
-          this.toast("warn", "Run kept", `N${n.id} ${ref ?? "carries a load or movement."} Review it before deleting E${edgeId}.`);
+        if (ref) {
+          this.toast("warn", "Run kept", `N${n.id} ${ref} Review it before deleting E${edgeId}.`);
           return;
         }
       }
@@ -7090,7 +7243,6 @@ class PipingWorkbenchApp {
         || net.stressData?.snubbers?.[String(nodeId)]?.length) return refuse("carries a support, snubber or load.");
     const ref = pointReference(net, nodeId);
     if (ref) return refuse(ref);
-    if (node.hydraulic.kind !== "junction" || node.hydraulic.demandM3S !== 0) return refuse("is a hydraulic boundary or draws flow.");
     const reducerEnd = importedReducers(net).ends.get(nodeId);
     if (reducerEnd) return refuse(reducerEnd);
     const [e1, e2] = incident;
@@ -7274,20 +7426,21 @@ class PipingWorkbenchApp {
       </details>`;
     // Snubbers along the global axes (rigid) are edited here; any other snubber is kept as it is.
     const snubbers = this.bundle.network.stressData?.snubbers?.[String(node.id)] ?? [];
-    const axisOf = (s: { direction: Vec3; stiffnessKnM?: number }) => {
-      if (s.stiffnessKnM !== undefined) return -1;
-      const len = Math.hypot(...s.direction);
-      return [0, 1, 2].find((k) => len > 0 && Math.abs(Math.abs(s.direction[k]) / len - 1) < 1e-9) ?? -1;
-    };
-    const snubbedAxes = new Set(snubbers.map(axisOf).filter((k) => k >= 0));
-    const otherSnubbers = snubbers.filter((s) => axisOf(s) < 0).length;
+    const axes = snubbers.map(rigidSnubberAxis);
+    const snubbedAxes = new Set(axes.filter(k => k >= 0));
+    const retained = snubbers.filter((_, i) => axes[i] < 0);
+    const grouped = ["X", "Y", "Z"].flatMap((axis, k) => {
+      const count = axes.filter(a => a === k).length;
+      return count > 1 ? [axis + " controls all " + count + " rigid devices on this axis."] : [];
+    });
     const snubberHtml = `
       <div class="field">
         <span title="A snubber holds the pipe under seismic, wind, slug and other occasional loads and in the modal analysis, and lets it move under weight, pressure and thermal expansion">Snubbers (rigid)</span>
         <div class="row-actions">
           ${["X", "Y", "Z"].map((c, k) => `<label><input type="checkbox" id="ed-n-snb-${k}" ${snubbedAxes.has(k) ? "checked" : ""} /> ${c}</label>`).join("")}
         </div>
-        ${otherSnubbers ? `<p class="field-hint">${otherSnubbers} more snubber(s) off the axes or with a stiffness, kept as imported.</p>` : ""}
+        ${grouped.map(text => `<p class="field-hint">${text}</p>`).join("")}
+        ${retained.map(s => `<p class="field-hint">Retained · direction XYZ [${escapeHtml(s.direction.join(", "))}] · ${s.stiffnessKnM === undefined ? "rigid" : escapeHtml(String(s.stiffnessKnM)) + " kN/m"}</p>`).join("")}
       </div>`;
     const branchHtml = pipesHere >= 3 ? `
       <label class="field">
@@ -7310,14 +7463,8 @@ class PipingWorkbenchApp {
     const hasGap = (kind: string) => kind === "guide" || kind === "lineStop";
     const gapMm = node.support.kind === "guide" || node.support.kind === "lineStop" ? (node.support.clearanceM ?? 0) * 1000 : 0;
 
-    const hydraulicLabel = { reservoir: "Head (m)", junction: "Demand (m³/h)", tank: "Level (m)" } as const;
     const hydraulicKind = node.hydraulic.kind;
-    let hydVal =
-      node.hydraulic.kind === "reservoir"
-        ? node.hydraulic.totalHeadM
-        : node.hydraulic.kind === "junction"
-          ? node.hydraulic.demandM3S * 3600
-          : node.hydraulic.levelM;
+    const hydVal = hydraulicValue(node.hydraulic);
 
     bodyEl.innerHTML = `
       <div class="form-grid-2">
@@ -7362,7 +7509,7 @@ class PipingWorkbenchApp {
         </label>
         <label class="field">
           <span id="ed-n-hyd-lbl">${hydraulicLabel[hydraulicKind]}</span>
-          <input type="number" id="ed-n-hyd-val" step="1" value="${hydVal}" />
+          <input type="number" id="ed-n-hyd-val" step="any" value="${hydVal}" />
         </label>
       </div>
       ${snubberHtml}
@@ -7381,8 +7528,8 @@ class PipingWorkbenchApp {
       this.setAppendFrom(nodeId);
     });
     byId<HTMLButtonElement>("btn-ed-merge").addEventListener("click", () => this.removePoint(nodeId));
-    // A tank's diameter is kept, so switching it to another condition and back restores it.
-    const tankDiameterM = node.hydraulic.kind === "tank" ? node.hydraulic.diameterM : 1;
+    // A tank can be reselected within this editor. Undo restores it after leaving the point.
+    const tankDiameterM = node.hydraulic.kind === "tank" ? node.hydraulic.diameterM : undefined;
     // The inspector survives live solves. Only write the field that fired
     // change, using the latest model for all other axes and properties.
     const commitNode = (event: Event) => {
@@ -7441,15 +7588,38 @@ class PipingWorkbenchApp {
         } else if (!gap && (support.kind === "guide" || support.kind === "lineStop" || support.kind === "rest")) {
           support.friction = value;
         } else return;
-      } else if (id === "ed-n-hyd" || id === "ed-n-hyd-val") {
-        const hk = byId<HTMLSelectElement>("ed-n-hyd").value;
-        const hv = id === "ed-n-hyd" ? hydVal : number(hydVal);
-        if (hv === undefined) return;
-        if (hk === "reservoir") node.hydraulic = { kind: "reservoir", totalHeadM: hv };
-        else if (hk === "tank") node.hydraulic = { kind: "tank", levelM: hv, diameterM: node.hydraulic.kind === "tank" ? node.hydraulic.diameterM : tankDiameterM };
-        else if (hk === "junction") node.hydraulic = { kind: "junction", demandM3S: hv / 3600 };
-        hydVal = hv;
-        byId("ed-n-hyd-lbl").textContent = hydraulicLabel[node.hydraulic.kind];
+      } else if (id === "ed-n-hyd") {
+        const kind = el.value;
+        el.value = node.hydraulic.kind;
+        if (kind === node.hydraulic.kind || (kind !== "reservoir" && kind !== "junction" && kind !== "tank")) return;
+        const previous = JSON.stringify(node.hydraulic);
+        requestBoundary(nodeId, node.hydraulic, kind, tankDiameterM,
+          raw => boundaryValue(kind, editNumber(raw), tankDiameterM), next => {
+            const current = this.bundle.network.nodes.find(n => n.id === nodeId);
+            if (!current || !bodyEl.contains(el) || this.selection?.kind !== "node" || this.selection.id !== nodeId
+              || JSON.stringify(current.hydraulic) !== previous) {
+              this.toast("warn", "Condition kept", "The point changed. Reopen the hydraulic editor.");
+              return;
+            }
+            current.hydraulic = next;
+            el.value = next.kind;
+            byId("ed-n-hyd-lbl").textContent = hydraulicLabel[next.kind];
+            byId<HTMLInputElement>("ed-n-hyd-val").value = String(hydraulicValue(next));
+            this.scheduleLiveResolve();
+          });
+        return;
+      } else if (id === "ed-n-hyd-val") {
+        const h = node.hydraulic;
+        const previous = hydraulicValue(h);
+        const value = editNumber(el.value);
+        if (value === previous) return;
+        const next = boundaryValue(h.kind, value, h.kind === "tank" ? h.diameterM : undefined);
+        if (typeof next === "string") {
+          el.value = String(previous);
+          this.toast("warn", `N${nodeId}`, next + " The previous value was kept.");
+          return;
+        }
+        node.hydraulic = next;
       } else if (/^ed-n-f[0-5]$/.test(id)) {
         const k = Number(id.at(-1));
         const forces = node.externalLoadKn ?? [0, 0, 0, 0, 0, 0];
@@ -7486,8 +7656,7 @@ class PipingWorkbenchApp {
           return;
         }
         const all = { ...(net.stressData?.snubbers ?? {}) };
-        const list = (all[String(nodeId)] ?? []).filter(s => axisOf(s) !== k);
-        if ((el as HTMLInputElement).checked) list.push({ direction: [0, 1, 2].map(i => i === k ? 1 : 0) as Vec3 });
+        const list = editRigidSnubbers(all[String(nodeId)] ?? [], k, (el as HTMLInputElement).checked);
         if (list.length) all[String(nodeId)] = list;
         else delete all[String(nodeId)];
         net.stressData = { ...(net.stressData ?? {}), snubbers: all };
@@ -7846,14 +8015,14 @@ class PipingWorkbenchApp {
     else if (row.dataset.selectNode !== undefined) this.handleSelect({ kind: "node", id: Number(row.dataset.selectNode) });
   }
 
-  private syncTableSelection(): void {
+  private syncRowSelection(root: ParentNode): void {
     const sel = this.selection;
     // New buttons start unpressed. Visit every occurrence of the picked
     // item and any previous highlights, including rows in reused grids.
     let rows = "tr.clickable.selected";
     if (sel?.kind === "edge" || sel?.kind === "node")
       rows += `,tr.clickable[data-select-${sel.kind}="${sel.id}"]`;
-    for (const row of document.querySelectorAll<HTMLTableRowElement>(rows)) {
+    for (const row of root.querySelectorAll<HTMLTableRowElement>(rows)) {
       const selected = (sel?.kind === "edge" && Number(row.dataset.selectEdge) === sel.id) ||
         (sel?.kind === "node" && Number(row.dataset.selectNode) === sel.id);
       if (row.classList.contains("selected") !== selected) {
@@ -7867,6 +8036,11 @@ class PipingWorkbenchApp {
         row.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
     }
+  }
+
+  private syncTableSelection(): void {
+    this.syncRowSelection(document);
+    const sel = this.selection;
     this.renderProjectOverview();
     const status = byId("status-selection");
     const item = sel?.kind === "edge" ? this.bundle.network.edges.find((edge) => edge.id === sel.id)
@@ -7889,6 +8063,7 @@ class PipingWorkbenchApp {
   private async editTitleBlock(): Promise<void> {
     const info = await editReportInfo(this.reportInfo);
     if (!info) return;
+    if (JSON.stringify(this.reportInfo) !== JSON.stringify(info)) this.viewReview.report.invalidate();
     this.reportInfo = info;
     // Autosave the last model that solved, not an edit still waiting (or failing) to solve:
     // the title block must not make a working recovery copy unusable.
@@ -7970,15 +8145,15 @@ class PipingWorkbenchApp {
     }
     try {
       let html = engine.reportHtml(`Calculation report — ${this.bundle.network.name}`, md);
-      // The stress isometric goes at the end, on its own page, with the same title block.
+      // The report includes a geometry drawing with the same title block.
       try {
         const sheet = await engine.runNetworkCommand(this.bundle.network, {
-          command: "renderIsometricSvg", options: isometricSheetOptions(this.reportInfo, this.bundle.network.name),
+          command: "renderIsometricSvg", includeStressRatios: false, options: isometricSheetOptions(this.reportInfo, this.bundle.network.name),
         } as unknown as CommandRequest);
         const svg = typeof sheet === "string" ? sheet : (sheet as { svg?: unknown } | null)?.svg;
         if (typeof svg === "string" && svg.includes("<svg") && html.includes("</body>")) {
           html = html.replace("</body>", `<section class="isometric-sheet" style="page-break-before: always; break-before: page">
-<h2>Stress isometric</h2>
+<h2>Model isometric</h2>
 <style>.isometric-sheet svg { width: 100%; height: auto; }</style>
 ${svg.slice(svg.indexOf("<svg"))}
 </section>

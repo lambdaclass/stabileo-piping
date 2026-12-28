@@ -89,7 +89,7 @@ test("CSV uses the same end screen independent of user thresholds, without maski
     assert.match(lines[0], /End screen v1 \(ratio\)/);
     assert.match(
       lines.find((l) => l.includes('"End S_E"') && l.includes(",2,1,")),
-      /"Unverified","Expansion",2.5,"stress",""$/,
+      /"Unverified","Expansion",2.5,"stress","",""$/,
     );
   }
 });

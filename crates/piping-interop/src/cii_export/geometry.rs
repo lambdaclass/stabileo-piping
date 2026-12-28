@@ -104,14 +104,22 @@ impl<'a> ExportGeometry<'a> {
                 EdgeKind::Pipe {
                     bend_radius_m: Some(radius),
                     ..
-                } => Some(Bend {
-                    radius,
-                    flanged_ends: section.map_or(0, |s| s.bend_flanged_ends),
-                    flexibility: section
-                        .and_then(|s| s.bend_flexibility_factor)
-                        .unwrap_or(0.0),
-                    stations: Vec::new(),
-                }),
+                } => {
+                    if !radius.is_finite() || radius < 0.0 {
+                        return Err(format!(
+                            "E{}: bend_radius_m must be finite and nonnegative for CII export.",
+                            edge.id
+                        ));
+                    }
+                    (radius > 0.0).then(|| Bend {
+                        radius,
+                        flanged_ends: section.map_or(0, |s| s.bend_flanged_ends),
+                        flexibility: section
+                            .and_then(|s| s.bend_flexibility_factor)
+                            .unwrap_or(0.0),
+                        stations: Vec::new(),
+                    })
+                }
                 _ => None,
             };
             elements.push(Element {

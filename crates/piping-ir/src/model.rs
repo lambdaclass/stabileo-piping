@@ -548,7 +548,7 @@ pub struct PipingNetwork {
     pub edges: Vec<PipingEdge>,
     #[serde(default)]
     pub obstacles: Vec<ObstacleBox>,
-    #[serde(default, skip_serializing_if = "StressModelData::is_empty")]
+    #[serde(default, alias = "stress_data", skip_serializing_if = "StressModelData::is_empty")]
     pub stress_data: StressModelData,
 }
 
@@ -595,7 +595,7 @@ pub struct StressModelData {
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub inline_components: BTreeMap<EdgeId, InlineComponent>,
     /// Overrides keyed by operating condition ID.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_condition_map")]
     pub cases: BTreeMap<String, StressCase>,
     /// Declared branch connection types keyed by junction node ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
@@ -605,7 +605,7 @@ pub struct StressModelData {
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub pending_branch_sifs: BTreeMap<NodeId, BranchType>,
     /// Axial stop clearance (m) at a supported guide.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    #[serde(alias = "guide_stops", skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub guide_stops: BTreeMap<NodeId, f64>,
     /// Entered axial stiffness (kN/m) of a `LineStop`, applied to both axial faces in place of
     /// the contact stiffness the stress solver derives from pipe bending and support spacing.
@@ -614,7 +614,7 @@ pub struct StressModelData {
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub line_stop_stiffness_kn_m: BTreeMap<NodeId, f64>,
     /// Exactly fixed components of a directional support, in global DOF order.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    #[serde(alias = "fixed_dofs", skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub fixed_dofs: BTreeMap<NodeId, [bool; 6]>,
     /// Initial-slope approximations preserved across project save and reload.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
@@ -623,7 +623,7 @@ pub struct StressModelData {
     /// holds the pipe against moving toward −axis and leaves it free toward +axis (a rest
     /// under the pipe is `1` on Z), `-1` the reverse, `0` acts both ways. A stress solve with
     /// contact models them as one-way gaps that lift off; a linear solve keeps them two-way.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    #[serde(alias = "one_way_dofs", skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub one_way_dofs: BTreeMap<NodeId, [i8; 3]>,
     /// Pipe joints at nodes, whose SIF applies to the pipe ends meeting there.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
@@ -689,7 +689,8 @@ pub struct MiterBend {
 /// A snubber along `direction` (global axes, any length; its sign does not matter). Without
 /// `stiffness_kn_m` it is rigid.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+// A misspelled stiffness silently turns an elastic device into a rigid one.
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Snubber {
     pub direction: [f64; 3],
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -707,6 +708,13 @@ pub struct NodeLink {
 }
 
 impl StressModelData {
+    /// Changing this support kind would orphan an explicit restraint.
+    pub fn has_directional_override(&self, id: NodeId) -> bool {
+        self.guide_stops.contains_key(&id)
+            || self.fixed_dofs.contains_key(&id)
+            || self.one_way_dofs.contains_key(&id)
+    }
+
     /// Wall allowance `c` (m) the model gives an edge: its section's value, else the line's.
     /// `None` leaves the analysis option in force.
     pub fn corrosion_allowance_for(&self, edge: EdgeId) -> Option<f64> {
@@ -857,10 +865,10 @@ pub struct StressCase {
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub edges: BTreeMap<EdgeId, StressEdgeCase>,
     /// Prescribed global translation (m) and rotation (rad). None is a free DOF.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_case_nodes")]
     pub movements: BTreeMap<NodeId, [Option<f64>; 6]>,
     /// Operating-only forces (kN) and moments (kN·m).
-    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_case_nodes")]
     pub loads: BTreeMap<NodeId, [f64; 6]>,
     /// The operating state is solved with the spring hangers' stiffness only, without their
     /// preset (cold) load, as a CAESAR II operating case without the hanger preload term `H`.
@@ -894,29 +902,93 @@ pub struct StressEdgeCase {
     pub thermal_strain: Option<f64>,
 }
 
-/// Decode ID maps from numeric keys or JSON object keys buffered by an internally tagged command.
+/// Read pairs before collecting. A BTreeMap would already have discarded
+/// repeated property names, even before converting "03" and "3" to one ID.
+fn unique_map<'de, D, Raw, K, T>(
+    deserializer: D,
+    key: fn(Raw) -> Result<K, String>,
+    duplicate: fn(&K) -> String,
+) -> Result<BTreeMap<K, T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    Raw: Deserialize<'de>,
+    K: Ord,
+    T: Deserialize<'de>,
+{
+    use serde::de::{Error, MapAccess, Visitor};
+    use std::collections::btree_map::Entry;
+    use std::marker::PhantomData;
+
+    struct Unique<Raw, K, T> {
+        key: fn(Raw) -> Result<K, String>,
+        duplicate: fn(&K) -> String,
+        value: PhantomData<T>,
+    }
+
+    impl<'de, Raw: Deserialize<'de>, K: Ord, T: Deserialize<'de>> Visitor<'de> for Unique<Raw, K, T> {
+        type Value = BTreeMap<K, T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("one entry per identifier")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+            let mut entries = BTreeMap::new();
+            while let Some(raw) = map.next_key::<Raw>()? {
+                let key = (self.key)(raw).map_err(M::Error::custom)?;
+                match entries.entry(key) {
+                    Entry::Vacant(slot) => { slot.insert(map.next_value()?); }
+                    Entry::Occupied(slot) => return Err(M::Error::custom((self.duplicate)(slot.key()))),
+                }
+            }
+            Ok(entries)
+        }
+    }
+
+    deserializer.deserialize_map(Unique { key, duplicate, value: PhantomData })
+}
+
+/// Numeric keys or object keys buffered by an internally tagged command.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum IdKey {
+    Number(usize),
+    Text(String),
+}
+
+impl IdKey {
+    fn numeric(self) -> Result<usize, String> {
+        match self {
+            Self::Number(id) => Ok(id),
+            Self::Text(text) => text.parse::<usize>().map_err(|err| err.to_string()),
+        }
+    }
+}
+
+fn deserialize_case_nodes<'de, D, T>(deserializer: D) -> Result<BTreeMap<NodeId, T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    unique_map(deserializer, IdKey::numeric, |id| format!("Duplicate stress case vector for N{id}"))
+}
+
 pub fn deserialize_id_map<'de, D, T>(deserializer: D) -> Result<BTreeMap<usize, T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
 {
-    #[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-    #[serde(untagged)]
-    enum Key {
-        Number(usize),
-        Text(String),
-    }
+    unique_map(deserializer, IdKey::numeric, |id| format!("Duplicate numeric ID {id}"))
+}
 
-    BTreeMap::<Key, T>::deserialize(deserializer)?
-        .into_iter()
-        .map(|(key, value)| {
-            let id = match key {
-                Key::Number(id) => id,
-                Key::Text(text) => text.parse().map_err(serde::de::Error::custom)?,
-            };
-            Ok((id, value))
-        })
-        .collect()
+/// Operating condition names are exact strings. In this map "01" and "1"
+/// are distinct, as are "HOT" and "hot".
+pub fn deserialize_condition_map<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    unique_map(deserializer, Ok, |id| format!("Duplicate operating condition key '{id}'"))
 }
 
 fn default_version() -> u32 {

@@ -121,3 +121,49 @@ test("Fitted springs cannot be rescaled and still count as evidence", () => {
   f.stiffness.factor = 2;
   assert.throws(() => operatingReport(t, l, f), /Spring results/);
 });
+
+test("seismic print keeps all five solver records, including unavailable evidence in older studies", () => {
+  const { t, l, f } = inputs();
+  const clean = { nullModeCount: 0, finiteSpectrumReported: false, solver: [] };
+  const spectrum = {
+    format: "station-dynamic/1",
+    status: "hold", synthetic: true, verdict: null,
+    network: t.station, conditionId: t.condition.id,
+    demand: { dampingRatio: 0.05, zpaG: 0.1, plateauG: 0.25 },
+    modal: {
+      fundamentalHz: 1, modeCounts: { mass: 3, coarse: 1, fine: 2 }, modes: [{}, {}, {}],
+      cumulativeMass: { X: 0.93, Y: 0.91, Z: 0.4 }, target: 0.9,
+      adequate: { X: true, Y: true, Z: false }, modalDiagnostics: clean,
+    },
+    cases: ["X", "Y"].map((axis) => ({
+      axis, modalDiagnostics: { coarse: clean, fine: clean }, checks: { converged: true },
+      baseShearKn: { static: 1, amplitude: 2 }, peakDisplacement: { m: 0.01, node: 31 },
+      linearContactQuestioned: [],
+    })),
+    warnings: [], limitations: [],
+  };
+  const print = () => operatingReport(t, l, f, [], { spectrum });
+  const html = print();
+  assert.match(html, /90% mass target applies to X and Y.*Z participation \(40.0%\).*reference only/);
+  assert.doesNotMatch(html, /Review modal basis/);
+  assert.equal(html.match(/No solver flags/g).length, 5);
+
+  for (const patch of [
+    { targetAxes: ["X", "Z"] }, { target: 0.7 },
+    { cumulativeMass: { X: 0.8999999999, Y: 0.91, Z: 0.4 } },
+    { modeCounts: { mass: 3, coarse: 3, fine: 2 } },
+  ]) {
+    const original = spectrum.modal;
+    spectrum.modal = { ...original, ...patch };
+    assert.throws(print, /Missing spectral/);
+    spectrum.modal = original;
+  }
+  delete spectrum.cases[0].modalDiagnostics;
+  spectrum.cases[1].modalDiagnostics.fine = { ...clean, nullModeCount: 2 };
+  const review = print();
+  assert.match(review, /Review modal basis · X · coarse, X · fine, Y · fine/);
+  assert.equal(review.match(/Diagnostics unavailable/g).length, 2);
+  assert.match(review, /Y · fine<\/td><td>2<\/td><td>Zero-frequency modes excluded: 2/);
+  spectrum.modal.modalDiagnostics = { ...clean, solver: [{ code: "<script>", severity: "error" }] };
+  assert.throws(print, /Invalid modal solver/);
+});

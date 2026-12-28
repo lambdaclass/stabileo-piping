@@ -6,6 +6,8 @@ use crate::tees::{reducer_factors, PipeDims, ReducerGeometry};
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Trial {
     pub bilinear: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installation_temperature_c: Option<f64>,
     pub frictionless: bool,
     pub bilateral_guides: bool,
     pub plain_junctions: bool,
@@ -297,6 +299,29 @@ impl Trial {
             infer_b169_reducers: self.infer_reducers,
             reducer_elements: self.reducers.iter().map(|r| [r.from, r.to]).collect(),
         })
+    }
+
+    pub fn ambient(&self, raw: &mut CiiRaw, notes: &mut Vec<String>) -> Result<(), String> {
+        // XML omits the installation temperature. Apply the sensitivity before
+        // import so that every blank temperature still means "as installed".
+        if let Some(c) = self.installation_temperature_c {
+            if raw.ambient.is_some()
+                || !c.is_finite()
+                || c <= -273.15
+                || (c * 1000.).round() / 1000. != c
+            {
+                return Err("Installation trial needs an absent ambient and a finite temperature above absolute zero with at most three decimal places.".into());
+            }
+            // read_input accepts only C (native Celsius) and F (zero offset).
+            let units = raw.units.ok_or("Missing temperature units")?;
+            raw.ambient = Some(if units[7] == 0. {
+                (c * 1.8 + 32.) * units[6]
+            } else {
+                c
+            });
+            notes.push(format!("Sensitivity only · installation temperature supplied by reviewer, {:.3} °C. Check ambient and the expansion table against the original run.", c));
+        }
+        Ok(())
     }
 
     // The import already checked candidate length, offset and unique directed pair.

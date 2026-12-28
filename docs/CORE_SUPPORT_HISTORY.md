@@ -339,8 +339,8 @@ modal basis. Reaching the target gives no convergence or transfer approval.
 
 Keep the run JSON separately. Current records declare
 `modal_mass_columns: true`. The traced timeline, support history, selected
-sample, reaction differences and damper loads repeat four columns at the
-end of every row. They carry dimensionless fractions with round-trip
+sample, reaction differences and damper loads repeat four columns before
+the solver diagnostics in every row. They carry dimensionless fractions with round-trip
 precision in the order `modal_mass_x`, `modal_mass_y`, `modal_mass_z`,
 `modal_mass_target`. Four blank cells mean unavailable. A literal zero is a
 reported value. Compare the numbers before rounding to percentages.
@@ -480,9 +480,33 @@ The Python readers report `modal_diagnostics` and
 `origin.modalDiagnostics`. Missing or null diagnostics, including legacy
 records and standalone CSVs, require review. A malformed record or duplicate
 pair invalidates the evidence. A warning by itself does not change the exit
-status. A clear diagnostic record gives no transfer authorization. The CSV
-has no independent copy of this block and cannot detect a plausible change
-to it. Keep the run JSON with the original export.
+status. A clear diagnostic record gives no transfer authorization.
+
+### Match diagnostics to the exported readings
+
+New run records declare `modal_diagnostics_columns: true`. The traced
+timeline, selected support sample, full history, reaction comparisons and
+damper exports end each row with three columns in this order.
+
+| Field | Contents |
+|---|---|
+| `modal_null_mode_count` | Number of zero-frequency modes excluded from the retained basis |
+| `modal_finite_spectrum_reported` | `true` if the solver reported a finite spectrum, otherwise `false` |
+| `modal_solver_diagnostics` | Ordered pairs such as `KnownIssue:warning`, separated by a vertical bar |
+
+Keep an empty last field when the solver reported no codes. For example
+`0,false,` supplies a count and flag. Three blank fields mean the
+diagnostic record is unavailable. A truncated row is invalid.
+
+Check each row against the separately retained `resolved.modalDiagnostics`.
+The Python readers identify the source as `runAndCsv`, `legacyRun`,
+`csvOnly` or `unknown`. A record from before this change can be read with
+its original files but requires review, even if the run JSON alone says
+there were no flags. CSV alone also requires review. The readers reject
+a missing column, disagreement between rows or a change to only one file.
+Coordinated edits to both sources are outside this check. Keep the
+original files together. A matching set still needs independent review
+of the solution, signs, units and transfer assumptions.
 
 For a reproducible check, run `node --test tests/surge-history.test.mjs`
 from `web/` after rebuilding WASM. The public surge line retains four

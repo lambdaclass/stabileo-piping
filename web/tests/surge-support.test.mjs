@@ -163,8 +163,18 @@ test("select supports by tag, read one signed instant, transfer to structure, an
   assert.equal(verify(),1,"The hydraulic failure must remain visible at handoff");
   const edited=JSON.parse(receipt);
   assert.equal(edited.modal_mass_columns,true);
+  assert.equal(edited.modal_diagnostics_columns,true);
+  const d=edited.resolved.modalDiagnostics;
+  const changed=structuredClone(edited);
+  changed.resolved.modalDiagnostics.nullModeCount++;
+  await writeFile(join(dir,"receipt"),JSON.stringify(changed));
+  assert.equal(verify(),2,"Run-only change must invalidate the signed series");
+  await writeFile(join(dir,"receipt"),receipt);
   const mass=edited.resolved.modalMass;
   for(const row of [...full,...parse(history),inv]) {
+    assert.equal(row.modal_null_mode_count,String(d.nullModeCount));
+    assert.equal(row.modal_finite_spectrum_reported,String(d.finiteSpectrumReported));
+    assert.equal(row.modal_solver_diagnostics,d.solver.map(s=>s.code+":"+s.severity).join("|"));
     for(const key of ["x","y","z","target"])
       assert.equal(row["modal_mass_"+key],String(mass[key]));
   }
@@ -172,7 +182,13 @@ test("select supports by tag, read one signed instant, transfer to structure, an
   await writeFile(join(dir,"receipt"),JSON.stringify(edited));
   assert.equal(verify(),2,"A changed mass in an otherwise matching run must be detected");
   await writeFile(join(dir,"receipt"),receipt);
-  const changeTarget=text=>text.replace(/,0\.9\r\n$/,",0.8\r\n");
+  const changeTarget=text=>{
+    const rows=text.trimEnd().split("\r\n");
+    const cells=rows.at(-1).split(",");
+    cells[rows[0].split(",").indexOf("modal_mass_target")]="0.8";
+    rows[rows.length-1]=cells.join(",");
+    return rows.join("\r\n")+"\r\n";
+  };
   for(const [key,text] of [["history",history],["sample",sample]]) {
     await writeFile(join(dir,key),changeTarget(text));
     assert.equal(verify(),2,"Contradictory modal target in "+key);

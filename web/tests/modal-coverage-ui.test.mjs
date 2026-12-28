@@ -27,6 +27,7 @@ test("CIRSOC spectrum puts modal coverage ahead of the occasional check and clea
   const badge=root.locator(".audit-summary .verdict-badge");
   const rows=root.locator("table").first().locator("tbody tr td:last-child");
   const initial=await solve();
+  assert.match(initial,/Warning · KnownIssue/);
   assert.match(initial,/12 modes.*X 71\.62%.*Target 90%.*Review required/);
   assert.equal(await root.locator("details[open]").count(),0);
   assert.equal(await badge.innerText(),"Review");
@@ -81,6 +82,7 @@ test("per-leg DLF and time history each carry their own coverage and fixed DLF c
   const check=result.locator(".result-summary").filter({hasText:"B31.3 occasional"});
   const solve=()=>page.click(".surge-form button[type=submit]");
   await solve();
+  assert.match(await mass.innerText(),/Warning · KnownIssue/);
   assert.match(await mass.innerText(),/DLF modal mass · 20 modes · X 75\.55%.*Modes at OPE1.*Stress at OPE1.*Review required/);
   assert.match(await check.innerText(),/Review.*Per-leg DLF/);
   if(process.env.MODAL_SHOTS) {

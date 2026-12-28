@@ -22,6 +22,11 @@ The same run as a JSON command, with `network` the result of `loadExample` named
 }
 ```
 
+Check [which pipe declares each bend](INTEROP_TRANSFER.md#declare-a-bend-on-one-incoming-pipe)
+before computing a structural history. A duplicate positive radius at the same
+corner stops the structural calculation. Recheck older work when both incoming
+pipes declared the bend, even if the recorded stress check was verified.
+
 ## Dampers and snubbers
 
 `dampers` are viscous devices given with the analysis. The force is −c·sign(v)·max(|v| − v₀, 0) along the axis, with c in N·s/m and the deadband v₀ in m/s (mm/s in the web form). The axis is normalized. Lock-up, release rate, stroke and hysteresis of a manufacturer's device are not modelled.
@@ -129,8 +134,23 @@ Reproduce with the matching WASM build and `cd web && npm run build && node --te
 ### Diagnostics for the retained basis
 
 Check [the modal solver record](CORE_SUPPORT_HISTORY.md#read-the-modal-solver-record)
-on each history. The final extraction reports excluded zero-frequency modes,
+for each calculation. Modal analysis and each spectrum store `modalDiagnostics`
+on the modal summary. A computed factor carries its own record in
+`dynamicLoadFactors.modalDiagnostics`. A fixed factor has no modal extraction.
+The workbench flags excluded zero-frequency modes, solver errors and missing
+or unreadable records for review. It preserves a failing stress result.
+Warnings and finite-spectrum notices are displayed separately from those
+reasons for review. Read the full messages before interpreting the result.
+
+The two-node free-torsion example in `web/tests/modal-coverage.test.mjs`
+exercises the WASM modal and spectrum commands directly. The commands retain
+two positive modes and report one zero-frequency mode. The normal project
+import rejects the static mechanism, so this case is a command-level control.
+
+The transient extraction reports excluded zero-frequency modes,
 finite-spectrum notice presence and distinct warning or error codes under
 `structuralHistory.modalDiagnostics`. A positive excluded count or an error
 holds load review independently of `verified`, which refers to stress.
 Retain the run JSON when reviewing any signed series outside the workbench.
+[Compare the three diagnostic columns](CORE_SUPPORT_HISTORY.md#match-diagnostics-to-the-exported-readings)
+on every row against its run. Older exports without the columns require review.

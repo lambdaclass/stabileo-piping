@@ -58,6 +58,13 @@ test("Alt-SUS supplies stress stations but cannot establish displacement compati
     const held = at(JSON.parse(call(alt)).data, 2);
     assert.equal(held.rows.filter(row => row.quantity === "S_L").length, 7);
     assert.match(held.notes.join(" "), /stress only/);
+    // A stress-only table with the file's only motion rows must not turn
+    // the post-solve check into a rejection of otherwise usable stresses.
+    const onlyHeld = alt.replace(motions, t => t.includes("(Alt-SUS)") ? t : "");
+    const report = JSON.parse(call(onlyHeld));
+    assert.equal(report.status, "ok", report.message);
+    assert.deepEqual(at(report.data, 2).rows, held.rows);
+    assert(!report.data.cases.some(c => c.rows.some(r => r.quantity === "Translation")));
   }
 });
 

@@ -1,3 +1,4 @@
+import { withSusReactions, guideAt20 } from "./commercial-reaction-fixture.mjs";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -11,6 +12,24 @@ async function start(p) {
   await p.click("#btn-commercial-benchmark");
   return p.locator("#commercial-benchmark");
 }
+test("A mechanical-only comparison explains its scope on screen and in the printable report", async t => {
+  const p = await open(t);
+  const d = await start(p);
+  const file = kind => "../docs/examples/commercial-review/DEMO_" + kind + ".XML";
+  await d.locator("[data-input]").setInputFiles(file("INPUT"));
+  const xml = readFileSync(file("OUTPUT"), "utf8").replace('CODE="B31.3"', 'CODE="B31.3 Chapter IX -2018, Aug 30, 2019"');
+  await d.locator("[data-output]").setInputFiles({name:"dated.xml", mimeType:"application/xml", buffer:Buffer.from(xml)});
+  await d.locator("[data-confirm] input").check();
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-replay[open]").waitFor();
+  const html = await download(p, () => d.locator("[data-html]").click());
+  for (const text of [await d.locator(".cb-replay").innerText(), html]) {
+    assert.match(text, /Stress comparison withheld for all cases .*B31.3 Chapter IX-2018/);
+    assert.doesNotMatch(text, /No explicit edition/);
+  }
+  assert.ok(await d.locator('[data-display] option[value="stress"]').isDisabled());
+});
+
 test("Synthetic benchmark locates nodes, shows signed components, separates tolerances and records skipped cases", async (t) => {
   const p = await open(t),
     before = await save(p),
@@ -202,7 +221,7 @@ async function loadGappedGuide(d) {
 const file=name=>readFileSync("../docs/examples/commercial-review/DEMO_"+name+".XML","utf8");
 const directions=[[2,0,1,0,-1.0101,0.3],[7,0,0,1,4,0],[10,1,0,0,3,0]];
 const inputXml=file("INPUT").replace('</PIPINGELEMENT>',directions.map(([type,x,y,z,gap,mu],i)=>`<RESTRAINT NUM="${i+2}" NODE="20" TYPE="${type}" STIFFNESS="-1.010100" GAP="${gap}" FRIC_COEF="${mu}" CNODE="-1.010100" XCOSINE="${x}" YCOSINE="${y}" ZCOSINE="${z}"/>`).join("\n")+'</PIPINGELEMENT>');
-const outputXml=file("OUTPUT").replace('NUM_RESTRAINTS="2"','NUM_RESTRAINTS="5"').replace('</RESTRAINT_REPORT>',["Rigid Y","Rigid GUI w/gap","Rigid LIM w/gap"].map((type,i)=>`<RESTRAINT NODE="20" TYPE="${type}"><FORCES UNITS="N." FX="0" FY="${i?0:1000}" FZ="0" CNVCON="4.448222"/><MOMENTS MX="0" MY="0" MZ="0" CNVCON="0.112985"/></RESTRAINT>`).join("\n")+'</RESTRAINT_REPORT>');
+const outputXml=withSusReactions(file("OUTPUT"),guideAt20).replace('NUM_RESTRAINTS="2"','NUM_RESTRAINTS="5"').replace('</RESTRAINT_REPORT>',["Rigid Y","Rigid GUI w/gap","Rigid LIM w/gap"].map((type,i)=>`<RESTRAINT NODE="20" TYPE="${type}"><FORCES UNITS="N." FX="0" FY="${i?0:1000}" FZ="0" CNVCON="4.448222"/><MOMENTS MX="0" MY="0" MZ="0" CNVCON="0.112985"/></RESTRAINT>`).join("\n")+'</RESTRAINT_REPORT>');
 
   for(const [name,xml] of [["input",inputXml],["output",outputXml]])
     await d.locator("[data-"+name+"]").setInputFiles({name:name+".xml",buffer:Buffer.from(xml),mimeType:"text/xml"});
@@ -576,4 +595,233 @@ test("an orphan expansion cannot authorize a single tee change or leave a stale 
   if (process.env.CAESAR_SHOTS) await page.screenshot({path:process.env.CAESAR_SHOTS+"/tee.png"});
   await page.keyboard.press("Escape");
   assert.deepEqual((await save(page)).network, before.network);
+});
+
+test("gravity evidence shows signed components and distinguishes a close second axis from an exact tie",async t=>{
+  const p=await open(t), d=await start(p);
+  const dir="../docs/examples/commercial-review/DEMO_";
+  const output=readFileSync(dir+"OUTPUT.XML","utf8");
+  const sus=output.match(/<RESTRAINT_REPORT [^>]*CASE 2 [^]+?<\/RESTRAINT_REPORT>/)[0];
+  await d.locator("[data-input]").setInputFiles(dir+"INPUT.XML");
+  const panel=d.locator(".cb-replay");
+  for (const z of [3400,3399.999999,0]) {
+    const variant=sus.replaceAll('FY="-1700" FZ="0"','FY="0" FZ="0"')
+      .replace('FY="0" FZ="0"',`FY="-3400" FZ="${z}"`);
+    await d.locator("[data-output]").setInputFiles({name:"DEMO_OUTPUT.XML",mimeType:"text/xml",
+      buffer:Buffer.from(output.replace(sus,variant))});
+    await d.locator("[data-confirm] input").check();
+    await d.locator("[data-run]").click();
+    await panel.waitFor();
+    assert.equal(await panel.evaluate(el=>el.open),z!==0);
+    if(!z) {
+      assert.doesNotMatch(await panel.textContent(),/Check gravity|exact tie|transverse components|upward resultant/);
+      continue;
+    }
+    const tied=z===3400;
+    const html=await download(p,()=>d.locator("[data-html]").click());
+    for(const content of [await panel.innerText(),html]) {
+      assert.match(content,/Check gravity/);
+      assert.match(content,/Pipe on restraints in the original CAESAR II global axes/);
+      assert.ok(content.includes("(0, -3400, "+z+") N"));
+      assert.match(content,tied?/transverse components on Y/:/transverse components on Z/);
+      if(tied) assert.match(content,/exact tie in absolute values on Y \/ Z · upward resultant on \+Z/);
+      else assert.doesNotMatch(content,/exact tie|upward resultant/);
+    }
+    const r=JSON.parse(await download(p,()=>d.locator("[data-json]").click()));
+    assert.equal(r.verdict,null);
+    assert.equal(r.replayBasis.gravityConvention.side,"onRestraint");
+    const g=r.replayBasis.gravity[0];
+    assert.deepEqual(g.resultantN,[0,-3400,z]);
+    assert.deepEqual(g.diagnostics.tiedAxes,tied?["Y","Z"]:[]);
+    assert.equal(g.axis,tied?"Z":"Y");
+    if(tied && process.env.AXIS_SHOTS) {
+      await panel.scrollIntoViewIfNeeded();
+      await p.mouse.move(0,0);
+      await d.screenshot({path:process.env.AXIS_SHOTS+"/tie.png"});
+    }
+  }
+});
+
+test("hanger without a destination clears the previous benchmark and downloads", async t => {
+  const p = await open(t);
+  const d = await start(p);
+  const { input, output } = await import("./commercial-active-fixture.mjs");
+  const file = (key, xml) => ({
+    name: "DEMO_" + key + ".XML", mimeType: "application/xml", buffer: Buffer.from(xml),
+  });
+  await d.locator("[data-output]").setInputFiles(file("OUTPUT", output));
+  async function inspect(attrs) {
+    const xml = input.replace("</PIPINGELEMENT>", "<HANGER " + attrs + "/></PIPINGELEMENT>");
+    await d.locator("[data-input]").setInputFiles(file("INPUT", xml));
+    await d.locator("[data-confirm] input").check();
+    await d.locator("[data-run]").click();
+  }
+  await inspect('NODE="-1.010100" CNODE="0" TAG=" "');
+  await d.locator(".cb-current").waitFor();
+  const report = JSON.parse(await download(p, () => d.locator("[data-json]").click()));
+  assert.equal(report.status, "hold");
+  assert.equal(report.coverage.rows, 214);
+  await inspect('NODE="-1.010100" COLD_LOAD="0"');
+  await d.locator("[role=alert]").waitFor({ state: "visible" });
+  assert.match(await d.locator("[role=alert]").innerText(), /input line 6: HANGER.*positive NODE/);
+  assert.equal(await d.locator(".cb-replay, .cb-current").count(), 0);
+  for (const name of ["json", "html"]) assert.ok(await d.locator("[data-" + name + "]").isHidden());
+  if (process.env.HANGER_SHOTS) await p.screenshot({ path: process.env.HANGER_SHOTS + "/hanger.png" });
+});
+
+test("a generated tangent remains unmatched on screen, in JSON and in print", async t => {
+  const p = await open(t), d = await start(p);
+  const demo = "../docs/examples/commercial-review/DEMO_";
+  const input = readFileSync(demo+"INPUT.XML","utf8")
+    .replace(/(<PIPINGELEMENT FROM_NODE="20"[^>]*>)/,
+      '$1<BEND RADIUS="381"/><FORCESMOMENTS NODE_NUM="30"><VECTOR NUMBER="1" FX="100"/></FORCESMOMENTS>');
+  const output = readFileSync(demo+"OUTPUT.XML","utf8")
+    .replaceAll("W+T1+P1","W+T1+P1+F1")
+    .replaceAll('<NODE NUMBER="50">','<NODE NUMBER="90">');
+  const upload = (field,xml) => d.locator("[data-"+field+"]").setInputFiles({
+    name:field+".xml", mimeType:"text/xml", buffer:Buffer.from(xml)
+  });
+  await upload("input",input);
+  await upload("output",output);
+  await d.locator("[data-confirm] input").check();
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-current").waitFor();
+  await d.locator(".cb-notes summary").filter({hasText:"Case notes and unmatched records"}).click();
+  const entry = d.locator(".cb-notes li").filter({hasText:"Motion N90"}).first();
+  await entry.scrollIntoViewIfNeeded();
+  assert(await entry.isVisible());
+  if (process.env.MATCH_SHOTS) await d.screenshot({path:process.env.MATCH_SHOTS+"/motion.png"});
+  const r = JSON.parse(await download(p, () => d.locator("[data-json]").click()));
+  assert(r.cases[0].unmatched.includes("Motion N90"));
+  assert(r.cases[0].rows.some(row => row.quantity === "Translation" && row.node === 30));
+  assert(!r.cases.some(c => c.rows.some(row => row.node === 90 || row.to === 90)));
+  assert.equal(r.verdict,null);
+  assert.match(await download(p, () => d.locator("[data-html]").click()), /Motion N90/);
+});
+
+test("a displacement at an absorbed tangent cannot enable Bourdon in the review or its exports", async t => {
+  const p = await open(t), d = await start(p);
+  const demo = "../docs/examples/commercial-review/DEMO_";
+  const input = readFileSync(demo+"INPUT.XML","utf8")
+    .replace('DELTA_X="1500"', 'DELTA_X="2500"')
+    .replace(/(<PIPINGELEMENT FROM_NODE="20"[^>]*>)/,'$1<BEND RADIUS="2000"/>');
+  const output = readFileSync(demo+"OUTPUT.XML","utf8")
+    .replace(/<DISPLACEMENT_REPORT [^>]*LOADCASE="CASE 2 [^]*?<\/DISPLACEMENT_REPORT>/, block =>
+      block.replace('NUM_NODES="8"', 'NUM_NODES="2"')
+        .replace(/<NODE NUMBER="(\d+)">[^]*?<\/NODE>/g,(row,id) => ["30","40"].includes(id) ? row : ""));
+  for (const [name,xml] of Object.entries({input,output}))
+    await d.locator("[data-"+name+"]").setInputFiles({name:name+".xml",mimeType:"text/xml",buffer:Buffer.from(xml)});
+  await d.locator("[data-confirm] input").check();
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-current").waitFor();
+  await d.locator(".cb-notes summary").filter({hasText:"Import warnings and replay settings"}).click();
+  const note="Pressure stretch L2: excluded 1 span";
+  const entry = d.locator(".cb-notes li").filter({hasText:note});
+  await entry.scrollIntoViewIfNeeded();
+  assert(await entry.isVisible());
+  assert.match(await d.innerText(), /No usable pressure stretch/);
+  if (process.env.BOURDON_SHOTS) await d.screenshot({path:process.env.BOURDON_SHOTS+"/pressure.png"});
+  const r = JSON.parse(await download(p, () => d.locator("[data-json]").click()));
+  assert(r.cases[1].unmatched.includes("Motion N40"));
+  assert.equal(r.replayBasis.pressureStretch.pooledRatio,null);
+  assert.equal(r.replayBasis.bourdonEnabled,false);
+  assert(r.notes.some(n=>n.includes(note)));
+  assert.equal(r.verdict,null);
+  const html=await download(p, () => d.locator("[data-html]").click());
+  assert(html.includes(note));
+  assert.match(html,/No usable pressure stretch/);
+});
+
+test("the report distinguishes a surviving motion from a withheld tangent stress", async t => {
+  const p = await open(t), d = await start(p);
+  const demo = "../docs/examples/commercial-review/DEMO_";
+  const input = readFileSync(demo+"INPUT.XML","utf8")
+    .replace(/(<PIPINGELEMENT FROM_NODE="20"[^>]*>)/,'$1<BEND RADIUS="381" NODE1="91" ANGLE1="45"/>')
+    .replace('DELTA_Y="2000"', 'DELTA_Y="380"');
+  const output = readFileSync(demo+"OUTPUT.XML","utf8")
+    .replaceAll('<NODE NUMBER="50">','<NODE NUMBER="91">')
+    .replace('CODE_STRESS FROM="16" TO="16"', 'CODE_STRESS FROM="1" TO="1"');
+  for (const [name,xml] of Object.entries({input,output}))
+    await d.locator("[data-"+name+"]").setInputFiles({name:name+".xml",mimeType:"text/xml",buffer:Buffer.from(xml)});
+  await d.locator("[data-confirm] input").check();
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-current").waitFor();
+  await d.locator("[data-case]").selectOption("1");
+  await d.locator("[data-quantity]").selectOption("S_L");
+  await d.locator(".cb-notes summary").filter({hasText:"Case notes and unmatched records"}).click();
+  const note="near-tangent stress of 20-30 not rebuilt";
+  const entry=d.locator(".cb-notes li").filter({hasText:note});
+  await entry.scrollIntoViewIfNeeded();
+  assert(await entry.isVisible());
+  if (process.env.ARC_SHOTS) await d.screenshot({path:process.env.ARC_SHOTS+"/arc.png"});
+  const r=JSON.parse(await download(p,()=>d.locator("[data-json]").click()));
+  const sus=r.cases[1];
+  assert.equal(sus.rows.find(q=>q.quantity==="S_L" && q.node===20 && q.to===30).reference[0],1);
+  assert(sus.rows.some(q=>q.node===91 && q.quantity==="Translation"));
+  assert(sus.notes.some(n=>n.includes(note)));
+  assert.equal(r.verdict,null);
+  assert((await download(p,()=>d.locator("[data-html]").click())).includes(note));
+});
+
+test("Plain tees isolate the junction change and show the unit-factor diagnostic separately", async t => {
+  const p = await open(t), d = await start(p);
+  const { input, output, blank, typed } = await import("./commercial-junction-fixture.mjs");
+  const linear = xml => xml.replaceAll('FROM_NODE="50" TO_NODE="70"', 'FROM_NODE="60" TO_NODE="70"');
+  const source = linear(input).replace(blank, "").replace(typed, "").replace('NUMISECT="2"', 'NUMISECT="0"');
+  for (const [file, text] of [["input", source], ["output", linear(output)]]) {
+    await d.locator("[data-" + file + "]").setInputFiles({
+      name: "SYNTHETIC_" + file + ".XML", mimeType: "application/xml", buffer: Buffer.from(text),
+    });
+  }
+  await d.locator("[data-frictionless]").check();
+  await d.locator("[data-confirm] input").check();
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-current").waitFor();
+  await d.locator("[data-case]").selectOption("2");
+  await d.locator("[data-display]").selectOption("stress");
+  assert.match(await d.innerText(), /Unit factors · MPa/);
+  assert.match(await download(p, () => d.locator("[data-html]").click()), /Unit factors · expansion stress/);
+  await d.locator("[data-mode]").selectOption("plain");
+  await d.locator("[data-confirm] input").check();
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-expansion").waitFor();
+  const report = JSON.parse(await download(p, () => d.locator("[data-json]").click()));
+  assert.equal(report.trial.settings.frictionless, true);
+  assert.equal(report.trial.settings.plainJunctions, true);
+  assert.deepEqual(report.trial.baselineSettings, { ...report.trial.settings, plainJunctions: false });
+  assert.equal(report.trial.expansion.baseline.ends, report.trial.expansion.trial.ends);
+  assert.equal(report.trial.expansion.verdict, null);
+  const html = await download(p, () => d.locator("[data-html]").click());
+  assert.match(html, /Baseline retains the original junctions/);
+  assert.doesNotMatch(html, /off-table bodies intact/);
+});
+
+test("Installation trial keeps the source units, discloses the trial and clears stale results", async t => {
+  const p = await open(t), d = await start(p);
+  const dir = "../docs/examples/commercial-review/DEMO_";
+  const source = readFileSync(dir + "INPUT.XML", "utf8").replace("</PIPINGELEMENT>",
+    '<SIF NODE="20" TYPE="3" SIF_NUM="1"/></PIPINGELEMENT>');
+  const upload = () => d.locator("[data-input]").setInputFiles({
+    name: "DEMO_INPUT.XML", mimeType: "application/xml", buffer: Buffer.from(source),
+  });
+  await upload();
+  await d.locator("[data-output]").setInputFiles(dir + "OUTPUT.XML");
+  await d.locator("[data-confirm] input").check();
+  const ambient = d.locator("[data-ambient]");
+  await ambient.fill("0");
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-current").waitFor();
+  await d.locator("[data-case]").selectOption("2");
+  await d.locator("[data-display]").selectOption("stress");
+  assert.match(await d.innerText(), /Historical tee trial/);
+  const json = JSON.parse(await download(p, () => d.locator("[data-json]").click()));
+  assert.equal(json.trial.settings.installationTemperatureC, 0);
+  assert.equal(json.verdict, null);
+  const html = await download(p, () => d.locator("[data-html]").click());
+  assert.match(html, /Installation 0 °C/);
+  assert.match(html, /Historical tee trial/);
+  await ambient.fill("23.5");
+  assert.equal(await d.locator("[data-json]").isVisible(), false);
+  await upload();
+  assert.equal(await ambient.inputValue(), "");
 });

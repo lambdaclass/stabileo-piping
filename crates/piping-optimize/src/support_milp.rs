@@ -524,6 +524,8 @@ pub fn optimize_supports_exact(
         if locks.contains(id) {
             let reason = if opts.protected_nodes.contains(&id) {
                 "listed in protectedNodes"
+            } else if net.stress_data.has_directional_override(id) {
+                "a support with an explicit directional restraint"
             } else {
                 "the destination of a pipe with a declared positive bend radius"
             };

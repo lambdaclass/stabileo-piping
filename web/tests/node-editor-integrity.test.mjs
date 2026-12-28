@@ -64,6 +64,29 @@ test("a tag edit cannot undo a coordinate edit or turn a stress failure into a p
   assert.deepEqual((await save(p)).network, moved.network);
 });
 
+test("an underflow converting demand from m³/h cannot erase a velocity failure", async t => {
+  const p = await rack(t);
+  await p.selectOption("#quick-select", "node:4");
+  await change(p, "#ed-n-hyd-val", "216");
+  await ready(p);
+  const before = await save(p);
+  assert.equal(before.evaluation.designVerdict, "fail");
+  for (const value of ["1e-322", "-1e-322"]) {
+    await change(p, "#ed-n-hyd-val", value);
+    assert.match(await p.innerText("#toast-stack"), /Demand is too small to represent in m³\/s/);
+    assert.equal(await p.inputValue("#ed-n-hyd-val"), "216");
+    const kept = await save(p);
+    assert.deepEqual(kept.network, before.network);
+    assert.equal(kept.evaluation.designVerdict, "fail");
+  }
+  await change(p, "#ed-n-hyd-val", "0");
+  await ready(p);
+  assert.equal(node(await save(p), 4).hydraulic.demand_m3_s, 0);
+  await p.click("#btn-undo");
+  await ready(p);
+  assert.deepEqual((await save(p)).network, before.network);
+});
+
 test("a rejected point remains unsolved through a rename and can be repaired", async t => {
   const p = await rack(t);
   const rejected = () => p.waitForSelector('#solve-status[title="Open solve error"]');
@@ -204,4 +227,231 @@ test("the point removal guard covers structural, equipment and drawing reference
   assert.ok(pointReference({ plantEquipment: [{ nodeId: 2 }] }, 2));
   assert.ok(pointReference({ linePlans: [{ breaks: [], welds: [{ node: 2 }] }] }, 2));
   assert.ok(pointReference({ linePlans: [{ breaks: [2] }] }, 2));
+});
+
+test("Delete run keeps the preset terminal support and reaction without a separate stress map", async t => {
+  const p = await open(t);
+  await p.setViewportSize({width: 1570, height: 990});
+  const {network} = JSON.parse(readFileSync("../docs/examples/rack-restraints.json"));
+  delete network.stressData;
+  Object.assign(network.nodes.find(n => n.id === 4), {
+    name: "Terminal", hydraulic: {kind: "junction", demand_m3_s: 0},
+    support: {kind: "spring", rate_kn_m: 67, cold_load_kn: 0.88},
+  });
+  await p.setInputFiles("#file-upload", {name: "spring.json", mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({network}))});
+  await p.waitForFunction(() => document.querySelector("#network-title").textContent.startsWith("Thermal movement"));
+  await ready(p);
+  const before = await save(p);
+  assert.ok(before.evaluation.stress.reactions.some(row => row.nodeId === 4));
+  await p.selectOption("#quick-select", "edge:3");
+  await p.click("#btn-ed-del-edge");
+  assert.match(await p.innerText("#toast-stack"), /N4.*support.*spring.*E3/);
+  if (process.env.TERMINAL_SHOTS) await p.screenshot({path:join(process.env.TERMINAL_SHOTS,"spring.png")});
+  const after = await save(p);
+  assert.deepEqual(after.network, before.network);
+  assert.deepEqual(after.evaluation.stress.reactions, before.evaluation.stress.reactions);
+  await p.reload();
+  await p.waitForFunction(() => document.querySelector("#network-title").textContent.startsWith("Thermal movement"));
+  await ready(p);
+  const restored = await save(p);
+  assert.deepEqual(restored.network, before.network);
+  assert.deepEqual(restored.evaluation.stress.reactions, before.evaluation.stress.reactions);
+});
+
+test("a deliberate terminal release permits deletion and undo restores its reaction", async t => {
+  const p = await open(t);
+  await p.setViewportSize({width:1570, height:990});
+  const {network} = JSON.parse(readFileSync("../docs/examples/rack-restraints.json"));
+  delete network.stressData;
+  network.nodes.find(n => n.id === 4).hydraulic.demand_m3_s = 0;
+  await p.setInputFiles("#file-upload", {name:"guide.json", mimeType:"application/json",
+    buffer:Buffer.from(JSON.stringify({network}))});
+  await p.waitForFunction(() => document.querySelector("#network-title").textContent.startsWith("Thermal movement"));
+  await ready(p);
+  const before = await save(p);
+  await p.selectOption("#quick-select", "edge:3");
+  await p.click("#btn-ed-del-edge");
+  assert.match(await p.innerText("#toast-stack"), /N4.*guide.*E3/);
+  await p.selectOption("#quick-select", "node:4");
+  await p.selectOption("#ed-n-sup", "free");
+  await ready(p);
+  const released = await save(p);
+  assert.equal(node(released, 4).support.kind, "free");
+  await p.selectOption("#quick-select", "edge:3");
+  await p.click("#btn-ed-del-edge");
+  await ready(p);
+  const deleted = await save(p);
+  assert.equal(node(deleted, 4), undefined);
+  assert.equal(deleted.network.edges.some(e => e.id === 3), false);
+  for (const expected of [released,before]) {
+    await p.click("#btn-undo");
+    await ready(p);
+    const current = await save(p);
+    assert.deepEqual(current.network, expected.network);
+    assert.deepEqual(current.evaluation.stress.reactions, expected.evaluation.stress.reactions);
+  }
+});
+
+test("Delete run cannot erase a moved demand and clear its velocity failure", async t => {
+  const p = await rack(t);
+  await p.selectOption("#quick-select", "node:4");
+  await change(p, "#ed-n-hyd-val", "216");
+  await ready(p);
+  const before = await save(p);
+  assert.equal(before.evaluation.designVerdict, "fail");
+  assert.equal(node(before, 4).hydraulic.demand_m3_s, 0.06);
+  await p.click("#btn-ed-continue");
+  assert.equal(await p.inputValue("#add-from-node"), "4");
+  await p.fill("#add-dx", "3");
+  await p.selectOption("#add-support", "free");
+  await p.click('#add-pipe-form [type="submit"]');
+  await ready(p);
+  await p.click("#add-pipe-tool [data-close-tool]");
+  const extended = await save(p);
+  assert.equal(node(extended, 4).hydraulic.demand_m3_s, 0);
+  assert.equal(node(extended, 5).hydraulic.demand_m3_s, 0.06);
+  assert.equal(extended.evaluation.designVerdict, "fail");
+  assert.ok(extended.evaluation.hydraulics.edges.some(e => e.velocityMS > 3));
+  await p.selectOption("#quick-select", "edge:4");
+  await p.click("#btn-ed-del-edge");
+  assert.match(await p.innerText("#toast-stack"), /N5.*demand.*216 m³\/h.*E4/);
+  if (process.env.HYD_SHOTS) await p.screenshot({path: join(process.env.HYD_SHOTS,"demand.png")});
+  const kept = await save(p);
+  assert.deepEqual(kept.network, extended.network);
+  assert.deepEqual(kept.evaluation.hydraulics, extended.evaluation.hydraulics);
+  assert.equal(kept.evaluation.designVerdict, "fail");
+  await p.click("#btn-undo");
+  await ready(p);
+  assert.deepEqual((await save(p)).network, before.network);
+  await p.click("#btn-redo");
+  await ready(p);
+  await p.selectOption("#quick-select", "node:5");
+  await change(p, "#ed-n-hyd-val", "0");
+  await ready(p);
+  const released = await save(p);
+  assert.equal(node(released,5).hydraulic.demand_m3_s, 0);
+  assert.equal(released.evaluation.designVerdict, "pass");
+  await p.selectOption("#quick-select", "edge:4");
+  await p.click("#btn-ed-del-edge");
+  await ready(p);
+  const deleted = await save(p);
+  assert.equal(node(deleted,5), undefined);
+  assert.ok(!deleted.network.edges.some(e => e.id === 4));
+  for (const expected of [released,extended]) {
+    await p.click("#btn-undo");
+    await ready(p);
+    const restored = await save(p);
+    assert.deepEqual(restored.network, expected.network);
+    assert.equal(restored.evaluation.designVerdict, expected.evaluation.designVerdict);
+  }
+  await p.reload();
+  await p.waitForFunction(() => document.querySelector("#network-title").textContent.startsWith("Thermal movement"));
+  await ready(p);
+  const recovered = await save(p);
+  assert.deepEqual(recovered.network, extended.network);
+  assert.equal(recovered.evaluation.designVerdict, "fail");
+  assert.equal(node(recovered,5).hydraulic.demand_m3_s, 0.06);
+});
+
+const boundary = "#boundary-dialog input";
+async function switchBoundary(p, next, value) {
+  await p.selectOption("#ed-n-hyd",next);
+  const field = p.locator(boundary);
+  await field.waitFor();
+  assert.equal(await field.inputValue(),"");
+  assert.ok(await field.evaluate(el => el === document.activeElement));
+  if (value !== undefined) {
+    await field.fill(value);
+    await field.press("Enter");
+    await field.waitFor({state:"detached"});
+    await ready(p);
+  }
+}
+
+test("changing boundary type requires a new physical quantity, and cancellation keeps the previous one", async t => {
+  const p = await rack(t);
+  await p.selectOption("#quick-select","node:4");
+  await change(p,"#ed-n-hyd-val","216");
+  await ready(p);
+  const original = await save(p);
+  assert.equal(original.evaluation.designVerdict,"fail");
+  await switchBoundary(p,"reservoir");
+  assert.match(await p.innerText("#boundary-dialog"),/216[\s\S]*Head \(m\)/);
+  assert.equal(await p.inputValue("#ed-n-hyd"),"junction");
+  await p.press(boundary,"Enter");
+  assert.equal(await p.locator(boundary).evaluate(el => el.validity.valueMissing),true);
+  for (const bad of ["12 m","1e400","-1e-400"]) {
+    await p.fill(boundary,bad);
+    await p.press(boundary,"Enter");
+    assert.match(await p.innerText("#boundary-error"),/finite number/);
+  }
+  await p.press(boundary,"Escape");
+  await p.waitForSelector("#boundary-dialog",{state:"detached"});
+  assert.equal(await p.inputValue("#ed-n-hyd-val"),"216");
+  assert.equal(await p.innerText("#ed-n-hyd-lbl"),"Demand (m³/h)");
+  assert.deepEqual((await save(p)).network,original.network);
+  await switchBoundary(p,"reservoir");
+  await p.fill(boundary,"79,5");
+  if (process.env.HYD_SHOTS) await p.screenshot({path:join(process.env.HYD_SHOTS,"head.png")});
+  await p.press(boundary,"Enter");
+  await ready(p);
+  const reservoir = await save(p);
+  assert.deepEqual(node(reservoir,4).hydraulic,{kind:"reservoir",total_head_m:79.5});
+  assert.equal(await p.inputValue("#ed-n-hyd-val"),"79.5");
+  assert.equal(await p.innerText("#ed-n-hyd-lbl"),"Head (m)");
+  await switchBoundary(p,"junction");
+  await p.fill(boundary,"-1e-322");
+  await p.press(boundary,"Enter");
+  assert.match(await p.innerText("#boundary-error"),/m³\/s/);
+  await p.click("#boundary-dialog button[type=button]");
+  await p.waitForSelector("#boundary-dialog",{state:"detached"});
+  assert.deepEqual((await save(p)).network,reservoir.network);
+  await switchBoundary(p,"junction","-3.6");
+  assert.deepEqual(node(await save(p),4).hydraulic,{kind:"junction",demand_m3_s:-0.001});
+  for (const expected of [reservoir,original]) {
+    await p.click("#btn-undo");
+    await ready(p);
+    assert.deepEqual((await save(p)).network,expected.network);
+  }
+});
+
+test("a detached inspector cannot write the boundary to another point", async t => {
+  const p = await rack(t);
+  await p.selectOption("#quick-select","node:4");
+  const original = await save(p);
+  await switchBoundary(p,"reservoir");
+  await p.locator("#quick-select").evaluate(select => {
+    select.value = "node:2";
+    select.dispatchEvent(new Event("change",{bubbles:true}));
+  });
+  await p.fill(boundary,"10");
+  await p.press(boundary,"Enter");
+  assert.match(await p.innerText("#toast-stack"),/point changed/i);
+  assert.deepEqual((await save(p)).network,original.network);
+});
+
+test("the tank diameter is visible before replacement and restored exactly on undo", async t => {
+  const p = await open(t);
+  const {network} = JSON.parse(readFileSync("../docs/examples/rack-restraints.json"));
+  const tank = {kind:"tank",level_m:77,diameter_m:3.25};
+  network.nodes.find(n => n.id === 4).hydraulic = tank;
+  await p.setInputFiles("#file-upload",{name:"tank.json",mimeType:"application/json",
+    buffer:Buffer.from(JSON.stringify({network}))});
+  await p.waitForFunction(() => document.querySelector("#network-title").textContent.startsWith("Thermal movement"));
+  await ready(p);
+  await p.selectOption("#quick-select","node:4");
+  await switchBoundary(p,"junction");
+  assert.match(await p.innerText("#boundary-dialog"),/3.25 m diameter/);
+  await p.fill(boundary,"0");
+  await p.press(boundary,"Enter");
+  await ready(p);
+  assert.deepEqual(node(await save(p),4).hydraulic,{kind:"junction",demand_m3_s:0});
+  await switchBoundary(p,"tank","76.5");
+  assert.deepEqual(node(await save(p),4).hydraulic,{...tank,level_m:76.5});
+  for (const expected of [{kind:"junction",demand_m3_s:0},tank]) {
+    await p.click("#btn-undo");
+    await ready(p);
+    assert.deepEqual(node(await save(p),4).hydraulic,expected);
+  }
 });

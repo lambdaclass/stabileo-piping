@@ -50,6 +50,7 @@ test("normalized mode shapes can be paused, changed and cleared without editing 
   await p.click('[data-tool-command="solveModal"]');
   const bar = p.locator(".mode-playback");
   await bar.waitFor();
+  assert.match(await p.innerText("#command-result .modal-coverage"), /Modal mass.*Warning · KnownIssue/);
   assert.match(await bar.locator("option").first().textContent(), /Mode 1 · [0-9.]+ Hz/);
   assert.match(await bar.innerText(), /Normalized translation/);
   await bar.getByText("Play shape").click();

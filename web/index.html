@@ -593,6 +593,8 @@
                 <header>Camera<button id="view-walk" title="Walk at eye level near the selection or the plant">Walk…</button><button id="view-pivot">Orbit here</button><button id="view-back">Previous</button></header>
                 <div><input id="view-name" aria-label="View name" placeholder="Name this view" maxlength="64"><button id="view-save">Save view</button></div>
                 <div><select id="saved-views" aria-label="Saved views"></select><button id="view-open">Open</button><button id="view-delete">Delete</button></div>
+                <div><button id="view-attach" type="button" title="Attach the selected saved view as currently framed. Model only, for this solve.">Attach view to Print / PDF</button></div>
+                <output id="view-attachment" role="status"></output>
                 <header>Clearance <button id="piping-check">Scan piping…</button></header>
                 <div><select aria-label="Pipe run" id="path-a"></select><select aria-label="Compare with" id="path-b"></select></div>
                 <div><button id="path-measure">Measure &amp; pin</button><button id="path-clear">Clear</button></div>
@@ -1060,9 +1062,12 @@
                         <button type="button" class="btn btn-xs" id="btn-report-csv-all" title="Download every report and case as one CSV">CSV (all)</button>
                         <button type="button" class="btn btn-xs" id="btn-report-stabileo" title="Download the support loads as Stabileo model code (stabileo-model 1), one file per operating condition, to paste in place into a Stabileo model; with a structural model loaded, also the merged model (that model's code with the loads appended) to apply in Stabileo's code panel" hidden>Stabileo</button>
                         <button type="button" class="btn btn-xs" id="btn-report-sheet-json" title="Download the support load sheet in plant axes (piping-support-loads/2). For placed loads use Stabileo." hidden>Plant JSON</button>
-                        <button type="button" class="btn btn-xs btn-primary" id="btn-report-print" title="Printable report of every table (use the browser's Save as PDF)">Print / PDF</button>
+                        <button type="button" class="btn btn-xs" id="btn-report-template" aria-haspopup="dialog" aria-controls="print-template">Print setup</button>
+                        <button type="button" class="btn btn-xs btn-primary" id="btn-report-print" title="Print the selected tables and attached model views. Choose tables in Print setup.">Print / PDF</button>
                       </span>
                     </div>
+                    <output id="print-selection" hidden></output>
+                    <section id="report-views" aria-label="Model views for Print / PDF" aria-live="polite" hidden></section>
                     <section id="hanger-stroke" aria-label="Spring travel limits" hidden></section>
                     <form id="nozzle-assign" hidden>
                       <label class="field-inline">Vessel nozzle <select class="select-compact" id="nozzle-point" required></select></label>
@@ -1460,6 +1465,47 @@
         </form>
       </dialog>
 
+      <dialog class="modal-card process-hydraulics-dialog" id="print-template" aria-labelledby="pt-title">
+        <form id="pt-form">
+          <div class="modal-head">
+            <h2 id="pt-title">Print setup</h2>
+            <button class="btn btn-xs" type="button" id="pt-all">Restore all tables</button>
+          </div>
+          <div class="modal-body">
+            <div class="pt-row">
+              <label for="pt-picker">Template</label>
+              <select class="select-compact" id="pt-picker"></select>
+              <button class="btn btn-xs" id="pt-delete" type="button">Delete</button>
+            </div>
+            <section class="pt-fixed">
+              <strong>Always included</strong>
+              <span>Design verdict, stress summary for all cases, warnings, pressure changes when present and attached model views.</span>
+            </section>
+            <div class="pt-grid">
+              <fieldset><legend>Detail tables</legend><div id="pt-detail"></div></fieldset>
+              <fieldset id="pt-cases"><legend>Cases for detail tables</legend><div id="pt-types"></div></fieldset>
+              <fieldset><legend>Global tables · all conditions</legend><div id="pt-global"></div></fieldset>
+            </div>
+            <div class="pt-row">
+              <output id="pt-preview" aria-live="polite"></output>
+              <button type="button" class="btn btn-xs" id="pt-summary">Summary only</button>
+            </div>
+            <label class="pt-option"><input type="checkbox" id="pt-header"> Include client, date and sign-off fields from this project's title block</label>
+            <div class="pt-row">
+              <label for="pt-name">Template name</label>
+              <input class="input-compact" type="text" id="pt-name" autocomplete="off" placeholder="e.g. Operating reactions">
+              <button type="button" class="btn btn-xs" id="pt-save">Save as</button>
+            </div>
+            <small>Only the name and options are saved in this browser. Each project opens with the complete report.</small>
+            <output id="pt-status" role="status"></output>
+          </div>
+          <div class="modal-foot">
+            <span>Applies to Print / PDF only</span>
+            <button type="button" class="btn" id="pt-cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="pt-apply">Apply</button>
+          </div>
+        </form>
+      </dialog>
       <dialog class="modal-card process-hydraulics-dialog" id="report-info-dialog" aria-labelledby="ri-title">
         <form id="ri-form">
           <div class="modal-head"><h2 id="ri-title">Report title block</h2></div>

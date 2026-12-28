@@ -453,12 +453,26 @@ test("a quiet first millisecond keeps the modal mass warning in the independent 
   assert.equal(run.modal_mass_columns,true);
   assert.equal(linked.modal_mass_source,"runAndCsv");
   const mass=run.resolved.modalMass;
+  const d=run.resolved.modalDiagnostics;
+  assert.equal(run.modal_diagnostics_columns,true);
+  assert.equal(linked.modal_diagnostics_source,"runAndCsv");
+  assert.equal(csvOnly.modal_diagnostics_source,"csvOnly");
+  const evidence=[String(d.nullModeCount),String(d.finiteSpectrumReported),d.solver.map(s=>s.code+":"+s.severity).join("|")];
+  const changedRun=structuredClone(run);
+  changedRun.resolved.modalDiagnostics.nullModeCount++;
+  const mismatch=await check(reactions,timeline,JSON.stringify(changedRun));
+  assert.equal(mismatch.status,2);
+  assert.match(mismatch.stderr,/modal diagnostics/);
   for(const csv of [reactions,timeline]) {
     const [header,...rows]=csv.trimEnd().split("\r\n");
-    assert.ok(header.endsWith(",modal_mass_x,modal_mass_y,modal_mass_z,modal_mass_target"));
-    for(const row of rows) assert.deepEqual(row.split(",").slice(-4).map(Number),[mass.x,mass.y,mass.z,mass.target]);
+    assert.ok(header.endsWith(",modal_mass_x,modal_mass_y,modal_mass_z,modal_mass_target,"+
+      "modal_null_mode_count,modal_finite_spectrum_reported,modal_solver_diagnostics"));
+    for(const row of rows) {
+      assert.deepEqual(row.split(",").slice(-7,-3).map(Number),[mass.x,mass.y,mass.z,mass.target]);
+      assert.deepEqual(row.split(",").slice(-3),evidence);
+    }
     const last=rows.at(-1).split(",");
-    last[last.length-4]="1";
+    last[header.split(",").indexOf("modal_mass_x")]="1";
     rows[rows.length-1]=last.join(",");
     const changed=[header,...rows].join("\r\n")+"\r\n";
     const r=await check(csv===reactions?changed:reactions,csv===timeline?changed:timeline,receipt);

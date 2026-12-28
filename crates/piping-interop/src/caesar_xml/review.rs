@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 fn require(e: &XmlElement, names: &[&str]) -> Result<(), String> {
     for key in names {
         let id = matches!(*key, "NUMBER" | "NODE" | "FROM_NODE" | "TO_NODE");
-        if e.num(key)
-            .is_none_or(|n| id && (n < 1. || n.fract() != 0. || n > u32::MAX as f64))
-        {
+        if !e.attr(key).is_some_and(|text| {
+            super::finite_number(text).is_some_and(|n| !id || (n >= 1. && super::exact_id(text, n)))
+        }) {
             return Err(format!(
                 "{}: missing or invalid {key}. Export complete numeric reports.",
                 e.name

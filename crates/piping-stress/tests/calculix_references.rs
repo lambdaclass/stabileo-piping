@@ -360,3 +360,11 @@ mod mixed_contacts;
 
 #[path = "calculix_references/pulse.rs"]
 mod pulse;
+
+#[path = "calculix_references/three_axis.rs"]
+mod three_axis;
+
+// Reuse only the network builder. This reference uses wave propagation in
+// a uniform axial bar and does not use CalculiX data or the V&V recorder.
+#[path = "calculix_references/axial.rs"]
+mod axial;

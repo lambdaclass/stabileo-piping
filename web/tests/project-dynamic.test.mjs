@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { initSync, import_text_and_solve_with_options_json } from "../src/wasm/piping_wasm.js";
 import { normalizeBundle } from "../src/types.ts";
+import { seismicBases } from "../src/seismic-bases.ts";
 import { projectDynamic, stationDynamic } from "../src/station-dynamic.ts";
 
 initSync({ module: readFileSync(new URL("../src/wasm/piping_wasm_bg.wasm", import.meta.url)) });
@@ -36,6 +37,13 @@ function consistent(r) {
     r.cases.map((c) => c.axis),
     ["X", "Y"],
   );
+  assert.deepEqual(r.modal.targetAxes, ["X", "Y"]);
+  const spectra = r.cases.flatMap((c) => [c.modalDiagnostics.coarse, c.modalDiagnostics.fine]);
+  for (const record of [r.modal.modalDiagnostics, ...spectra]) {
+    assert.ok(Number.isSafeInteger(record.nullModeCount));
+    assert.equal(typeof record.finiteSpectrumReported, "boolean");
+    assert.ok(Array.isArray(record.solver));
+  }
   const { coarse, fine, mass } = r.modal.modeCounts;
   assert.ok(coarse <= fine && fine <= mass && mass === r.modal.modes.length);
   assert.ok(r.modal.modes[coarse - 1].hz > r.demand.rigidHz);
@@ -178,6 +186,53 @@ test("input that cannot be represented is refused with a reason", () => {
   assert.throws(at({ ...net, stressData: { ...net.stressData, sections: heavy } }), /dynamic mass weighs/);
   // A PCF whose supports leave the line free to slide.
   assert.throws(at(pcf(example("overhanging-guides.pcf"))), /mechanism/);
+});
+
+test("mass and each direction and refinement keep their own modal solver record", (t) => {
+  const net = pcf(LINE);
+  const record = (code, severity = "warning") => ({
+    nullModeCount: 0,
+    finiteSpectrumReported: false,
+    solver: [{ code, severity }],
+  });
+  const spectra = [
+    record("CoarseX"),
+    record("FineX", "error"),
+    { ...record("CoarseY"), nullModeCount: 1 },
+    { ...record("FineY"), finiteSpectrumReported: true },
+  ];
+  // Make only the diagnostics distinct. The WASM numbers and convergence checks stay intact.
+  let i = 0;
+  const parse = JSON.parse;
+  t.mock.method(JSON, "parse", (...args) => {
+    const reply = parse(...args);
+    const data = reply?.data;
+    if (data?.shapeMesh && data.modes) data.modalDiagnostics = record("Mass" + data.modes.length);
+    if (data?.spectrum?.modal) data.spectrum.modal.modalDiagnostics = spectra[i++];
+    return reply;
+  });
+  const r = projectDynamic(net, { conditionIndex: 0 });
+  consistent(r);
+  assert.equal(i, 4);
+  assert.deepEqual(r.modal.modalDiagnostics, record("Mass" + r.modal.modes.length));
+  assert.deepEqual(r.cases.flatMap((c) => [c.modalDiagnostics.coarse, c.modalDiagnostics.fine]), spectra);
+  const { rows, review } = seismicBases(r);
+  assert.match(review, /X · fine, Y · coarse$/);
+  assert.match(rows[1][2], /Warning · CoarseX/);
+  assert.match(rows[2][2], /Solver errors: FineX/);
+  assert.match(rows[3][2], /Zero-frequency modes excluded: 1/);
+  assert.match(rows[4][2], /Warning · FineY.*Finite spectrum reported/);
+});
+
+test("missing diagnostics are unknown and invalid ones are rejected", () => {
+  const r = projectDynamic(pcf(LINE), { conditionIndex: 0 });
+  delete r.modal.modalDiagnostics;
+  delete r.cases[1].modalDiagnostics;
+  const { rows, review } = seismicBases(r);
+  assert.match(review, /Mass, Y · coarse, Y · fine$/);
+  for (const i of [0, 3, 4]) assert.equal(rows[i][2], "Diagnostics unavailable");
+  r.cases[0].modalDiagnostics.coarse = { solver: [] };
+  assert.throws(() => seismicBases(r), /Invalid modal solver/);
 });
 
 test("the compiled seat state governs contact even at zero bearing load", t => {

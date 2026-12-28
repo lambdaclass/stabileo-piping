@@ -78,6 +78,7 @@ test("a grid edit on a large line recalculates without losing scroll, selection,
   await p.click('[data-line-grid="points"]');
   await p.locator('#line-table tr[data-select-edge="10"]').evaluate(row=>row.click());
   await p.locator("#project-filter").fill("Steam-Feed");
+  await p.locator('#points-table tr[data-select-node="120"]').scrollIntoViewIfNeeded();
   const point=p.locator('#points-table input[data-point-name="120"]');
   await point.scrollIntoViewIfNeeded();
   const view=()=>p.evaluate(()=>({

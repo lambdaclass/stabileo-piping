@@ -1,3 +1,4 @@
+import { readModalDiagnostics } from "./surge-diagnostics.ts";
 import * as wasm from "./wasm/piping_wasm.js";
 import { toWasmNetwork } from "./engine.ts";
 import { checkSheetBasis } from "./support-transfer.ts";
@@ -61,6 +62,7 @@ interface Mode {
   maxModalDispM: number;
 }
 interface Modal {
+  modalDiagnostics?: unknown;
   modes: Mode[];
   fundamentalFrequencyHz: number;
   totalMassKg: number;
@@ -361,6 +363,8 @@ function dynamicStudy<F extends string>(
   const { modal, counts }: Basis = project
     ? projectBasis(wired)
     : { modal: solveModes(wired, MODES.mass), counts: MODES };
+  // Read the selected solve, not a rejected refinement or a spectrum run.
+  const modalDiagnostics = readModalDiagnostics(modal.modalDiagnostics);
   const mesh = modal.shapeMesh;
   if (
     modal.modes.length !== counts.mass ||
@@ -468,7 +472,7 @@ function dynamicStudy<F extends string>(
       const none = project && again < 1e-9 && Math.abs(r.spectrum.baseShearKn[k]) < 1e-9;
       const error = none ? 0 : Math.abs(again - r.spectrum.baseShearKn[k]) / again;
       if (!(error < 1e-3)) throw Error("Base shear does not agree with the modal masses.");
-      return { r, error };
+      return { r, error, diagnostics: readModalDiagnostics(r.spectrum.modal.modalDiagnostics) };
     };
     const coarse = spectrum(counts.coarse),
       fine = refined ? spectrum(counts.fine) : coarse;
@@ -552,6 +556,7 @@ function dynamicStudy<F extends string>(
       rigid = weightKn * ZPA_G;
     return {
       axis,
+      modalDiagnostics: { coarse: coarse.diagnostics, fine: fine.diagnostics },
       supports: rows,
       baseShearKn: {
         amplitude: Math.hypot(oscillatory, rigid),
@@ -601,11 +606,13 @@ function dynamicStudy<F extends string>(
       "Amplitude = SRSS of the CQC modal response to sqrt(Sa² − ZPA²) and the static response of all the mass at ZPA.",
     modal: {
       modeCounts: counts,
+      modalDiagnostics,
       totalMassKg: modal.totalMassKg,
       fundamentalHz: modal.fundamentalFrequencyHz,
       highestHz: Math.max(...modal.modes.map((m) => m.frequencyHz)),
       cumulativeMass: mass,
       target: MASS_TARGET,
+      targetAxes: ["X", "Y"] as const,
       adequate: { X: mass.X >= MASS_TARGET, Y: mass.Y >= MASS_TARGET, Z: mass.Z >= MASS_TARGET },
       modes: modal.modes.map((m) => ({
         number: m.modeNumber,

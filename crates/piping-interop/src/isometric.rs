@@ -62,9 +62,9 @@ pub struct IsometricSheetOptions {
     pub revision: String,
     pub date: String,
     pub designer: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "piping_ir::model::deserialize_id_map")]
     pub edge_ratios: BTreeMap<EdgeId, f64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "piping_ir::model::deserialize_id_map")]
     pub node_ratios: BTreeMap<NodeId, f64>,
     #[serde(default)]
     pub embed: bool,
@@ -1062,6 +1062,15 @@ fn edge_dn_schedule(edge: &PipingEdge) -> (u32, &str) {
 
 /// Render an annotated engineering isometric SVG drawing of `net` on an ISO A3 (`1189 × 841`) sheet.
 pub fn render_isometric_svg(net: &PipingNetwork, opts: &IsometricSheetOptions) -> String {
+    render_isometric_svg_with_scope(net, opts, "")
+}
+
+/// Place a short result-scope label in the reserved band above the legend.
+pub fn render_isometric_svg_with_scope(
+    net: &PipingNetwork,
+    opts: &IsometricSheetOptions,
+    scope: &str,
+) -> String {
     let prolog = if opts.embed {
         ""
     } else {
@@ -1073,6 +1082,14 @@ pub fn render_isometric_svg(net: &PipingNetwork, opts: &IsometricSheetOptions) -
         format!(r#"width="{}mm" height="{}mm""#, SHEET_WIDTH as u32, SHEET_HEIGHT as u32)
     };
     let band_y = SHEET_HEIGHT - MARGIN - BAND;
+    let scope_label = if scope.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r##"<text class="iso-scope" x="{}" y="{}" fill="#824619" font-size="12" font-weight="bold">{}</text>"##,
+            fmt(MARGIN + 175.0), fmt(band_y + 26.0), esc(scope)
+        )
+    };
     let tb_w = 560.0;
     let has_ratios = !opts.edge_ratios.is_empty() || !opts.node_ratios.is_empty();
 
@@ -1091,7 +1108,7 @@ pub fn render_isometric_svg(net: &PipingNetwork, opts: &IsometricSheetOptions) -
 
     if valid_edges.is_empty() {
         return format!(
-            r#"{prolog}<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" {size_attr} font-family="Helvetica, Arial, sans-serif" data-testid="piping-isometric">{border}{north}{axes}{legend}{tb}</svg>"#,
+            r#"{prolog}<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" {size_attr} font-family="Helvetica, Arial, sans-serif" data-testid="piping-isometric">{border}{north}{axes}{scope_label}{legend}{tb}</svg>"#,
             prolog = prolog,
             w = fmt(SHEET_WIDTH),
             h = fmt(SHEET_HEIGHT),
@@ -1819,6 +1836,7 @@ pub fn render_isometric_svg(net: &PipingNetwork, opts: &IsometricSheetOptions) -
 <g class="iso-ratios">{ratios}</g>
 {north}
 {axes}
+{scope_label}
 {legend}
 {tb}
 </svg>

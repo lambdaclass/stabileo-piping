@@ -76,7 +76,7 @@ use piping_interop::caesar_xml::{
 };
 #[cfg(test)]
 use piping_interop::cii::import_cii_raw;
-use piping_interop::cii::CiiRaw;
+use piping_interop::cii::{CiiElement, CiiRaw, BEND_STATION_RAD};
 use piping_ir::{OperatingCondition, PipingNetwork, StressCase};
 
 use crate::{BendPoint, EdgeStressResult, NodalDisplacement, StressOptions, StressResult};
@@ -271,6 +271,8 @@ impl Source {
 }
 
 struct CasePlan {
+    /// Original XML rest -> imported support, never a displacement alias.
+    short_rests: BTreeMap<usize, usize>,
     /// SUS as printed for an explicitly heated primary case, never the installed envelope.
     primary_sustained: BTreeSet<u32>,
     /// CAESAR case number -> source.
@@ -429,6 +431,11 @@ fn plan_cases(
 ) -> CasePlan {
     let install = net.install_temperature_c;
     let mut plan = CasePlan {
+        short_rests: loads
+            .short_rest_sources
+            .iter()
+            .map(|(&to, &from)| (from, to))
+            .collect(),
         primary_sustained: BTreeSet::new(),
         sources: BTreeMap::new(),
         alternate: BTreeMap::new(),
@@ -452,7 +459,7 @@ fn plan_cases(
         .filter(
             |n| matches!(n.support, piping_ir::SupportKind::Rest { friction } if friction > 0.0),
         )
-        .map(|n| n.id)
+        .map(|n| loads.rest_source(n.id))
         .collect();
     type TermsKey = (
         Option<usize>,
@@ -527,11 +534,20 @@ fn plan_cases(
         // one solved without friction is a condition of its own (see `frictionless_case`).
         // Keep the original case keys for matching OPE and SUS even in a
         // sensitivity. An explicit zero override is applied later by Trial.
-        let evidence = match vertical {
-            Some(v) => frictionless_case(case, &rough_rests, v),
-            _ => Ok(false),
+        let evidence = if let Some(r) = case
+            .restraints
+            .iter()
+            .find(|r| loads.short_rest_sources.contains_key(&r.node))
+        {
+            Err(format!("unexpected reaction on merged node N{}", r.node))
+        } else if let Some(r) = case.restraints.iter().find(|r| {
+            plan.short_rests.contains_key(&r.node) && r.moment_nm != [0.; 3]
+        }) {
+            Err(format!("unexpected moment at merged rest N{}", r.node))
+        } else {
+            frictionless_case(case, &rough_rests, vertical)
         };
-        let frictionless = matches!(evidence, Ok(true));
+        let frictionless = matches!(evidence, Ok((true, _)));
         let note = match evidence {
             Err(reason) => {
                 let fallback = if force_zero_friction {
@@ -541,10 +557,10 @@ fn plan_cases(
                 };
                 Some(format!("cannot infer zero friction from the output · {reason}. {fallback}"))
             }
-            Ok(true) if !force_zero_friction => Some(
-                "assumed multiplier 0 from the reported forces on loaded rests. A case without sliding can show the same pattern. Check the original case settings.".into()
-            ),
-            _ => None,
+            Ok((true, detail)) if !force_zero_friction => Some(format!(
+                "assumed multiplier 0 from the reported forces on loaded rests. A case without sliding can show the same pattern. Check the original case settings.{}", detail.map(|s| format!(" {s}")).unwrap_or_default()
+            )),
+            Ok((_, detail)) => detail,
         };
         if let Some(note) = note {
             plan.notes.push(format!("{}: {note}", case.label));
@@ -749,18 +765,32 @@ fn plan_cases(
 fn frictionless_case(
     case: &CaesarCase,
     rough_rests: &[usize],
-    vertical: usize,
-) -> Result<bool, String> {
+    vertical: Option<usize>,
+) -> Result<(bool, Option<String>), String> {
     if rough_rests.is_empty() {
-        return Ok(false);
+        return Ok((false, None));
     }
-    let label = format!("Rigid +{}", ["X", "Y", "Z"][vertical]);
     let mut rows: BTreeMap<usize, Vec<&piping_interop::caesar_xml::CaesarRestraintLoad>> =
         BTreeMap::new();
     for r in &case.restraints {
         rows.entry(r.node).or_default().push(r);
     }
-    let mut loaded = false;
+    // Missing or repeated rows can withhold the gravity axis. Name the
+    // affected rest even when we cannot check its direction.
+    let Some(vertical) = vertical else {
+        for &node in rough_rests {
+            match rows.get(&node).map(Vec::len) {
+                None => return Err(format!("missing restraint row at N{node}")),
+                Some(1) => {}
+                Some(_) => return Err(format!("multiple restraint rows at N{node}")),
+            }
+        }
+        return Err("vertical axis unconfirmed".into());
+    };
+    let label = format!("Rigid +{}", ["X", "Y", "Z"][vertical]);
+    let mut loaded = 0;
+    let mut matched = 0;
+    let mut largest: Option<(f64, usize, f64, f64)> = None;
     let mut horizontal = false;
     for &node in rough_rests {
         let Some(at) = rows.get(&node) else {
@@ -776,14 +806,31 @@ fn frictionless_case(
         if fv < 1.0 {
             continue;
         }
-        loaded = true;
+        loaded += 1;
+        // Displacement is not incremental slip. Keep this observation separate
+        // from the component test that assigns replay cases to friction bases.
+        if let Some(d) = case.displacements.get(&node) {
+            let transverse = |v: [f64; 3]| v[(vertical + 1) % 3].hypot(v[(vertical + 2) % 3]);
+            let mm = transverse(d.translation_m) * 1000.;
+            let force = transverse(row.force_n);
+            if mm.is_finite() && force.is_finite() {
+                matched += 1;
+                if largest.as_ref().is_none_or(|p| mm > p.0) {
+                    largest = Some((mm, node, fv, force));
+                }
+            }
+        }
         let fh = (0..3)
             .filter(|&i| i != vertical)
             .map(|i| row.force_n[i].abs())
             .fold(0.0, f64::max);
         horizontal |= fh > 1e-6 * fv;
     }
-    Ok(loaded && !horizontal)
+    let detail = largest.map(|(mm, node, fv, force)| format!(
+        "Reference horizontal motion at loaded rough rests ({matched}/{loaded} matched) · largest at N{node}, {mm:.4} mm, |V| {:.5} kN, |H| {:.5} kN, H/V {:.5}. Motion alone does not establish slip.",
+        fv/1000., force/1000., force/fv
+    ));
+    Ok((loaded > 0 && !horizontal, detail))
 }
 
 // ---------------------------------------------------------------------------
@@ -801,11 +848,12 @@ struct Ours<'a> {
 }
 
 impl Ours<'_> {
-    /// Z-up plant axes -> CAESAR II axes.
+    /// Only surviving points named by the source XML may split a printed run.
     fn has_node(&self, node: usize) -> bool {
         self.nodes.contains(&node)
     }
 
+    /// Z-up plant axes -> CAESAR II axes.
     fn axes(&self, v: [f64; 3]) -> [f64; 3] {
         if self.y_up {
             [v[0], v[2], -v[1]]
@@ -1068,33 +1116,55 @@ fn runs<T: Copy>(
 // One model
 // ---------------------------------------------------------------------------
 
+type BendIndex<'a> = HashMap<usize, Vec<&'a CiiElement>>;
+
+/// A virtual corner needs exactly one continuation, directed away from it.
+/// Two bends ending at the same corner do not establish a unique arc.
+fn bend_legs(incident: &BendIndex<'_>, e: &CiiElement) -> Option<([f64; 3], [f64; 3])> {
+    let [a, b] = incident.get(&e.to)?.as_slice() else {
+        return None;
+    };
+    let next = if std::ptr::eq(*a, e) { *b } else { *a };
+    if e.from == e.to || next.from == next.to || (next.to == e.to && next.aux.bend != 0) {
+        return None;
+    }
+    let outgoing = if next.from == e.to {
+        next.delta
+    } else {
+        next.delta.map(|v| -v)
+    };
+    Some((unit(e.delta)?, unit(outgoing)?))
+}
+
 /// CAESAR node -> our displacement point: bend far points carry the corner's number, near
 /// and mid points the numbers listed in the bend record.
-fn displacement_points(raw: &CiiRaw) -> HashMap<usize, (usize, Option<BendPoint>)> {
+fn displacement_points(
+    raw: &CiiRaw,
+    incident: &BendIndex<'_>,
+) -> HashMap<usize, (usize, Option<BendPoint>)> {
     let mut map = HashMap::new();
-    let direction = |d: [f64; 3]| {
-        let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        d.map(|v| v / n)
-    };
     for e in &raw.elements {
         let Some(bend) = raw.bends.get(e.aux.bend.wrapping_sub(1)) else {
             continue;
         };
+        let Some((a, b)) = bend_legs(incident, e) else {
+            continue;
+        };
         map.insert(e.to, (e.to, Some(BendPoint::Far)));
-        let next = raw.elements.iter().find(|n| n.from == e.to);
-        let angle = next.map(|n| {
-            let (a, b) = (direction(e.delta), direction(n.delta));
-            (a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
-                .clamp(-1.0, 1.0)
-                .acos()
-                .to_degrees()
-        });
+        let angle = dot(a, b).clamp(-1.0, 1.0).acos().to_degrees();
         for station in &bend.nodes {
-            let point = if station.angle == 0.0 {
+            // A paired import rejects a second location for the corner.
+            // On shallow bends even the far angle can fall inside the
+            // midpoint search band. Keep the original far-end identity.
+            if station.node == e.to {
+                continue;
+            }
+            // A virtual bend reports only near, mid and far. Other
+            // stations must have their own physical displacement record.
+            let at = |a: f64| (station.angle - a).to_radians().abs() < BEND_STATION_RAD;
+            let point = if at(0.0) {
                 Some(BendPoint::Near)
-            } else if (station.angle + 2.0202).abs() < 1e-3
-                || angle.is_some_and(|a| (station.angle - a / 2.0).abs() < 0.5)
-            {
+            } else if station.automatic_midpoint() || at(angle / 2.0) {
                 Some(BendPoint::Mid)
             } else {
                 None
@@ -1113,6 +1183,7 @@ fn displacement_points(raw: &CiiRaw) -> HashMap<usize, (usize, Option<BendPoint>
 /// CAESAR II's own element end forces.
 #[derive(Clone, Copy)]
 struct NearTangent {
+    corner: usize,
     /// From node to near tangent, m.
     tangent_m: f64,
     /// Centerline length from node to far point (tangent plus arc), m.
@@ -1121,10 +1192,6 @@ struct NearTangent {
     along: [f64; 3],
     /// Unit normal of the bend plane: the in-plane bending axis.
     normal: [f64; 3],
-    /// The bend's far point and its listed stations: a CAESAR II element from the from node
-    /// spans the near tangent only when it ends at one of them (not at a tee's other leg, nor
-    /// at a node CAESAR II inserts on the tangent, whose short element cannot be extrapolated).
-    ends: [Option<usize>; 3],
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -1144,20 +1211,25 @@ fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
     (n > 0.0).then(|| a.map(|v| v / n))
 }
 
-fn bends_without_near_station(raw: &CiiRaw) -> HashMap<usize, NearTangent> {
+// At a tee, several outgoing elements can share a from node. Key each
+// reconstruction by both printed endpoints. None means the arc could not be confirmed uniquely.
+type UnreportedNear = HashMap<(usize, usize), Option<NearTangent>>;
+
+fn bends_without_near_station(raw: &CiiRaw, incident: &BendIndex<'_>) -> UnreportedNear {
     let metre = 0.0254 / raw.units.map_or(1.0, |u| u[0]);
     let mut out = HashMap::new();
     for e in &raw.elements {
         let Some(bend) = raw.bends.get(e.aux.bend.wrapping_sub(1)) else {
             continue;
         };
-        if bend.nodes.iter().any(|s| s.angle == 0.0) {
+        if bend
+            .nodes
+            .iter()
+            .any(|s| s.angle.to_radians().abs() < BEND_STATION_RAD)
+        {
             continue;
         }
-        let Some(next) = raw.elements.iter().find(|n| n.from == e.to) else {
-            continue;
-        };
-        let (Some(along), Some(out_dir)) = (unit(e.delta), unit(next.delta)) else {
+        let Some((along, out_dir)) = bend_legs(incident, e) else {
             continue;
         };
         let Some(normal) = unit(cross(along, out_dir)) else {
@@ -1174,17 +1246,27 @@ fn bends_without_near_station(raw: &CiiRaw) -> HashMap<usize, NearTangent> {
         if tangent_m < 0.0 {
             continue;
         }
-        let mut stations = bend.nodes.iter().map(|n| n.node).filter(|&n| n > 0);
-        out.insert(
-            e.from,
-            NearTangent {
-                ends: [Some(e.to), stations.next(), stations.next()],
-                tangent_m,
-                length_m: tangent_m + radius * angle,
-                along,
-                normal,
-            },
-        );
+        let geometry = NearTangent {
+            corner: e.to,
+            tangent_m,
+            length_m: tangent_m + radius * angle,
+            along,
+            normal,
+        };
+        // A printed piece can end at the corner or a named station of this
+        // bend. A repeated name on the same arc is only one destination.
+        let mut ends: BTreeSet<_> = bend
+            .nodes
+            .iter()
+            .map(|s| s.node)
+            .filter(|&n| n > 0)
+            .collect();
+        ends.insert(e.to);
+        for to in ends {
+            out.entry((e.from, to))
+                .and_modify(|value| *value = None)
+                .or_insert(Some(geometry));
+        }
     }
     out
 }
@@ -1195,12 +1277,17 @@ fn bends_without_near_station(raw: &CiiRaw) -> HashMap<usize, NearTangent> {
 /// the bend plane, with the bend's printed SIFs. The section modulus and the way CAESAR II
 /// combines the components are the ones that reproduce its printed stress at the element's
 /// from node. `None` when the from end does not pin them down.
-fn caesar_near_tangent_code(case: &CaesarCase, from: usize, geometry: &NearTangent) -> Option<f64> {
-    let stress = case.stresses.iter().find(|s| s.from == from)?;
-    let force = case
-        .forces
-        .iter()
-        .find(|f| f.from == from && f.to == stress.to)?;
+fn caesar_near_tangent_code(
+    case: &CaesarCase,
+    pair: (usize, usize),
+    geometry: &NearTangent,
+) -> Option<f64> {
+    let mut stresses = case.stresses.iter().filter(|s| (s.from, s.to) == pair);
+    let mut forces = case.forces.iter().filter(|f| (f.from, f.to) == pair);
+    let (stress, force) = (stresses.next()?, forces.next()?);
+    if stresses.next().is_some() || forces.next().is_some() {
+        return None;
+    }
     let g = geometry;
     let out_plane = cross(g.along, g.normal);
     let (f0, m0) = (force.force_n[0], force.moment_nm[0]);
@@ -1246,8 +1333,8 @@ fn caesar_near_tangent_code(case: &CaesarCase, from: usize, geometry: &NearTange
 struct Stations {
     /// Our edges with an end at a node CAESAR II prints stresses at.
     edges: HashSet<usize>,
-    /// CAESAR II elements (by from node) whose bend has no near-tangent station.
-    unreported_near: HashMap<usize, NearTangent>,
+    /// CAESAR II elements whose bend has no near-tangent station.
+    unreported_near: UnreportedNear,
 }
 
 fn install_caesar_hangers(raw: &mut CiiRaw, out: &CaesarOutput, notes: &mut Vec<String>) {
@@ -1482,6 +1569,7 @@ fn compare_text(
     let mut notes = Vec::new();
     let fitting_checks = piping_interop::caesar_xml::fitting_checks(&raw);
     let use_bilinear = trial.bilinear;
+    trial.ambient(&mut raw, &mut notes)?;
     trial.dimensions(&mut raw, &mut notes)?;
     let geometry = trial.joints(&raw, &out, zero_intersections, &mut notes)?;
     let plain_single_junction = if trial.plain_single_junction {
@@ -1518,8 +1606,19 @@ fn compare_text(
     }
     let corrosion_mm: f64 = raw.elements.iter().map(|e| e.corrosion).fold(0.0, f64::max)
         * (0.0254 / raw.units.map_or(1.0, |u| u[0]));
-    let points = displacement_points(&raw);
-    let unreported_near = bends_without_near_station(&raw);
+    // Generated tangent, chord and reducer nodes have ordinary numeric IDs.
+    // A coincident number in another revision's output is not an input station.
+    // Take the inventory before the trial can split any transition.
+    let mut source_nodes = HashSet::new();
+    for e in &raw.elements {
+        source_nodes.extend([e.from, e.to]);
+        if let Some(bend) = raw.bends.get(e.aux.bend.wrapping_sub(1)) {
+            source_nodes.extend(bend.nodes.iter().map(|s| s.node));
+        }
+    }
+    let incident = stations::bend_index(&raw.elements, |e| (e.from, e.to, e.aux.bend != 0));
+    let points = displacement_points(&raw, &incident);
+    let mut unreported_near = bends_without_near_station(&raw, &incident);
     let mut reducer_limits = BTreeMap::new();
     let reducers = if trial.infer_reducers {
         reducer_ends::candidates(
@@ -1532,6 +1631,7 @@ fn compare_text(
         Vec::new()
     };
     let mut stations = StationMap::new(stations::PrintedBends::from_raw(&raw));
+    let has_bends = !raw.bends.is_empty();
     let replay_basis::Prepared {
         imported,
         plan,
@@ -1544,19 +1644,31 @@ fn compare_text(
     } = replay_basis::prepare(input, raw, &out, &loads, trial, &reducers, &mut notes)?;
     let bends = replay_basis::bend_basis(&out, &plan)?;
     let withheld = plan.retain_comparable_tables(&mut out.cases);
+    let mechanical_only = !bends.mechanical_only_codes.is_empty();
+    if mechanical_only {
+        let codes = bends.mechanical_only_codes.iter().copied().collect::<Vec<_>>().join(", ");
+        notes.push(format!("Stress comparison withheld for the entire replay ({codes}). Mechanical quantities use default bend options. Confirm flexibility before interpreting the differences."));
+    }
     let mut net = imported.network;
     reducer_ends::verify_splits(&net, &split_transitions)?;
-    let ids: HashSet<_> = net.nodes.iter().map(|n| n.id).collect();
+    let ids: HashSet<_> = net
+        .nodes
+        .iter()
+        .map(|n| n.id)
+        .filter(|id| source_nodes.contains(id))
+        .collect();
     let mut reported = HashSet::new();
     for case in &out.cases {
         reported.extend(case.displacements.keys().copied());
     }
+    const NO_COMMON_MOTION: &str =
+        "The exports share no displacement nodes. Check the model revision.";
     if !reported.is_empty()
         && reported
             .iter()
             .all(|id| !ids.contains(id) && !points.contains_key(id))
     {
-        return Err("The exports share no displacement nodes. Check the model revision.".into());
+        return Err(NO_COMMON_MOTION.into());
     }
     let mut warning_counts: BTreeMap<&str, usize> = BTreeMap::new();
     for w in &imported.warnings {
@@ -1622,6 +1734,9 @@ fn compare_text(
         };
     if let Some(ratio) = pressure_stretch.pooled_ratio {
         opts.enable_bourdon = ratio > 0.5;
+        if opts.enable_bourdon && has_bends {
+            notes.push("Bourdon scope · axial pressure elongation only. Pressure-induced opening of bends is not modeled. Check the source pressure options before attributing motion or reaction differences to support friction.".into());
+        }
         notes.push(format!(
             "Bourdon pressure elongation {} inferred from the same reference displacements used for comparison. Pooled pressure stretch ratio {ratio:.3}. Confirm the source setting.",
             if opts.enable_bourdon { "on" } else { "off" }
@@ -1635,6 +1750,7 @@ fn compare_text(
     let edition_2022 = bends.edition == Some(2022);
     notes.push(match bends.edition {
         Some(year) => format!("B31.3-{year} bend options applied across the replay, including any undated tables."),
+        None if mechanical_only => "Default bend options for mechanical comparison only.".into(),
         None => "No explicit B31.3 edition in the compared stress tables. Using default bend options.".into(),
     });
     opts.bend_k_90deg_note3 = edition_2022;
@@ -1708,7 +1824,7 @@ fn compare_text(
     }
     let mut actions = actions::Actions::default();
     let mut end_stresses = end_stresses::EndStresses::default();
-    let record_stress = out.cases.iter().any(|case| {
+    let record_stress = !mechanical_only && out.cases.iter().any(|case| {
         matches!(case.kind.as_str(), "SUS" | "EXP") && !case.stresses.is_empty()
     });
     let record = out
@@ -1720,7 +1836,7 @@ fn compare_text(
     let result = crate::solve_observed(&net, &opts, bilinear, &mut |sols| {
         stations.resolve(&net, sols);
         for sol in sols {
-            if plan.alternate.values().any(|id| id == &sol.cond.id) {
+            if !mechanical_only && plan.alternate.values().any(|id| id == &sol.cond.id) {
                 held.insert(
                     sol.cond.id.clone(),
                     crate::check::held_sustained_by_edge(&net, &opts, sol),
@@ -1732,6 +1848,9 @@ fn compare_text(
             if record_stress {
                 end_stresses.collect(&net, &opts, sol, &stations);
             }
+        }
+        if !record_stress {
+            return;
         }
         let by_id: HashMap<_, _> = sols.iter().map(|s| (&s.cond.id, s)).collect();
         for case in out
@@ -1786,17 +1905,16 @@ fn compare_text(
         result: &result,
         single: net.conditions.len() == 1,
         y_up,
-        nodes: net.nodes.iter().map(|n| n.id).collect(),
+        nodes: ids,
     };
 
     // Our pipe runs between nodes CAESAR II also has.
-    let caesar_nodes: HashSet<usize> = out
+    let common: HashSet<usize> = out
         .cases
         .iter()
         .flat_map(|c| c.stresses.iter().flat_map(|s| [s.from, s.to]))
+        .filter(|&n| ours.has_node(n))
         .collect();
-    let our_nodes: HashSet<usize> = net.nodes.iter().map(|n| n.id).collect();
-    let common: HashSet<usize> = caesar_nodes.intersection(&our_nodes).copied().collect();
     let our_runs = runs(
         &net.edges
             .iter()
@@ -1808,11 +1926,36 @@ fn compare_text(
     if std::env::var_os("CAESAR_XML_TEE_ENDS").is_some() {
         tee_ends::report(&net, &opts, &out, &common, &our_runs)?;
     }
+    if !unreported_near.is_empty() {
+        // Only extrapolate a printed stress along an arc confirmed by both
+        // models. Use the same side and distance checks as the end comparison.
+        // A listed station can split the run before its last chord, so look up
+        // the original far tangent independently of the printed piece.
+        let mut ends: HashMap<usize, Vec<usize>> = HashMap::new();
+        for e in &net.edges {
+            for node in [e.from, e.to] {
+                if ours.stations.is_tangent((e.id, node)) {
+                    ends.entry(node).or_default().push(e.id);
+                }
+            }
+        }
+        let matched_arc = |from, corner| {
+            ends.get(&corner).is_some_and(|ids| {
+                ids.iter()
+                    .any(|&id| ours.stations.check((id, corner), from, corner).is_ok())
+            })
+        };
+        for (&(from, _), candidate) in &mut unreported_near {
+            if candidate.is_some_and(|g| !matched_arc(from, g.corner)) {
+                *candidate = None;
+            }
+        }
+    }
     let stations = Stations {
         edges: net
             .edges
             .iter()
-            .filter(|e| caesar_nodes.contains(&e.from) || caesar_nodes.contains(&e.to))
+            .filter(|e| common.contains(&e.from) || common.contains(&e.to))
             .map(|e| e.id)
             .collect(),
         unreported_near,
@@ -1838,6 +1981,7 @@ fn compare_text(
         notes.push(format!("Large rotation · Peak linear OPE rotation {:.2}°. A perpendicular rigid arm would appear {:.2}% longer in this approximation. Check finite rotation before using these loads. The 1% display threshold is a diagnostic choice.",peak_rotation.to_degrees(),stretch));
     }
     let mut compared = 0;
+    let mut matched_motion = false;
     notes.extend(
         imported
             .warnings
@@ -1879,6 +2023,13 @@ fn compare_text(
         if springs.is_empty() && parse_terms(&case.definition).hanger {
             report.notes.push("H named but no spring hangers in the input or design report. No hanger preset applied.".into());
         }
+        if mechanical_only {
+            report.notes.push("Stress comparison withheld for this model. See the code labels in Replay settings.".into());
+            if plan.alternate.contains_key(&number) {
+                cases.push(report);
+                continue;
+            }
+        }
         if let Some(id) = plan.alternate.get(&number) {
             let stresses = ours
                 .held
@@ -1908,20 +2059,30 @@ fn compare_text(
             continue;
         };
         report.withheld_stress = withheld.contains(&number);
-        compared += compare_case(
+        let (count, motion) = compare_motion_and_reactions(
             case,
             &name,
             source,
             &ours,
             &points,
-            &common,
-            &our_runs,
-            &stations,
-            &opts,
+            &plan.short_rests,
             &mut report,
         );
+        compared += count;
+        matched_motion |= motion;
+        // Preserve the source tables for coverage and station matching even
+        // when the code labels rule out every stress comparison.
+        if !mechanical_only {
+            compared += compare_stresses(
+                case, &name, source, &ours, &common, &our_runs, &stations, &opts, &mut report, None,
+            );
+        }
         actions.compare(&net, &ours, &out, case, source, &mut report);
         report.primary_sustained = plan.primary_sustained.contains(&number);
+        if mechanical_only {
+            cases.push(report);
+            continue;
+        }
         end_stresses.compare(&net, &ours, &out, case, source, &mut report);
         if matches!(case.kind.as_str(), "SUS" | "EXP") {
             let mut seen = BTreeSet::new();
@@ -1956,11 +2117,17 @@ fn compare_text(
         reducer_ends::inspect(&reducers, case, source, &mut report);
         cases.push(report);
     }
+    // The preflight knows the XML stations, but a short or ignored bend
+    // can still leave the solve without any of the named virtual points.
+    if !reported.is_empty() && !matched_motion {
+        return Err(NO_COMMON_MOTION.into());
+    }
     trial::check_plain_evidence(&opts.review_geometry.plain, &out.cases, &cases)?;
     reducer_ends::flag_sustained_sections(&mut cases);
     coverage::annotate(&out.cases, &mut cases);
     Ok(ModelReport {
         replay_basis: replay_basis::ReplayBasis {
+            gravity_convention: replay_basis::GRAVITY_CONVENTION,
             gravity,
             pressure_stretch,
             bourdon_enabled: opts.enable_bourdon,
@@ -1979,31 +2146,34 @@ fn compare_text(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compare_case(
+fn compare_motion_and_reactions(
     case: &CaesarCase,
     name: &str,
     source: &Source,
     ours: &Ours,
     points: &HashMap<usize, (usize, Option<BendPoint>)>,
-    common: &HashSet<usize>,
-    our_runs: &BTreeMap<(usize, usize), Vec<usize>>,
-    stations: &Stations,
-    opts: &StressOptions,
+    short_rests: &BTreeMap<usize, usize>,
     report: &mut CaseReport,
-) -> usize {
+) -> (usize, bool) {
     let mut translation = Stat::default();
     let mut rotation = Stat::default();
     let mut unmatched = 0;
     for (&node, d) in &case.displacements {
-        let (our_node, point) = points.get(&node).copied().unwrap_or((node, None));
-        // A bend modeled with physical stations keeps CAESAR II's station numbers as nodes.
-        let found = ours
-            .displacement(source, our_node, point)
-            .or_else(|| ours.displacement(source, node, None));
+        // Virtual stations are named in the input but need not be mesh nodes.
+        // Physical stations must survive import under their original numbers.
+        let found = points
+            .get(&node)
+            .and_then(|&(id, point)| ours.displacement(source, id, point))
+            .or_else(|| {
+                if ours.has_node(node) {
+                    ours.displacement(source, node, None)
+                } else {
+                    None
+                }
+            });
         let Some(o) = found else {
             if verbose() {
-                trace!("    {name} node {node} ({our_node} {point:?}): no displacement");
+                trace!("    {name} node {node}: no displacement at a source point");
             }
             report.unmatched.push(format!("Motion N{node}"));
             unmatched += 1;
@@ -2049,14 +2219,23 @@ fn compare_case(
         }
         e.2.push(&r.restraint_type);
     }
+    let merged: BTreeSet<_> = short_rests.values().copied().collect();
+    let rest_label = if ours.y_up { "Rigid +Y" } else { "Rigid +Z" };
     let mut restraints_unmatched = Vec::new();
     for (&node, (f, m, types)) in &by_node {
-        // A node joined into a neighbour on import (a negligible element) has no reaction.
-        if !ours.has_node(node) {
+        let target = short_rests.get(&node).copied().unwrap_or(node);
+        if merged.contains(&node)
+            || (target != node
+                && (types.len() != 1
+                    || by_node.contains_key(&target)
+                    || *m != [0.; 3]
+                    || types[0] != rest_label))
+            || !ours.has_node(target)
+        {
             restraints_unmatched.push(node.to_string());
             continue;
         }
-        let Some((of, om)) = ours.restraint_load(source, node) else {
+        let Some((of, om)) = ours.restraint_load(source, target) else {
             restraints_unmatched.push(format!("{node} (missing reaction)"));
             continue;
         };
@@ -2093,11 +2272,8 @@ fn compare_case(
             restraints_unmatched.join(", ")
         );
     }
-    translation.items.len()
-        + force.items.len()
-        + compare_stresses(
-            case, name, source, ours, common, our_runs, stations, opts, report, None,
-        )
+    let count = translation.items.len() + force.items.len();
+    (count, !translation.items.is_empty())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2256,13 +2432,14 @@ fn compare_stresses(
             // for a bend without a station there, so rebuild it from its element forces.
             for &k in members {
                 let from = case.stresses[k].from;
-                let Some(geometry) = stations.unreported_near.get(&from) else {
+                let pair = (from, case.stresses[k].to);
+                let Some(geometry) = stations.unreported_near.get(&pair) else {
                     continue;
                 };
-                if !geometry.ends.contains(&Some(case.stresses[k].to)) {
-                    continue;
-                }
-                match caesar_near_tangent_code(case, from, geometry) {
+                match geometry
+                    .as_ref()
+                    .and_then(|g| caesar_near_tangent_code(case, pair, g))
+                {
                     Some(near) => {
                         rebuilt_near.push(format!("{}-{}", from, case.stresses[k].to));
                         c_code = c_code.max(near);
@@ -2377,7 +2554,7 @@ fn compare_stresses(
         }
         if !unbuilt_near.is_empty() {
             parts.push(format!(
-                "near-tangent stress of {} not rebuilt (no printed bending at the from node or no end forces): compared at the printed stations only",
+                "near-tangent stress of {} not rebuilt (missing or ambiguous geometry, printed bending or end forces): compared at the printed stations only",
                 unbuilt_near.join(", ")
             ));
         }

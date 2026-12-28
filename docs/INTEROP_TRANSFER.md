@@ -2,6 +2,141 @@
 
 Use the original project JSON and the original source file for review. An internal round trip checks the Stabileo writer and reader together. A destination application may discard private attributes, reformat text, assign defaults or apply different load combinations. Confirm the imported records in that application before analysis.
 
+## Declare a bend on one incoming pipe
+
+**Bend R** applies at the **to** node. When E1 and E2 both end at N2,
+enter the radius on just one of them. Check the miter count, section,
+flanged ends and flexibility factor on that same pipe. Equal radii can
+still describe different fittings. The editor points to the existing
+pipe if a second radius would claim the same bend.
+
+Earlier structural calculations could select the lower pipe ID and omit
+the other declaration. The PCF writer could select a different radius
+when the order of the two pipes changed. With two positive radii on the
+same node, the structural compiler and the PCF and CII writers now stop
+and name both pipes. The workbench rejects the ambiguous saved model
+even when its historical results are linked. Check the source drawing,
+correct the input and solve again before using the results. Previously
+issued files and disconnected viewers do not update automatically.
+
+After rebuilding WASM and the web app, run
+`node --test tests/bend-owner.test.mjs` from `web/` for the synthetic
+three-node corner and the pump-trip example. The test checks both edge
+orders and alternative declarations on each pipe. In the earlier build
+(`423e980`), E1 at 0.2525 m and E2 at 5 m gave a maximum stress ratio
+of 0.06183747 in either order. The distance from the PCF elbow centre
+to each endpoint changed from 252.5 to 1,350 mm when E2 came first.
+The new check rejects both orders before writing a file.
+
+## Check the number of flanged ends
+
+The section field `bendFlangedEnds` and the stress option
+`flangedBendEnds` accept 0, 1 or 2. Key the option by pipe ID, for
+example `{"flangedBendEnds":{"1":1}}` for one end on E1. A positive
+section count must agree with the option. On a generated bend a section
+zero also represents an omitted field, so an explicit option can override
+it or the detected count. On an imported arc the section governs, including
+zero. The compiler checks that every override and every positive section
+count belongs to a bend it actually modelled.
+
+The public `rotation-bend` regression removes the unrelated terminal
+radius and sets the N3 moment about Z to 12 kN·m. One flanged end on E1
+gives a peak ratio of 0.911765 and two give 0.748735. In this example
+the design screen clears only the second. The previous engine also
+reported the latter result for three ends. Correct the input against
+the drawing before recalculating. The web preview rejects the invalid
+count even with an intact historical calculation record.
+
+Run `cargo test -p piping-stress --test flanged_bends` and
+`cargo test -p piping-wasm --test flanged_bend_ends`. After rebuilding
+WASM and the app, run `node --test tests/bend-end-counts.test.mjs` in
+`web/`. The PCF and CII tests check rejection of a bad section count
+before writing. They establish no external program's interpretation.
+
+### One physical arc per CII bend
+
+A CII BEND can be stored as several physical chords. Check all its
+`bendArc` sections together. One end count applies to the whole fitting,
+including when that count is zero. A chord cannot also define a new
+positive corner radius. A zero corner radius supplies no extra fitting.
+The CII writer rejects negative radii.
+
+In the public cantilever test, the 300 mm elbow becomes E3 through E10
+on import. Changing only E10 from one end to two used to export straight
+chords with a section warning. Giving E10 an additional 225 mm corner
+radius could silently drop that radius. These conflicts now block export,
+structural calculation and project preview. Review the source drawing
+before correcting any of the records. Standalone chords without CII
+group information still need a separate check for a straight export.
+
+Run `cargo test -p piping-interop --test cii_bend_declarations` and the
+web test `tests/cii-bend-declarations.test.mjs` after rebuilding WASM.
+These tests reimport the actual neutral text with the local reader.
+
+## Check PCF elbow tangents before release
+
+The reader recovers an elbow radius from its centre and endpoints. The
+writer now uses the requested tangents and checks the pipe left between
+both end fittings. This includes a tee or reducer at the opposite end.
+The remaining length and the signed distance along the pipe after PCF
+coordinate formatting must both reach the existing 3 mm minimum. This is
+an exchange constraint. It does not establish fabrication clearance.
+
+For two 90° bends of radius 252.5 mm on E16 of the modified public pump
+example, the two tangents require 505 mm. A 520 mm run leaves 15 mm and
+both radii survive reopening. A 400 mm run falls short by 105 mm. Export
+stops and identifies the run, its endpoints and both trims. A radius at
+a terminal node, as at N3 in [rotation-bend.json](examples/rotation-bend.json),
+also stops export because a second tangent cannot be located. Keep the
+project JSON and review the routing with the source drawing.
+
+In build `bef9467` the writer limited each tangent to 45% of the shorter
+leg. This produced two 180 mm radii on the 400 mm run. After reopening
+and repeating the synthetic pump trip, the original ignored-bend warning
+disappeared and 17 of 17 peak stress checks passed. Restoring only the two
+original radii restored the warning and withheld all 17. The 520 mm case
+had also changed, to 234 mm. Recheck earlier files against the source.
+
+After building WASM and the application, run
+`node --test tests/pcf-tangent.test.mjs` in `web/`. It compares 73
+corner positions and radii in 12 public networks at the written precision
+of 0.0001 mm. The previous writer shortened 24 of those radii in eight
+networks. The test also reopens the browser download, repeats the pump
+trip and checks that an export failure leaves the solved project intact.
+This covers local geometry exchange. Loads, case results, CII bend
+stations and acceptance by third-party software require separate checks.
+
+## Read the isometric overlay
+
+Under **Deliverables → Isometric**, select **Model** for the schematic
+drawing or **B31.3 stress ratio** and **Run** for a new calculation using
+the engine's default stress options. The drawing names the source above
+the legend. The HTML report includes a model drawing. Dimensions,
+elevations, support symbols and the title block remain available when
+colors are withheld. Do not measure the drawing to recover an elbow radius.
+
+* **Model only** means no stress colors were applied. If you requested a
+  calculation, review the warning in the panel. A failed or unconverged
+  solve, ignored bend radius, initial-stiffness screening of a bilinear
+  restraint, incomplete range or missing ratio data withholds the overlay.
+* **Unverified branch SIF** flags a pending stress intensification check.
+  Adjacent ratios at or below 1 are omitted. Ratios above 1 remain visible.
+  Grey can mean a withheld result. Review the named nodes in the model.
+* **Calculated ratios** are a diagnostic overlay. Check load cases, support
+  assumptions, the solver certificate and the full design verdict separately.
+* **Supplied ratios** are external annotations. The API accepts edge or
+  node values without adding an automatic calculation. It withholds all
+  supplied colors for unknown IDs or invalid values. The label does not
+  verify the calculation or the identity of the source model.
+
+For a public example, load [rotation-bend.json](examples/rotation-bend.json)
+and request stress colors. The tip N3 appears in the warning and the SVG
+states **MODEL ONLY · IGNORED BEND RADII**. Run
+`node --test tests/isometric-scope.test.mjs` from `web/` after rebuilding
+WASM and the application. The tests also offset N3 by 0.35 m in X in the
+pump example at 200 °C. E2 loses its favorable color while E3 and E5
+retain their overloads. These checks do not qualify fabrication drawings.
+
 ## What crosses the file boundary
 
 | Input | Native representation | Stabileo round trip |

@@ -8,6 +8,7 @@ import { toWasmNetwork } from "./engine.ts";
 import { exactPipeOdM } from "./pipe-od.ts";
 import { checkSheetBasis } from "./support-transfer.ts";
 import { verifySheetRates } from "./line-stop-input.ts";
+import { withoutBend } from "./stress-data.ts";
 import type {
   PipingEdge,
   PipingNetwork,
@@ -314,14 +315,15 @@ function loadMesh(network: PipingNetwork, spacingM: number): Mesh {
     spans.push({ nodes: [b.near[0], b.near[1]], parts: [...b.stubs, ...chords] });
   }
 
-  // Added pieces inherit every value recorded for their original run.
-  const spread = <T>(rows: Record<string, T>): Record<string, T> => {
+  // Added pieces inherit the values recorded for their original run. They are
+  // straight, so bend data stay on the last piece together with the bend.
+  const spread = <T>(rows: Record<string, T>, piece = (row: T): T => row): Record<string, T> => {
     const out = { ...rows };
-    for (const [id, added] of pieces) if (rows[id] !== undefined) for (const n of added) out[n] = rows[id];
+    for (const [id, added] of pieces) if (rows[id] !== undefined) for (const n of added) out[n] = piece(rows[id]);
     return out;
   };
   let stressData: StressModelData | undefined = network.stressData;
-  if (stressData?.sections) stressData = { ...stressData, sections: spread(stressData.sections) };
+  if (stressData?.sections) stressData = { ...stressData, sections: spread(stressData.sections, withoutBend) };
   if (stressData?.cases)
     stressData = {
       ...stressData,

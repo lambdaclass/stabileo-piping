@@ -2,10 +2,9 @@
 import unittest
 
 from check_loads import inspect
-from test_check_loads import sample
 from test_check_support_history import check, record
 from test_expected_run import record as load_record
-from test_run_settings import recordings, request
+from test_run_settings import recordings, request, sample
 
 
 def liquid(frozen=True):

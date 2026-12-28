@@ -108,3 +108,43 @@ test("an ignored bend holds occasional use even if a supplied verdict says pass"
   for(const ids of [null,[3,3],[5,2],[-1],[true],["2"]])
     assert.throws(()=>parseOccasional({...data,ignoredBendNodes:ids},"test"),/ignored bend/);
 });
+
+test("a free rotation remains on review even when the selected mass target is met",()=>{
+  const span=structuredClone(network);
+  span.nodes=span.nodes.slice(0,2);
+  span.edges=span.edges.filter(e=>e.from===1&&e.to===2);
+  span.nodes[0].position=[0,0,0];
+  span.nodes[1].position=[6,0,0];
+  span.nodes[0].support={kind:"flexible",k_trans_kn_m:[1e7,1e7,1e7],k_rot_knm_rad:[0,1e5,1e5]};
+  span.nodes[1].support={kind:"free"};
+  const options={numModes:2,minMassParticipation:0};
+  const modes=solve({command:"solveModal",network:span,options});
+  const result=solve({command:"solveResponseSpectrum",network:span,modalOptions:options,spectrum});
+  for (const [kind,basis] of [["Modal",modes],["Spectrum",result.modal]]) {
+    assert.equal(basis.modalDiagnostics.nullModeCount,1);
+    const review=modalCoverage(kind,basis);
+    assert.equal(review.review,true);
+    assert.match(review.text,/Zero-frequency modes excluded: 1/);
+    assert.doesNotMatch(review.text,/below target|Mesh limit/);
+    assert.equal(modalVerdict("Fail",review.review),"Fail");
+    assert.equal(modalVerdict("Pass",review.review),"Review");
+  }
+});
+
+test("DLF and spectrum retain notices and withhold a pass on missing or inconsistent solver records",()=>{
+  const m=solve({command:"solveResponseSpectrum",network,spectrum,modalOptions:{numModes:12,minMassParticipation:.2}}).modal;
+  const d={frequenciesHz:[9],modalMass:{x:.91,y:.92,z:.90,target:.90},spanMeshLimited:false,
+    modalConditionId:"HOT",stressConditionId:"HOT"};
+  const notice={nullModeCount:0,finiteSpectrumReported:true,solver:[{code:"KnownIssue",severity:"warning"}]};
+  for (const [kind,basis] of [["Spectrum",m],["DLF",d]]) {
+    const coverage=modalDiagnostics=>modalCoverage(kind,{...basis,modalDiagnostics});
+    assert.equal(coverage(notice).review,false);
+    assert.match(coverage(notice).text,/Warning · KnownIssue.*Finite spectrum reported/);
+    for (const info of [undefined,null,{}, {...notice,nullModeCount:-1}, {...notice,solver:[...notice.solver,...notice.solver]}])
+      assert.equal(coverage(info).review,true);
+    const error=coverage({...notice,solver:[{code:"KnownIssue",severity:"error"}]});
+    assert.equal(error.review,true);
+    assert.match(error.text,/Solver errors: KnownIssue/);
+    assert.match(error.text,/Finite spectrum reported/);
+  }
+});

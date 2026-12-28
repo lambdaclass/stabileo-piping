@@ -55,7 +55,11 @@ test("Omitted, ambiguous or mismatched rough rests cannot turn off friction for 
     const r = compare(reports(mode));
     assert.deepEqual(f20(r), f20(full));
     assert.equal(warnings(r).length, 2);
-    for (const note of warnings(r)) assert.match(note, /N30.*Keeping input friction/);
+    for (const note of warnings(r)) {
+      assert.match(note, /N30.*Keeping input friction/);
+      if (mode === "multiple") assert.match(note, /multiple restraint rows at N30/);
+    }
+    if (mode === "multiple") assert.deepEqual(r.replayBasis.gravity, []);
     assert.deepEqual(inferred(r), []);
     assert.deepEqual(r.cases.map(c => c.rows.length), mode === "missing" ? [50, 85, 85, 0] : [52, 87, 87, 0]);
   }
@@ -70,6 +74,8 @@ test("Zero inference needs at least one loaded rest and never overrides a signed
   const full = compare(reports("full"));
   const zero = compare(reports("zero"));
   assert.equal(inferred(zero).length, 2);
+  assert.match(at(zero, 1).notes.join(" "), /2\/2 matched.*\|V\| 1.00000 kN.*H\/V 0.00000/);
+  assert.match(at(full, 1).notes.join(" "), /largest at N(20|30).*does not establish slip/);
   assert.deepEqual(warnings(zero), []);
   assert.ok(Math.abs(f20(zero)[0]) < 1e-9 && Math.abs(f20(zero)[2]) < 1e-9);
   const unloaded = compare(reports("unloaded"));
@@ -189,5 +195,67 @@ test("Unpaired gravity cannot suppress a sustained case without a reaction sum",
       assert.deepEqual(actual.replayBasis, expected.replayBasis);
       for (const n of [1, 2, 3]) assert.deepEqual(at(actual, n).rows, at(expected, n).rows);
     }
+  }
+});
+
+test("a missing anchor with both rough rests printed still explains the friction basis", () => {
+  const filtered = reports("zero").replace(/<RESTRAINT_REPORT [^>]*CASE 2 [^]*?<\/RESTRAINT_REPORT>/,
+    table => table.replace('NUM_RESTRAINTS="4"', 'NUM_RESTRAINTS="3"')
+      .replace(/<RESTRAINT NODE="80"[^]*?<\/RESTRAINT>/, ""));
+  for (const [name, path] of Object.entries(paths)) {
+    const r = compare(filtered, path);
+    assert.deepEqual(r.replayBasis.gravity, []);
+    assert.deepEqual(inferred(r), []);
+    assert.equal(warnings(r).length, 2);
+    for (const note of warnings(r)) {
+      assert.match(note, /vertical axis unconfirmed/);
+      assert.match(note, name === "base" ? /Keeping input friction/ : /explicit sensitivity/);
+    }
+  }
+});
+
+test("A single rest on a merged short pipe retains its original reaction and case friction", () => {
+  // The synthetic N20 rest is now at N21, one mm away. The importer keeps N20.
+  const short = (length, support = rest(21)) => model
+    .replace('NUMELT="7"', 'NUMELT="8"')
+    .replace(/(<PIPINGELEMENT FROM_NODE="20" TO_NODE="30"[^>]*>)[^]*?<\/PIPINGELEMENT>/,
+      (_, tag) => tag.replace('TO_NODE="30"', 'TO_NODE="21"').replace('DELTA_X="1500"', 'DELTA_X="' + length + '"')
+        + support + "</PIPINGELEMENT>" + tag.replace('FROM_NODE="20"', 'FROM_NODE="21"') + "</PIPINGELEMENT>");
+  const xml = reports("zero").replaceAll('<RESTRAINT NODE="20"', '<RESTRAINT NODE="21"');
+  const at21 = r => at(r, 1).rows.find(row => row.quantity === "Force" && row.node === 21);
+  const paired = compare(xml, paths.base, short(1));
+  assert.match(paired.notes.join(" "), /Rest N21 retained at N20/);
+  assert.equal(inferred(paired).length, 2);
+  assert.deepEqual(at21(paired).calculated, f20(compare(reports("zero"))));
+  const signed = reports("full").replaceAll('<RESTRAINT NODE="20"', '<RESTRAINT NODE="21"');
+  const full = compare(signed, paths.base, short(1));
+  assert.deepEqual(at21(full).calculated, f20(compare(reports("full"))));
+  assert.deepEqual(inferred(full), []);
+  assert.equal(at(full, 1).rows.some(row => row.quantity === "Force" && row.node === 20), false);
+  for (const invalid of [short(0), short(1, rest(21) + rest(20).replace('NUM="1"', 'NUM="2"'))]) {
+    const r = compare(xml, paths.base, invalid);
+    assert.deepEqual(inferred(r), []);
+    assert.equal(at21(r), undefined);
+    assert.deepEqual(r.replayBasis.gravity, []);
+  }
+  // Corrupt only the operating reaction. The SUS gravity evidence still stands.
+  const original = reaction(21, 0, -1000);
+  for (const wrong of [original.replace("Rigid +Y", "Rigid +Z"), original.replace('MX="0"', 'MX="5"')]) {
+    const mismatch = compare(signed.replace(original, wrong), paths.base, short(1));
+    assert.equal(at21(mismatch), undefined);
+    assert.deepEqual(inferred(mismatch), []);
+    assert.equal(mismatch.replayBasis.gravity.length, 1);
+    assert.match(warnings(mismatch)[0], /N21/);
+    const badGravity = compare(signed.replaceAll(original, wrong), paths.base, short(1));
+    assert.deepEqual(badGravity.replayBasis.gravity, []);
+    assert.match(badGravity.notes.join(" "), /N21 does not match the merged ground rest/);
+  }
+  for (const extra of [20, 21]) {
+    const both = xml.replaceAll('NUM_RESTRAINTS="4"', 'NUM_RESTRAINTS="5"')
+      .replaceAll("</RESTRAINT_REPORT>", reaction(extra, 0, 0) + "</RESTRAINT_REPORT>");
+    const ambiguous = compare(both, paths.base, short(1));
+    assert.equal(at21(ambiguous), undefined);
+    assert.deepEqual(ambiguous.replayBasis.gravity, []);
+    assert.deepEqual(inferred(ambiguous), []);
   }
 });
