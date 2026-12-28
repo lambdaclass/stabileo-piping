@@ -3316,6 +3316,52 @@ mod tests {
     }
 
     #[test]
+    fn operating_range_keeps_disjoint_bend_members_and_source_order() {
+        let mut net = straight_anchored(100);
+        net.nodes.push(make_node(3, [2.0, 2.0, 0.0], SupportKind::Anchor));
+        net.edges = vec![pipe_edge(41, 1, 2, 100, Some(0.20)), pipe_edge(7, 2, 3, 100, None)];
+        for i in 1..=2 {
+            net.conditions.push(OperatingCondition {
+                id: format!("EXTRA{i}"),
+                temperature_c: 80.0 + 20.0 * i as f64,
+                pressure_pa: 500_000.0 + 50_000.0 * i as f64,
+                ..net.conditions[0].clone()
+            });
+        }
+        let opts = StressOptions { record_end_actions: true, ..Default::default() };
+        let mut runs: Vec<_> = net.conditions.iter()
+            .map(|cond| check::solve_condition(&net, cond, &opts).unwrap())
+            .collect();
+        // Establish a contiguous control in stable edge order.
+        for (_, sol) in &mut runs {
+            sol.compiled.elements.sort_by_key(|em| em.edge_id);
+        }
+        let baseline = check::envelope_conditions(&net, &opts, &runs, 0, None).unwrap();
+        assert_eq!(baseline.condition_ranges.len(), 3);
+        assert!(baseline.condition_ranges.iter().all(|c| !c.verified && c.edges.len() == 2));
+        for (_, sol) in &mut runs {
+            // Change only the ordering across edges. The end selected on a
+            // tie must still refer to the same solver member and end.
+            let elements = &mut sol.compiled.elements;
+            let mut bends = elements.iter().filter(|e| e.edge_id == 41).cloned().collect::<Vec<_>>();
+            let other = elements.iter().filter(|e| e.edge_id == 7).cloned().collect::<Vec<_>>();
+            assert!(bends.len() >= 2 && !other.is_empty());
+            bends.splice(1..1, other);
+            assert_eq!(bends.len(), elements.len());
+            *elements = bends;
+            for case in &mut sol.cases {
+                case.sus.element_forces.reverse();
+                case.ope.element_forces.reverse();
+                if let Some(installed) = &mut case.sus_installed {
+                    installed.element_forces.reverse();
+                }
+            }
+        }
+        let actual = check::envelope_conditions(&net, &opts, &runs, 0, None).unwrap();
+        assert_eq!(actual, baseline);
+    }
+
+    #[test]
     fn incompatible_condition_frames_cannot_pass_with_a_missing_range() {
         let mut net = straight_anchored(100);
         net.conditions.push(OperatingCondition { id: "OPE2".into(), ..net.conditions[0].clone() });
@@ -3333,6 +3379,119 @@ mod tests {
             && d.cases == ["OPE1", "OPE2"] && d.message.contains("could not be evaluated")));
     }
 
+    // Mirror web/tests/pressure-wall-models.mjs line(n, 8) and its extra cases.
+    // This is a stress solve with prescribed conditions, without hydraulic or thermal coupling.
+    fn benchmark_line(n: usize, count: usize) -> PipingNetwork {
+        let raw: serde_json::Value =
+            serde_json::from_str(include_str!("../../../docs/examples/pressure-tee.json")).unwrap();
+        let mut net: PipingNetwork = serde_json::from_value(raw["network"].clone()).unwrap();
+        let junction = net.nodes[1].clone();
+        let outlet = net.nodes[2].hydraulic.clone();
+        let pipe = net.edges[0].clone();
+        net.name = "Straight DN150".into();
+        net.nodes.truncate(1);
+        net.edges.clear();
+        let mut x = 0.0;
+        for i in 1..=n {
+            x += 5.5 * 0.1683 / 4.0;
+            let mut node = junction.clone();
+            node.id = i + 1;
+            node.name = Some(format!("N{}", i + 1));
+            node.position = [x, 0.0, 0.0];
+            if i * 8 / n > (i - 1) * 8 / n {
+                node.support = SupportKind::Rest { friction: 0.25 };
+            }
+            if i == n {
+                node.hydraulic = outlet.clone();
+            }
+            net.nodes.push(node);
+            net.edges.push(PipingEdge {
+                id: i, from: i, to: i + 1, name: Some(format!("E{i}")), ..pipe.clone()
+            });
+        }
+        for i in net.conditions.len()..count {
+            net.conditions.push(OperatingCondition {
+                id: format!("S{i}"), name: format!("Step {i}"),
+                temperature_c: 21.0 + 10.0 * i as f64,
+                pressure_pa: 100_000.0 + 20_000.0 * i as f64,
+                ..net.conditions[0].clone()
+            });
+        }
+        net
+    }
+
+    // Complete native solve including compilation, OPE, held and installed SUS,
+    // certification and envelope. The design verdict is not a benchmark gate.
+    // cargo test --offline -p piping-stress --release --lib bench_sus_ -- --ignored --nocapture --test-threads=1
+    // For per-size RSS on macOS, run the executable printed by cargo test --no-run:
+    // /usr/bin/time -l "$BIN" tests::bench_sus_640 --exact --ignored --nocapture --test-threads=1
+    fn time_stress_line(n: usize) {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let net = benchmark_line(n, 2);
+        assert_eq!(net.conditions.len(), 2);
+        assert_eq!(net.conditions[0].pressure_pa, 100_000.0);
+        assert_eq!(net.conditions[1].pressure_pa, 8_000_000.0);
+        assert!(net.conditions.iter().all(|cond| cond.temperature_c == 21.0));
+        let opts = StressOptions::default();
+        let expected = solve_stress(&net, &opts).unwrap(); // Untimed warm-up.
+        assert!(expected.converged && expected.used_nonlinear_contact);
+        assert_eq!(expected.edges.len(), n);
+        assert_eq!(expected.condition_stresses.len(), 2);
+        assert_eq!(expected.condition_reactions.len(), 2);
+        assert_eq!(expected.condition_displacements.len(), 2);
+        assert_eq!(expected.condition_ranges.len(), 1);
+        assert_eq!(expected.condition_ranges[0].edges.len(), n);
+        for (i, cond) in net.conditions.iter().enumerate() {
+            let stresses = &expected.condition_stresses[i];
+            let reactions = &expected.condition_reactions[i];
+            let motion = &expected.condition_displacements[i];
+            assert_eq!(stresses.condition_id, cond.id);
+            assert_eq!(reactions.condition_id, cond.id);
+            assert_eq!(motion.condition_id, cond.id);
+            assert_eq!(stresses.edges.len(), n);
+            assert_eq!(reactions.reactions.len(), 9); // Anchor and eight frictional rests.
+            assert_eq!(motion.displacements.len(), n + 1);
+        }
+        let fingerprint = solve_input_fingerprint(&expected).unwrap();
+        let mut samples = [0_u128; 5];
+        for ns in &mut samples {
+            let start = Instant::now();
+            let result = black_box(solve_stress(black_box(&net), black_box(&opts)));
+            *ns = start.elapsed().as_nanos();
+            let actual = result.unwrap();
+            assert!(actual == expected, "different complete stress result for {n} runs");
+            assert_eq!(solve_input_fingerprint(&actual).unwrap(), fingerprint);
+        }
+        let mut sorted = samples;
+        sorted.sort_unstable();
+        println!("solve_stress runs={n} cases=2 result={fingerprint} passed={} median_ns={} samples_ns={samples:?}",
+            expected.passed, sorted[sorted.len() / 2]);
+
+        // For exact cross-build comparison, use a fresh directory per binary
+        // and cmp the corresponding files. Keep this outside the solve clock.
+        if let Some(dir) = std::env::var_os("STRESS_BENCH_DIR") {
+            use std::io::{BufWriter, Write};
+            let path = std::path::PathBuf::from(dir).join(format!("stress-{n}.json"));
+            let mut out = BufWriter::new(std::fs::File::create_new(path).unwrap());
+            serde_json::to_writer(&mut out, &expected).unwrap();
+            out.flush().unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn bench_sus_640() {
+        time_stress_line(640);
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn bench_sus_1800() {
+        time_stress_line(1800);
+    }
+
     /// Native timing of envelope_conditions only. Use the same file on both revisions.
     /// cargo test -p piping-stress --release --lib bench_condition_envelope -- --ignored --nocapture --test-threads=1
     #[test]
@@ -3341,50 +3500,9 @@ mod tests {
         use std::hint::black_box;
         use std::time::Instant;
 
-        // Mirror web/tests/pressure-wall-models.mjs line(n, 8) and its extra cases.
-        // This is a stress solve with prescribed conditions, without hydraulic or thermal coupling.
-        fn line(n: usize, count: usize) -> PipingNetwork {
-            let raw: serde_json::Value =
-                serde_json::from_str(include_str!("../../../docs/examples/pressure-tee.json")).unwrap();
-            let mut net: PipingNetwork = serde_json::from_value(raw["network"].clone()).unwrap();
-            let junction = net.nodes[1].clone();
-            let outlet = net.nodes[2].hydraulic.clone();
-            let pipe = net.edges[0].clone();
-            net.name = "Straight DN150".into();
-            net.nodes.truncate(1);
-            net.edges.clear();
-            let mut x = 0.0;
-            for i in 1..=n {
-                x += 5.5 * 0.1683 / 4.0;
-                let mut node = junction.clone();
-                node.id = i + 1;
-                node.name = Some(format!("N{}", i + 1));
-                node.position = [x, 0.0, 0.0];
-                if i * 8 / n > (i - 1) * 8 / n {
-                    node.support = SupportKind::Rest { friction: 0.25 };
-                }
-                if i == n {
-                    node.hydraulic = outlet.clone();
-                }
-                net.nodes.push(node);
-                net.edges.push(PipingEdge {
-                    id: i, from: i, to: i + 1, name: Some(format!("E{i}")), ..pipe.clone()
-                });
-            }
-            for i in net.conditions.len()..count {
-                net.conditions.push(OperatingCondition {
-                    id: format!("S{i}"), name: format!("Step {i}"),
-                    temperature_c: 21.0 + 10.0 * i as f64,
-                    pressure_pa: 100_000.0 + 20_000.0 * i as f64,
-                    ..net.conditions[0].clone()
-                });
-            }
-            net
-        }
-
         const REPETITIONS: usize = 21;
-        for (n, count) in [(120, 5), (640, 2)] {
-            let net = line(n, count);
+        for (n, count) in [(120, 5), (640, 2), (640, 5), (1800, 2)] {
+            let net = benchmark_line(n, count);
             let opts = StressOptions::default();
             let sols: Vec<_> = net.conditions.iter()
                 .map(|c| check::solve_solution(&net, c, &opts, false).unwrap())
@@ -3403,6 +3521,23 @@ mod tests {
                     governing = i;
                 }
             }
+            // Counts come from the compiled models, outside both clocks.
+            let mut scans = 0usize;
+            let mut indexed_members = 0usize;
+            let mut pair_visits = 0usize;
+            for (i, (_, sol)) in runs.iter().enumerate() {
+                let edges = sol.compiled.edges.len();
+                let members = sol.compiled.elements.len();
+                let pairs = runs.len() - 1 - i;
+                assert_eq!(edges, n);
+                assert_eq!(members, n);
+                scans += pairs * edges * members;
+                pair_visits += pairs * members;
+                if pairs > 0 {
+                    indexed_members += members;
+                }
+            }
+            println!("members runs={n} cases={count} old_comparisons={scans} grouped={indexed_members} visited={pair_visits}");
             let expected = check::envelope_conditions(&net, &opts, &runs, governing, Some(&floors)).unwrap();
             assert_eq!(expected.edges.iter().map(|e| e.edge_id).collect::<BTreeSet<_>>().len(), n);
             assert_eq!(expected.condition_ranges.len(), count * (count - 1) / 2);

@@ -162,3 +162,61 @@ test("the local hypothesis excludes reported reducers and outlets", () => {
   for (const settings of [{ reducers }, { outlets }, { reducers, outlets }])
     reject(trial({ ...single, ...settings }, source), JSON.stringify(settings));
 });
+
+const removeExp = xml => xml.replace(/<(DISPLACEMENT|RESTRAINT|STRESS)_REPORT [^>]*\(EXP\)[^>]*>.*?<\/\1_REPORT>/gs, "");
+const orphan = expansion.replace("CASE 3 (EXP) L3=L1-L2", "CASE 5 (EXP) L5=L1-L99");
+const append = (xml, row) => xml.replace("</PIPINGMODEL>", row + "</PIPINGMODEL>");
+const linearize = xml => xml.replaceAll('FROM_NODE="50" TO_NODE="70"', 'FROM_NODE="60" TO_NODE="70"');
+const noDeclarations = linearize(input).replace(blank, "").replace(typed, "").replace('NUMISECT="2"', 'NUMISECT="0"');
+
+for (const [name, settings, source, adjust] of [
+  ["single", single, input, xml => xml],
+  ["global", {plainJunctions:true}, noDeclarations, linearize],
+]) {
+  test(name + " plain tee trial requires comparable EXP evidence", () => {
+    const xml = adjust(append(removeExp(output), orphan));
+    const base = ok(trial({}, source, xml));
+    assert.deepEqual(base.cases.filter(c => c.rows.length).map(c => c.rows.length), [48,83]);
+    assert.match(base.cases.find(c => c.name.startsWith("CASE 5 ")).notes.join(" "), /Skipped/);
+    const attempt = trial(settings, source, xml);
+    reject(attempt, "only EXP skipped");
+    assert.match(attempt.message, /comparable EXP.*N30/);
+  });
+
+  test(name + " plain tee retains the veto of an omitted EXP with non-unit factors", () => {
+    const run = row => trial(settings, source, adjust(append(output, row)));
+    const expected = ok(trial(settings, source, adjust(output)));
+    assert.deepEqual(ok(run(orphan)).cases.slice(0, 3), expected.cases.slice(0, 3));
+    for (const plane of ["IN", "OUT"]) {
+      const changed = branch.replace("SIF_" + plane + '_PLANE FROM="1"', "SIF_" + plane + '_PLANE FROM="1.2"');
+      assert.notEqual(changed, branch);
+      reject(run(orphan.replace(branch,changed)), plane);
+    }
+  });
+}
+
+test("an omitted EXP cannot fill a missing branch in global plain tee evidence", () => {
+  const partial = expansion.replace(branch, "").replace('NUM_ELEMENTS="7"', 'NUM_ELEMENTS="6"');
+  const incomplete = output.replace(expansion, partial);
+  const attempt = trial({plainJunctions:true}, noDeclarations, linearize(append(incomplete, orphan)));
+  reject(attempt, "N30 to N40 only in a skipped case");
+  assert.match(attempt.message, /comparable EXP.*N30/);
+});
+
+test("EXP motion and restraint comparisons alone cannot justify a plain tee", () => {
+  for (const label of ["W+T1+P1", "L3=L2-L1"]) {
+    const xml = output.replaceAll("L3=L1-L2", label);
+    const base = ok(trial({}, input, xml)).cases[2];
+    assert.ok(base.rows.length && !base.rows.some(row => row.quantity === "End S_E"));
+    reject(trial(single, input, xml), label);
+  }
+});
+
+test("global trial cannot assemble one tee from two incomplete EXP cases", () => {
+  const part = leg => expansion.replace(leg, "").replace('NUM_ELEMENTS="7"', 'NUM_ELEMENTS="6"');
+  const xml = output.replace(expansion, part(branch) +
+    part(incoming).replace("CASE 3 (EXP) L3", "CASE 5 (EXP) L5"));
+  const attempt = trial({plainJunctions:true}, noDeclarations, linearize(xml));
+  reject(attempt, "complementary EXP reports");
+  assert.match(attempt.message, /comparable EXP.*N30/);
+});

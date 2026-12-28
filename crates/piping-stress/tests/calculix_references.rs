@@ -146,7 +146,12 @@ fn check_frame_rows(kind: &str, case: &str, rows: &[Value], res: &StressResult, 
         let id = i + 1;
         assert_eq!(vec3(&row["position"]), POINTS[i]);
         let d = res.displacements.iter().find(|d| d.node_id == id).unwrap();
-        let got: NodalDisplacement = if case == "sustained" { d.sus } else { d.ope };
+        let got: NodalDisplacement = match case {
+            "sustained" => d.sus,
+            "held" => d.sus_held.unwrap_or(d.sus),
+            "operating" => d.ope,
+            _ => panic!("unknown frame case {case}"),
+        };
         let expected = vec3(&row["displacement"]);
         for (k, axis) in ["dx", "dy", "dz"].iter().enumerate() {
             check(
@@ -160,7 +165,12 @@ fn check_frame_rows(kind: &str, case: &str, rows: &[Value], res: &StressResult, 
             continue;
         }
         let r = res.reactions.iter().find(|r| r.node_id == id).unwrap();
-        let got = if case == "sustained" { r.sus_force_kn } else { r.ope_force_kn };
+        let got = match case {
+            "sustained" => r.sus_force_kn,
+            "held" => r.sus_held_force_kn.unwrap_or(r.sus_force_kn),
+            "operating" => r.ope_force_kn,
+            _ => panic!("unknown frame case {case}"),
+        };
         let expected = vec3(&row["supportForce"]);
         for (k, axis) in ["Fx", "Fy", "Fz"].iter().enumerate() {
             check(

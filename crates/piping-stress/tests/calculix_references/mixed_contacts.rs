@@ -247,3 +247,46 @@ fn mixed_supports_from_direct_calculix_decks() {
         );
     }
 }
+
+/// One load model, with the operating contact pattern imposed on a
+/// separate cold solve. The open N7 constraint is deliberately absent
+/// in that solve even though the cold line would bear on it.
+#[test]
+fn mixed_rest_lift_separates_installed_and_held_sustained_states() {
+    let data: Value = serde_json::from_str(include_str!("../data/calculix/held.json")).unwrap();
+    assert_eq!(data["program"], "This is Version 2.24");
+    assert_eq!(data["perM"], serde_json::json!([4, 8]));
+    assert_eq!(data["springs"], serde_json::json!([2]));
+    assert_eq!(data["installedClosed"], serde_json::json!([4, 7]));
+    assert_eq!(data["operatingClosed"], serde_json::json!([4]));
+    let mut net = frame(SupportKind::Rest { friction: 0. });
+    net.nodes[1].support = SupportKind::Spring {
+        rate_kn_m: 50.,
+        cold_load_kn: Some(1.5),
+    };
+    let res = solve_stress(&net, &StressOptions::default()).unwrap();
+    assert!(res.used_nonlinear_contact && res.converged, "{:?}", res.warnings);
+    let n7 = res.displacements.iter().find(|d| d.node_id == 7).unwrap();
+    let r7 = res.reactions.iter().find(|r| r.node_id == 7).unwrap();
+    assert!(n7.sus.translation_m[2] <= 0. && r7.sus_force_kn[2] > 0.);
+    assert!(n7.ope.translation_m[2] > 0. && r7.ope_force_kn[2].abs() < 1e-9);
+    assert!(n7.sus_held.unwrap().translation_m[2] < 0.);
+    assert!(r7.sus_held_force_kn.unwrap()[2].abs() < 1e-9);
+    for (case, key) in [("sustained", "installed"), ("held", "held"), ("operating", "operating")] {
+        let rows = data[key].as_array().unwrap();
+        let change = data["meshChange"][key].as_f64().unwrap();
+        assert!((0.0..0.005).contains(&change));
+        for (i, row) in rows.iter().enumerate() {
+            let id = i + 1;
+            assert_eq!(row["supportForce"].is_array(), matches!(id, 1 | 2 | 4 | 7 | 8));
+        }
+        let z = vec3(&rows[6]["displacement"])[2];
+        let f = vec3(&rows[6]["supportForce"])[2];
+        match key {
+            "installed" => assert!(z == 0. && f > 0.),
+            "held" => assert!(z < 0. && f == 0.),
+            _ => assert!(z > 0. && f == 0.),
+        }
+        super::check_frame_rows("direct mixed contact", case, rows, &res, 0.005);
+    }
+}

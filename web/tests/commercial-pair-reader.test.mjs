@@ -101,3 +101,41 @@ test("Unsupported tables cannot create phantom cases or suppress a checked case"
   assert.deepEqual(geometry(xml), geometry(output));
   reject(output.replace("CASE 2 (SUS)", "CASE 1 (SUS)"), /same case number/);
 });
+
+test("known output units must agree with the scale applied to each reported quantity", () => {
+  for (const [from, to, key] of [
+    ['CNVCON="25.4"', 'CNVCON="2.54"', "TRANSLATIONS"],
+    ['CNVCON="4.448222"', 'CNVCON="0.004448222"', "FORCES"],
+    ['<MOMENTS MX=', '<MOMENTS UNITS="kN.m." MX=', "MOMENTS"],
+    ['STRESS_CNVCON="0.006895"', 'STRESS_UNITS=" MPa" STRESS_CNVCON="6.894757"', "STRESS_CNVCON"],
+    ['FORCE_CNVCON="4.448222"', 'FORCE_CNVCON="0.004448222"', "FORCE_CNVCON"],
+    ['MOMENT_CNVCON="0.112985"', 'MOMENT_CNVCON="0.000113"', "MOMENT_CNVCON"],
+    ['FORCE="N."', 'FORCE="N.m."', "FORCE_CNVCON"],
+  ]) {
+    const xml = output.replace(from,to);
+    assert.notEqual(xml,output);
+    for (const run of [stress,trial]) {
+      const result = run(xml);
+      assert.equal(result.status,"error");
+      assert.equal(result.data,undefined);
+      assert.match(result.message,/conflicts with/);
+      assert.ok(result.message.includes(key),result.message);
+    }
+    assert.equal(geometry(xml).status,"error");
+  }
+});
+
+test("the printed force in N or kN produces the same full comparisons", () => {
+  const converted = output.replace('UNITS="N." FX="1500" FY="-1700" FZ="0" CNVCON="4.448222"',
+    'UNITS=" kN. " FX="1.5" FY="-1.7" FZ="0" CNVCON="0.004448222"');
+  assert.notEqual(converted,output);
+  for (const run of [stress,trial]) {
+    const original = run(output);
+    assert.equal(original.status,"ok");
+    assert.equal(original.data.cases[0].rows.find(r=>r.node===10 && r.quantity==="Force").reference[0],1.5);
+    assert.deepEqual(run(converted),original);
+    assert.deepEqual(run(output.replace('STRESS_CNVCON=', 'STRESS_UNITS=" MPa" STRESS_CNVCON=')),original);
+  }
+  // Geometry replay has a narrower metric-only input contract.
+  assert.equal(geometry(converted).status,"error");
+});

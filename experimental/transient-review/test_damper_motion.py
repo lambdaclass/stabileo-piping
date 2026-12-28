@@ -35,6 +35,8 @@ def configure(run, motion, reduced=2):
 def receipt(motion, reduced=2):
     run = json.load(record(**request([])))
     run["load_rows"]["supports"] = 0
+    del run["support_differences_sha256"]
+    run["resolved"].update(reactingSupports=0, supportModeCheck="noSupports")
     return configure(run, motion, reduced)
 
 
@@ -77,6 +79,7 @@ class DamperMotionTest(unittest.TestCase):
         run = receipt(MISSING)
         del run["resolved"]["damperModeCheck"]
         del run["resolved"]["reducedModes"], run["resolved"]["reducedPeakRatio"]
+        del run["resolved"]["reactingSupports"], run["resolved"]["supportModeCheck"]
         self.assertTrue(loads(run, silent())["review_required"])
 
     def test_only_existing_bases_are_checked(self):
@@ -165,6 +168,7 @@ class DamperMotionTest(unittest.TestCase):
                 check_request(run)
         run = receipt([BOTH])
         del run["resolved"]["reducedModes"], run["resolved"]["reducedPeakRatio"]
+        del run["resolved"]["reactingSupports"], run["resolved"]["supportModeCheck"]
         with self.assertRaises(ValueError):
             check_request(run)
 

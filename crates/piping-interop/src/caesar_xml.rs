@@ -41,6 +41,7 @@ use crate::{ImportResult, ImportWarning};
 mod intersections;
 pub use intersections::fitting_checks;
 mod loads;
+mod output_units;
 mod review;
 pub use loads::{Coverage, ReviewLoads};
 
@@ -1453,6 +1454,9 @@ fn read_pair(
     drop(source);
     let target = parse_xml(output)?;
     review::check_model(&target)?;
+    if geometry {
+        review::check_geometry_units(target.child("PIPINGMODEL").ok_or("Missing PIPINGMODEL")?)?;
+    }
     let out = read_output(&target, true)?;
     let mut numbers = std::collections::BTreeSet::new();
     if out
@@ -1465,9 +1469,6 @@ fn read_pair(
     }
     if out.cases.is_empty() || out.cases.len() > 512 {
         return Err("Expected 1 to 512 output cases.".into());
-    }
-    if geometry {
-        review::check_geometry_units(target.child("PIPINGMODEL").ok_or("Missing PIPINGMODEL")?)?;
     }
     match (input_job, job(&target)) {
         (Some(a), Some(b)) if a != b => {
@@ -1484,6 +1485,7 @@ fn read_pair(
 }
 
 fn read_output(root: &XmlElement, strict: bool) -> Result<CaesarOutput, String> {
+    use output_units::Quantity;
     if root.name != "CAESARII" || root.attr("XML_TYPE") != Some("Output") {
         return Err("Not a CAESAR II XML output export".into());
     }
@@ -1517,9 +1519,9 @@ fn read_output(root: &XmlElement, strict: bool) -> Result<CaesarOutput, String> 
         let Some(label) = report.attr("LOADCASE") else {
             if report.name == "HANGER_REPORT" {
                 for h in report.children_named("HANGER") {
-                    let load = si_factor(cnvcon(h, "LOAD_CNVCON")?, SI_LBF);
-                    let length = si_factor(cnvcon(h, "MOVEMENT_CNVCON")?, SI_IN);
-                    let rate = si_factor(cnvcon(h, "SPRING_CNVCON")?, SI_LBF / SI_IN);
+                    let load = Quantity::Force.scale(h, "LOAD_UNITS", "LOAD_CNVCON")?;
+                    let length = Quantity::Length.scale(h, "MOVEMENT_UNITS", "MOVEMENT_CNVCON")?;
+                    let rate = Quantity::Rate.scale(h, "SPRING_UNITS", "SPRING_CNVCON")?;
                     out.hangers.push(CaesarHanger {
                         node: node_number(h, "NODE"),
                         count: h
@@ -1573,7 +1575,7 @@ fn read_output(root: &XmlElement, strict: bool) -> Result<CaesarOutput, String> 
                     else {
                         continue;
                     };
-                    let length = si_factor(cnvcon(t, "CNVCON")?, SI_IN);
+                    let length = Quantity::Length.scale(t, "UNITS", "CNVCON")?;
                     let degrees = r
                         .attr("UNITS")
                         .is_none_or(|u| u.trim().trim_end_matches('.') == "deg");
@@ -1594,8 +1596,8 @@ fn read_output(root: &XmlElement, strict: bool) -> Result<CaesarOutput, String> 
                     let (Some(f), Some(m)) = (r.child("FORCES"), r.child("MOMENTS")) else {
                         continue;
                     };
-                    let force = si_factor(cnvcon(f, "CNVCON")?, SI_LBF);
-                    let moment = si_factor(cnvcon(m, "CNVCON")?, SI_IN_LBF);
+                    let force = Quantity::Force.scale(f, "UNITS", "CNVCON")?;
+                    let moment = Quantity::Moment.scale(m, "UNITS", "CNVCON")?;
                     case.restraints.push(CaesarRestraintLoad {
                         node: node_number(r, "NODE"),
                         restraint_type: r.attr("TYPE").unwrap_or("").trim().to_string(),
@@ -1611,7 +1613,7 @@ fn read_output(root: &XmlElement, strict: bool) -> Result<CaesarOutput, String> 
                     }
                 }
                 for e in report.children_named("ELEMENT") {
-                    let stress = si_factor(cnvcon(e, "STRESS_CNVCON")?, SI_PSI);
+                    let stress = Quantity::Stress.scale(e, "STRESS_UNITS", "STRESS_CNVCON")?;
                     case.stresses.push(CaesarElementStress {
                         from: node_number(e, "FROM_NODE"),
                         to: node_number(e, "TO_NODE"),
@@ -1633,8 +1635,8 @@ fn read_output(root: &XmlElement, strict: bool) -> Result<CaesarOutput, String> 
                     else {
                         continue;
                     };
-                    let force = si_factor(cnvcon(u, "FORCE_CNVCON")?, SI_LBF);
-                    let moment = si_factor(cnvcon(u, "MOMENT_CNVCON")?, SI_IN_LBF);
+                    let force = Quantity::Force.scale(u, "FORCE", "FORCE_CNVCON")?;
+                    let moment = Quantity::Moment.scale(u, "MOMENT", "MOMENT_CNVCON")?;
                     let ends = |el: &XmlElement, keys: [&str; 3], factor: f64| {
                         ["FROM", "TO"].map(|end| {
                             el.child(end).map_or([0.0; 3], |c| {

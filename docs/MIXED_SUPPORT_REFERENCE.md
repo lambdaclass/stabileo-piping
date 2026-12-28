@@ -111,3 +111,50 @@ quantity in the state. Mesh change takes the larger of travel and force.
 For example, the closed N7 reaction differs from the beam result by roughly
 0.95% of that particular component. This is a static code-to-code comparison
 on a synthetic frame. The same limitations on friction and dynamics apply.
+
+## A lifted rest under two sustained patterns
+
+The same DN100 line now carries a spring at N2 (50 kN/m, 1.5 kN
+preload) and frictionless rests at N4 and N7. In operation the line
+heats from 21 to 150 °C and N8 moves by (10, −5, 50) mm. The reference
+uses the existing material, gravity, weight recovery and units. It keeps
+the preload in all three states.
+
+On each solid mesh, [held.py](../crates/piping-stress/tests/data/calculix/held.py)
+runs all four possible contact patterns for installation, then all four
+for operation. It requires a unique admissible pattern for each, using
+only CalculiX movement and reaction signs. A ninth deck applies cold inputs
+with the operating contact pattern frozen. That last case has no spring
+or bearing at N7. Its negative displacement is relative to the absent
+seat. It cannot describe cooling back onto a physical seat.
+
+Run these commands from the repository root with CalculiX 2.24. The output
+directory for decks must be new. Each deck uses its own scratch directory.
+
+```sh
+dir=$(mktemp -d)
+src=crates/piping-stress/tests/data/calculix
+python3 -B "$src/held.py" /path/to/ccx --decks "$dir/decks" > "$dir/held.json"
+cmp "$dir/held.json" "$src/held.json"
+cargo test --offline -p piping-stress --test calculix_references mixed_rest_lift -- --nocapture
+```
+
+The two meshes use 4 and 8 subdivisions per metre. Two runs of the 18 decks
+reproduced the same stored reference. The test compares XYZ displacements
+at all eight nodes and signed support forces on the pipe at five nodes in
+each state, 117 components in total. A held displacement or force equal
+to the installed one can be omitted by the engine. The test requires
+explicit values for both quantities at N7, where they must differ.
+
+| Case | N7 Z, solid / beam (mm) | N7 Fz, solid / beam (N) | Mesh change | Worst travel error | Worst force error |
+|---|---:|---:|---:|---:|---:|
+| Installed SUS | 0 / −0.01007 | 2,841.06 / 2,842.45 | 0.054% | 0.129% | 0.049% |
+| SUS with operating contacts | −34.91049 / −35.00362 | 0 / 0 | 0.149% | 0.207% | 0.026% |
+| OPE | 2.08832 / 1.98454 | 0 / 0 | 0.162% | 0.213% | 0.043% |
+
+The existing 0.5% criterion uses the largest absolute fine-mesh component
+of each quantity in each state. For N7 in operation, the opening differs
+by 0.104 mm, about 5.0% of the local opening. The installed beam also has
+a small displacement into the seat. The rest state agrees in both models.
+This synthetic static test does not cover anchor moments, friction,
+transients, operator loads or measurements.

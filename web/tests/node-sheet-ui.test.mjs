@@ -273,3 +273,168 @@ for (const rate of [80,92]) test("correct a blocked type without undo and keep "
   await ready(page);
   assert.deepEqual((await save(page)).network,expected);
 });
+
+test("correcting a line stop typo keeps the pasted gap and friction empty until reviewed", async t => {
+  const {page,sheet,expected} = await rackWorksheet(t);
+  const cell = label => sheet.getByLabel("N2 " + label,{exact:true});
+  const type = cell("Support"), gap = cell("Gap · mm"), friction = cell("Friction μ");
+  const apply = sheet.getByText("Apply & solve");
+  await paste(type,"Lin stop\t\t");
+  await type.click();
+  await type.pressSequentially("Line stop");
+  for (const input of [gap,friction]) {
+    assert.equal(await input.inputValue(),"");
+    assert.equal(await input.getAttribute("aria-invalid"),"true");
+  }
+  assert.ok(await apply.isDisabled());
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await type.inputValue(),"Lin stop");
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  assert.equal(await type.inputValue(),"Line stop");
+  await shot(page,"blank-parameters");
+  await gap.fill("1.5");
+  assert.ok(await apply.isDisabled());
+  await friction.fill("0");
+  assert.ok(await apply.isEnabled());
+  await shot(page,"explicit-parameters");
+  await apply.click();
+  await sheet.waitFor({state:"detached"});
+  await ready(page);
+  const after = structuredClone(expected);
+  after.nodes.find(n=>n.id===2).support.clearance_m = .0015;
+  assert.deepEqual((await save(page)).network,after);
+  await page.click("#btn-undo");
+  await ready(page);
+  assert.deepEqual((await save(page)).network,expected);
+});
+
+const storedDraft = page => page.evaluate(() =>
+  Object.keys(sessionStorage).filter(k => k.startsWith("stabileo-piping.node-draft.")));
+
+async function reopenSheet(page) {
+  await page.reload();
+  await ready(page);
+  await page.click("#tab-button-supports");
+  await page.click("#btn-node-sheet");
+}
+
+test("reload the unapplied draft, recheck blanks, undo recovery and apply one revision", async t => {
+  const {page,sheet,expected} = await rackWorksheet(t);
+  const cell = name => sheet.getByLabel(name,{exact:true});
+  await cell("N3 Spring · kN/m").fill("92");
+  await paste(cell("N2 Support"),"Lin stop\t\t");
+  await page.reload();
+  await ready(page);
+  assert.deepEqual((await save(page)).network,expected);
+  assert.equal((await storedDraft(page)).length,1);
+  await page.getByRole("button",{name:"Open worksheet",exact:true}).click();
+  const review = sheet.getByText("Review draft",{exact:true});
+  assert.ok(await review.isVisible());
+  assert.ok(await sheet.locator(".sheet-scroll").evaluate(el=>el.inert));
+  const apply = sheet.getByText("Apply & solve");
+  assert.ok(await apply.isDisabled());
+  await shot(page,"draft-offer");
+  await review.click();
+  const spring = cell("N3 Spring · kN/m");
+  assert.equal(await spring.inputValue(),"92");
+  assert.equal(await cell("N2 Support").inputValue(),"Lin stop");
+  await sheet.getByText("Undo edit").click();
+  assert.equal(await spring.inputValue(),"80");
+  assert.deepEqual(await storedDraft(page),[]);
+  await sheet.getByText("Redo edit").click();
+  await cell("N2 Support").fill("Line stop");
+  assert.equal(await cell("N2 Gap · mm").inputValue(),"");
+  assert.ok(await apply.isDisabled());
+  await cell("N2 Gap · mm").fill("1");
+  await cell("N2 Friction μ").fill("0");
+  await shot(page,"draft-reviewed");
+  await apply.click();
+  await sheet.waitFor({state:"detached"});
+  await ready(page);
+  const after = structuredClone(expected);
+  after.nodes.find(n=>n.id===3).support.rate_kn_m = 92;
+  assert.deepEqual((await save(page)).network,after);
+  assert.deepEqual(await storedDraft(page),[]);
+  await page.click("#btn-undo");
+  await ready(page);
+  assert.deepEqual((await save(page)).network,expected);
+  await reopenSheet(page);
+  assert.equal(await review.count(),1);
+  assert.ok(await review.isHidden());
+  assert.equal(await spring.inputValue(),"80");
+});
+
+test("reload recovery never auto-applies and discard or explicit cancellation clears only the draft", async t=>{
+  const {page,cell,sheet,original,button} = await worksheet(t);
+  await cell("N1 Tag").fill("Temporary tag");
+  await reopenSheet(page);
+  await button("Later").click();
+  await sheet.waitFor({state:"detached"});
+  assert.equal((await storedDraft(page)).length,1);
+  await page.click("#btn-node-sheet");
+  await button("Discard draft").click();
+  assert.deepEqual(await storedDraft(page),[]);
+  assert.equal(await cell("N1 Tag").inputValue(),original.nodes[0].name);
+  await cell("N1 Tag").fill("Kept through navigation");
+  await reopenSheet(page);
+  await button("Review draft").click();
+  assert.equal(await cell("N1 Tag").inputValue(),"Kept through navigation");
+  await page.keyboard.press("Escape");
+  await sheet.waitFor({state:"detached"});
+  assert.deepEqual(await storedDraft(page),[]);
+  assert.deepEqual((await save(page)).network,original);
+  assert.ok(await page.isDisabled("#btn-undo"));
+});
+
+test("a storage failure leaves the worksheet usable and shows the loss of reload recovery", async t=>{
+  const {page,cell,sheet,apply,button} = await worksheet(t);
+  await cell("N1 Tag").fill("Draft A");
+  await sheet.getByText(/Draft saved for reload/).waitFor();
+  await page.evaluate(()=>{
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(k,v) {
+      if(this===sessionStorage) throw new DOMException("Quota","QuotaExceededError");
+      return write.call(this,k,v);
+    };
+  });
+  await cell("N2 Tag").focus(); // End the first typing group.
+  await cell("N1 Tag").fill("Draft B");
+  await sheet.getByText(/Draft recovery unavailable/).waitFor();
+  assert.deepEqual(await storedDraft(page),[]);
+  assert.ok(await apply.isEnabled());
+  await button("Undo edit").click();
+  assert.equal(await cell("N1 Tag").inputValue(),"Draft A");
+  await button("Cancel").click();
+});
+
+test("extend a filtered selection from the focused support after undo and redo", async t => {
+  const {page, sheet, cell, apply, filter, original} = await worksheet(t);
+  await filter.fill("Rest");
+  const first = cell("N3 Friction μ");
+  const selected = () => sheet.locator("input[data-selected]").evaluateAll(fields =>
+    fields.map(field => field.getAttribute("aria-label")));
+  await first.focus();
+  await page.keyboard.type("0.16");
+  for (const key of ["Control+z", "Control+Shift+z"]) {
+    await page.keyboard.press(key);
+    assert.ok(await first.evaluate(el => el === document.activeElement));
+    assert.deepEqual(await selected(), ["N3 Friction μ"]);
+    await page.keyboard.press("Shift+ArrowDown");
+    assert.deepEqual(await selected(), ["N3 Friction μ", "N4 Friction μ"]);
+    await first.focus();
+  }
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Shift+ArrowDown");
+  await paste(sheet.locator("tbody input:focus"), "0.19\n0.18");
+  await shot(page, "undo-selection");
+  await apply.click();
+  await sheet.waitFor({state:"detached"});
+  await ready(page);
+  const expected = structuredClone(original);
+  expected.nodes.find(n => n.id === 3).support.friction = 0.19;
+  expected.nodes.find(n => n.id === 4).support.friction = 0.18;
+  assert.deepEqual((await save(page)).network, expected);
+  await page.click("#btn-undo");
+  await ready(page);
+  assert.deepEqual((await save(page)).network, original);
+});

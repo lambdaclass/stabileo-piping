@@ -174,3 +174,36 @@ test("hidden rows are synchronized without layout reads and the selected row scr
     assert.deepEqual(await p.evaluate(()=>window.hiddenReads),[]);
   }
 });
+
+test("640 pipes keep a single interior collision through save, repeat solve and reopening", async t=>{
+  const p = await open(t);
+  p.setDefaultTimeout(30000);
+  await p.setViewportSize({width:1560,height:970});
+  const net = line(640,8);
+  // Shorten E320 between E319 and E321. Only the latter two capsules
+  // overlap. The two adjoining pairs share a node and are excluded.
+  net.nodes[320].position[0] -= .1;
+  await upload(p,net);
+  const original = await save(p);
+  const report = original.evaluation.clearance;
+  assert.equal(report.collisionCount,1);
+  assert.ok(report.minClearanceM < 0);
+  assert.equal(report.collidingEdges[0][0],319);
+  assert.match(report.collidingEdges[0][1],/pipe edge 321 /);
+  await solve(p);
+  assert.deepEqual((await save(p)).evaluation.clearance,report);
+  await run(p,()=>p.setInputFiles("#file-upload",{
+    name:"straight-dn150.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(original))
+  }));
+  assert.deepEqual((await save(p)).evaluation.clearance,report);
+  await p.click("#tab-button-results");
+  await p.getByText("Evaluation details",{exact:true}).click();
+  const grid = p.locator("#cert-grid");
+  await grid.scrollIntoViewIfNeeded();
+  assert.match(await grid.innerText(),/1 Clash/);
+  assert.match(await grid.innerText(),/640 segs/);
+  if (process.env.CLEARANCE_SHOTS) {
+    await p.locator("#toast-stack .toast").evaluateAll(items=>items.forEach(el=>el.click()));
+    await p.screenshot({path:process.env.CLEARANCE_SHOTS+"/collision.png"});
+  }
+});

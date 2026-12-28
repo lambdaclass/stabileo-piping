@@ -1,3 +1,5 @@
+import { meshSummary } from "./surge-mesh.ts";
+import { modalDiagnosticsSummary } from "./surge-diagnostics.ts";
 import { projectionFlags } from "./surge-dampers.ts";
 import { massSummary } from "./surge-mass.ts";
 import { modalLoads } from "./surge-modal-loads.ts";
@@ -145,6 +147,12 @@ export function offerRefinement(parent: HTMLElement, data: unknown, submission: 
       row("Run","Original · "+original.run.slice(0,8),"Second · "+secondTrace.run.slice(0,8));
       row("Requested modes",String(requested),String(2*requested));
       row("Retained modes",String(a.modes),String(b.modes));
+      const mesh = result.runs.map(r=>meshSummary(r.resolved.meshRefinement));
+      const meshRow = row("Modal mesh",...mesh.map(m=>m.text));
+      mesh.forEach((m,i)=>{ if (m.limited) meshRow[i+1].className = "sr-flag"; });
+      const basis = result.runs.map(r=>modalDiagnosticsSummary(r.resolved.modalDiagnostics));
+      const basisRow = row("Modal basis",...basis.map(d=>d.text));
+      basis.forEach((d,i)=>{ if (d.warning) basisRow[i+1].className = "sr-flag"; });
       const mass = result.runs.map(r=>massSummary(r.resolved.modalMass));
       const massRow = row("Cumulative modal mass",...mass.map(m=>[m.text,m.warning].filter(Boolean).join(" · ")));
       mass.forEach((m,i)=>{ if (m.warning) massRow[i+1].className = "sr-flag"; });

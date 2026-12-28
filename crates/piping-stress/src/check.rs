@@ -719,6 +719,16 @@ pub(crate) fn edge_section(
     })
 }
 
+// Preserve the source order within each edge, including non-contiguous bend
+// segments. The range check keeps the last member in a tie.
+fn elements_by_edge(compiled: &CompiledModel) -> HashMap<EdgeId, Vec<&CompiledElementMeta>> {
+    let mut by_edge = HashMap::with_capacity(compiled.edges.len());
+    for em in &compiled.elements {
+        by_edge.entry(em.edge_id).or_insert_with(Vec::new).push(em);
+    }
+    by_edge
+}
+
 #[allow(clippy::too_many_arguments)]
 fn evaluate_compiled_results(
     net: &PipingNetwork,
@@ -752,10 +762,7 @@ fn evaluate_compiled_results(
     let inst_ef: Option<HashMap<usize, &ElementForces3D>> = sus_installed
         .map(|r| r.element_forces.iter().map(|ef| (ef.element_id, ef)).collect());
 
-    let mut elems_by_edge: HashMap<EdgeId, Vec<&CompiledElementMeta>> = HashMap::new();
-    for em in &compiled.elements {
-        elems_by_edge.entry(em.edge_id).or_default().push(em);
-    }
+    let elems_by_edge = elements_by_edge(compiled);
 
     let mut edge_results = Vec::with_capacity(compiled.edges.len());
     let mut max_sl_ratio = 0.0_f64;
@@ -2018,6 +2025,7 @@ fn operating_range(
     opts: &StressOptions,
     a: &ConditionSolution,
     b: &ConditionSolution,
+    a_elements: &HashMap<EdgeId, Vec<&CompiledElementMeta>>,
     floors: Option<&SustainedFloors>,
 ) -> Result<Option<HashMap<EdgeId, OperatingRangeEdge>>, String> {
     if member_list(&a.compiled) != member_list(&b.compiled) || a.cases.is_empty() || b.cases.is_empty() {
@@ -2028,9 +2036,9 @@ fn operating_range(
         b.compiled.edges.iter().map(|e| (e.edge_id, e)).collect();
     let b_elems: HashMap<usize, &CompiledElementMeta> =
         b.compiled.elements.iter().map(|e| (e.solver_element_id, e)).collect();
-    let forces = |r: &AnalysisResults3D| -> HashMap<usize, ElementForces3D> {
-        r.element_forces.iter().map(|f| (f.element_id, f.clone())).collect()
-    };
+    fn forces(r: &AnalysisResults3D) -> HashMap<usize, &ElementForces3D> {
+        r.element_forces.iter().map(|f| (f.element_id, f)).collect()
+    }
     // Pair the cases by index; a condition with fewer cases (no friction envelope) repeats
     // its last one, as `SustainedFloors::case` does, so no case of the other is left out.
     let n_cases = a.cases.len().max(b.cases.len());
@@ -2081,7 +2089,7 @@ fn operating_range(
             f_cycle,
             f_max,
         };
-        for em_a in a.compiled.elements.iter().filter(|e| e.edge_id == meta_a.edge_id) {
+        for &em_a in a_elements.get(&meta_a.edge_id).into_iter().flatten() {
             let id = em_a.solver_element_id;
             let Some(em_b) = b_elems.get(&id) else {
                 return Ok(None);
@@ -2097,8 +2105,8 @@ fn operating_range(
                     continue;
                 };
                 // Installed-support sustained forces of each side, when kept (§302.3.5(d)).
-                let fia = inst_a.as_ref().and_then(|m| m.get(&id));
-                let fib = inst_b.as_ref().and_then(|m| m.get(&id));
+                let fia = inst_a.as_ref().and_then(|m| m.get(&id)).copied();
+                let fib = inst_b.as_ref().and_then(|m| m.get(&id)).copied();
                 let element_bounds = bounds.and_then(|(ba, bb)| {
                     fn inst<'a>(
                         f: Option<&ElementForces3D>,
@@ -2360,10 +2368,12 @@ pub(crate) fn envelope_conditions(
         ranges.push((None, sol.cond.id.as_str(), per_edge));
     }
     let mut pending = std::collections::BTreeSet::new();
-    for i in 0..runs.len() {
-        for j in i + 1..runs.len() {
-            let (a, b) = (&runs[i].1, &runs[j].1);
-            let review = match operating_range(net, opts, a, b, floors)? {
+    // Build one index at a time, shared by all pairs with this first condition.
+    for i in 0..runs.len().saturating_sub(1) {
+        let a = &runs[i].1;
+        let a_elements = elements_by_edge(&a.compiled);
+        for (_, b) in &runs[i + 1..] {
+            let review = match operating_range(net, opts, a, b, &a_elements, floors)? {
                 Some(per_edge) => {
                     let mut changed = a.compiled.edges.iter()
                         .filter_map(|e| Some((e.edge_id, per_edge.get(&e.edge_id)?.pressure_change?)));
@@ -3272,7 +3282,13 @@ fn solve_nonlinear_cases(
         settle_gaps,
         certify,
     };
-    let sus_contact = solve(sus_in)?;
+    let compare_installed = can_hold_from_ope && !gap_elements.is_empty();
+    let (sus_contact, paired) = if compare_installed && backbone.is_none() {
+        let (held, installed) = crate::support_contact::solve_sustained_pair(sus_in, initial_vertical_closed.clone())?;
+        (held, Some(installed))
+    } else {
+        (solve(sus_in)?, None)
+    };
     record_stops("SUS", &sus_contact.gap_status);
     push_contact_diagnostics("SUS", &sus_contact.diagnostics, warnings);
 
@@ -3282,19 +3298,23 @@ fn solve_nonlinear_cases(
     // same sustained loads with every support free to settle from the seated state. It is
     // solved too. Only a converged installed solve can establish that its
     // support pattern matches the held one. A failed iterate is not evidence.
-    let installed = if can_hold_from_ope && !gap_elements.is_empty() {
-        let inst_in = ContactInput3D {
-            solver: sus_input.clone(),
-            gap_elements: gap_elements.to_vec(),
-            max_iter: Some(crate::support_contact::contact_max_iter(gap_elements.len())),
-            tolerance: Some(1e-7),
-            max_flips: Some(6),
-            initial_state: Some(initial_vertical_closed),
-            freeze_state: false,
-            settle_gaps: Vec::new(),
-            certify,
+    let installed = if compare_installed {
+        let inst = if let Some(installed) = paired {
+            installed
+        } else {
+            // Bilinear stops can change the stiffness between states.
+            solve(ContactInput3D {
+                solver: sus_input.clone(),
+                gap_elements: gap_elements.to_vec(),
+                max_iter: Some(crate::support_contact::contact_max_iter(gap_elements.len())),
+                tolerance: Some(1e-7),
+                max_flips: Some(6),
+                initial_state: Some(initial_vertical_closed),
+                freeze_state: false,
+                settle_gaps: Vec::new(),
+                certify,
+            })?
         };
-        let inst = solve(inst_in)?;
         record_stops("SUS installed", &inst.gap_status);
         let vertical = |st: &ContactState| -> Vec<(usize, bool)> {
             st.gaps

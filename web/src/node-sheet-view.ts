@@ -1,13 +1,15 @@
 import { sheetHistory } from "./sheet-history.ts";
-import { nodeCells, nodeColumns, nodeWorksheet, supportChoices, supportColumn } from "./node-sheet.ts";
-import { parseSheetPaste, pipeRange, type EditMap, type PipeRange } from "./pipe-sheet.ts";
+import { bindNodeRecovery, type draftStore } from "./node-recovery.ts";
+import { NodeDraft, nodeCells, nodeColumns, nodeWorksheet, supportChoices, supportColumn } from "./node-sheet.ts";
+import { parseSheetPaste, pipeRange, type PipeRange } from "./pipe-sheet.ts";
 import type { PipingNetwork } from "./types.ts";
 import "./node-sheet.css";
 
 type Cell = [number, number];
 const pageSize = 60, previewSize = 40;
 
-export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (next: PipingNetwork) => Promise<boolean>) {
+export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (next: PipingNetwork) => Promise<boolean>,
+    store?: ReturnType<typeof draftStore>) {
   const sheet = nodeWorksheet(net);
   const dialog = document.createElement("dialog");
   dialog.id = "node-sheet";
@@ -17,6 +19,11 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
       <h2 id="node-sheet-title">Node &amp; support worksheet</h2>
       <button class="icon-close" aria-label="Close worksheet">×</button>
     </header>
+    <div class="node-recovery" hidden>
+      <span></span>
+      <div hidden><button class="btn btn-sm btn-primary" data-action="recover">Review draft</button>
+        <button class="btn btn-sm" data-action="discard">Discard draft</button></div>
+    </div>
     <section>
       <input type="search" aria-label="Filter nodes" placeholder="Filter by tag, N# or support">
       <button class="btn btn-xs" data-action="fill-range">Fill range</button>
@@ -48,7 +55,7 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
   const undo = button("undo"), commit = button("apply");
   let rows = net.nodes, page = 0, previewPage = 0;
   let anchor: Cell | undefined, active: Cell | undefined;
-  let draft: EditMap = new Map(), review = sheet.review(draft);
+  let draft = new NodeDraft(), review = sheet.preview(draft);
   let editing: HTMLInputElement | undefined;
   const selected = () => anchor && active ? pipeRange(...anchor, ...active) : undefined;
   const inputs = (i: number) => body.rows[i % pageSize].querySelectorAll("input");
@@ -168,14 +175,18 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
     show();
   }
 
-  function update(next: EditMap, remember: boolean) {
+  function update(next: NodeDraft, remember: boolean, target?: PipeRange) {
     if (remember) rememberDraft();
     draft = next;
-    review = sheet.review(draft);
+    review = sheet.preview(draft);
+    recovery.changed(draft);
     previewPage = 0;
-    if (preview.hidden) preview.open = true;
+    if (preview.hidden || target) preview.open = true;
     renderPreview();
-    refresh();
+    // A paste or fill can end on another page. Focus builds that page,
+    // so avoid repainting the grid that is about to be discarded.
+    if (!target || Math.floor(target.bottom / pageSize) === page) refresh();
+    if (target) focus(target.bottom, target.right, true);
   }
 
   function block(target: PipeRange, text?: string) {
@@ -184,9 +195,7 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
       const next = sheet.write(rows, draft, range, data);
       anchor = [range.top, range.left];
       active = [range.bottom, range.right];
-      update(next, true);
-      preview.open = true;
-      focus(...active, true);
+      update(next, true, range);
     } catch (e) { show(e instanceof Error ? e.message : String(e)); }
   }
 
@@ -265,17 +274,21 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
   button("fill").onclick = () => { if (active) block(pipeRange(...active, rows.length - 1, active[1])); };
   const rememberDraft = sheetHistory(dialog, undo, button("redo"), () => draft, next => {
     editing = undefined;
-    anchor = active = undefined;
-    update(next, false);
+    // Keyboard history keeps focus in the existing cell. Start the next
+    // Shift selection there, even when undo collapsed a pasted range.
     const cell = document.activeElement;
-    if (cell instanceof HTMLInputElement && body.contains(cell)) cell.select();
+    if (active && inputs(active[0])[active[1]] !== cell) active = undefined;
+    anchor = active;
+    update(next, false);
+    if (active && cell instanceof HTMLInputElement) cell.select();
   });
-  get(".icon-close").onclick = button("cancel").onclick = () => dialog.close();
+  get(".icon-close").onclick = button("cancel").onclick = () => recovery.close();
   dialog.onclose = () => dialog.remove();
   commit.onclick = async () => {
     try {
       if (!current()) throw Error("Model changed. Reopen the worksheet.");
-      if (await apply(sheet.apply(draft))) dialog.close();
+      recovery.flush();
+      if (await apply(sheet.apply(draft))) recovery.close();
       else show();
     } catch (e) {
       show(e instanceof Error ? e.message : String(e));
@@ -284,4 +297,5 @@ export function nodeSheet(net: PipingNetwork, current: () => boolean, apply: (ne
   navigate(0);
   document.body.append(dialog);
   dialog.showModal();
+  const recovery = bindNodeRecovery(dialog, sheet.byId, store, next => update(next, true));
 }

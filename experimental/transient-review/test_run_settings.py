@@ -8,7 +8,7 @@ import unittest
 from check_loads import check_request, inspect
 from test_check_loads import device, sample, timeline
 from test_check_support_history import check, history, record
-from test_expected_run import record as load_record
+from test_expected_run import record as load_record, sample_digest
 
 
 def request(supports):
@@ -17,8 +17,10 @@ def request(supports):
         stress["recordSupportHistory"] = True
     return dict(settings=dict(event=dict(kind="pumpTrip", edgeId=7), options=dict(historyNodes=[5, 7], durationS=.75),
                               stress=stress), requested_supports=supports,
-                resolved=dict(retainedModes=4, timeStepS=.4, steps=2, durationS=.75, lastSampleS=.8,
-                              modalMass=dict(x=.9, y=.95, z=1, target=.9)))
+                resolved=dict(retainedModes=4, reducedModes=2, reducedPeakRatio=0,
+                              supportModeCheck="withinThreshold", reactingSupports=1, timeStepS=.4, steps=2, durationS=.75, lastSampleS=.8,
+                              modalMass=dict(x=.9, y=.95, z=1, target=.9),
+                              modalDiagnostics=dict(nullModeCount=0, finiteSpectrumReported=False, solver=[])))
 
 
 def recordings():
@@ -39,6 +41,7 @@ class SettingsTest(unittest.TestCase):
         self.assertTrue(check(run, rows)["valid"])
         self.assertFalse(inspect([sample()], expected_run=load_record(**request([])))["review_required"])
         run["requested_supports"].append(7)
+        run["resolved"]["reactingSupports"] = 2
         run["load_rows"]["supports"] = 4
         run["support_histories"].insert(0, dict(run["support_histories"][0], node_id=7))
         self.assertTrue(check(run, rows)["valid"])
@@ -73,6 +76,7 @@ class SettingsTest(unittest.TestCase):
         run, _ = recordings()
         run["support_histories"][0]["full_modes"] = 4
         meta = request([5])
+        meta["resolved"]["reactingSupports"] = 2
         meta["resolved"]["recordingOmissions"] = [dict(nodeId=7, quantity="supportHistory", reason="noReaction")]
         saved = load_record(**meta, support_histories=run["support_histories"], load_rows=dict(supports=4, dampers=0))
         combined = sample(export_rows=4).getvalue() + "".join(sample(node_id=7, export_rows=4).readlines()[1:])
@@ -151,7 +155,8 @@ class SettingsTest(unittest.TestCase):
 
         def read(value):
             grid["sampleWindow"] = value
-            return inspect([sample(time_s=1)], expected_run=load_record(**meta, timeline_samples=2))
+            saved = load_record(**meta, timeline_samples=2, support_differences_sha256=sample_digest(time=1))
+            return inspect([sample(time_s=1)], expected_run=saved)
 
         self.assertFalse(read(window)["review_required"])
         for invalid in (None, [], {}, dict(window, extra=1), dict(lastMidpointS=1, timelineSamples=1),
@@ -176,6 +181,7 @@ class SettingsTest(unittest.TestCase):
                         dict(reducedModes=2, reducedPeakRatio=None), dict(reducedModes=0, reducedPeakRatio=None),
                         dict(reducedModes=4, reducedPeakRatio=1), dict(reducedModes=1, reducedPeakRatio=0)):
             meta = request([])
+            del meta["resolved"]["reducedModes"], meta["resolved"]["reducedPeakRatio"]
             meta["resolved"].update(changes)
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 inspect([sample()], expected_run=load_record(**meta))

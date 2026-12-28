@@ -22,6 +22,7 @@ import { drawPipe } from "./draw-pipe-view.ts";
 import { pipeSheet } from "./pipe-sheet-view.ts";
 import { describeReturn, returnedNetwork } from "./console-network.ts";
 import { checkReturnedNetwork, importProject, largeModel, solveStoredInputs, solveWorksheet } from "./worksheet-solve.ts";
+import { draftStore, draftKey } from "./node-recovery.ts";
 import { nodeSheet } from "./node-sheet-view.ts";
 import { inlineSupport } from "./node-sheet.ts";
 import { pumpInsertion } from "./pump-insert-view.ts";
@@ -770,6 +771,18 @@ class PipingWorkbenchApp {
           label: "Open the example instead",
           run: () => void this.loadExample("pump-to-vessel"),
         });
+        if (!problem) {
+          const key = draftKey(this.history.journal);
+          try {
+            if (sessionStorage.getItem(key) !== null) {
+              this.toast("warn", "Node worksheet", "A draft was found in this tab. Reopen the sheet to check it.", {
+                label: "Open worksheet", run: () => {
+                  if (key === draftKey(this.history.journal)) byId("btn-node-sheet").click();
+                },
+              });
+            }
+          } catch { /* Worksheet recovery is independent from model autosave. */ }
+        }
         return;
       } catch {
         this.reportInfo = undefined;
@@ -1360,7 +1373,10 @@ class PipingWorkbenchApp {
       const snapshot = snapshotNetwork(network);
       const current = () => network === this.bundle.network && this.solveState === "solved" && snapshotNetwork(network) === snapshot;
       try {
-        nodeSheet(network, current, next => this.commitWorksheet(next,current));
+        const store = this.history.current?.snapshot === snapshot && !this.autosavePaused &&
+          (this.historyStorage === "saved" || this.historyStorage === "limited")
+          ? draftStore(draftKey(this.history.journal), snapshot) : undefined;
+        nodeSheet(network, current, next => this.commitWorksheet(next,current), store);
       } catch (error) { this.toast("warn", "Worksheet", String(error)); }
     };
     byId("btn-sheet").onclick=()=>{

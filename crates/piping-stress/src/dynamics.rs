@@ -670,6 +670,10 @@ const MAX_SPAN_MESH_HZ: f64 = 1.0e4;
 /// Largest rise of that frequency between two solves: it halves the elements.
 const SPAN_MESH_STEP: f64 = 4.0;
 
+fn highest_mode_hz(raw: &ModalResult3D) -> f64 {
+    raw.modes.iter().map(|m| m.frequency).fold(0.0, f64::max)
+}
+
 /// Compiles `net` at `cond` with linear supports and the given stress options and solves
 /// its modes; also returns the modal solver input the modes belong to.
 #[allow(clippy::type_complexity)]
@@ -694,7 +698,7 @@ fn run_modal_on(
         let (solver_input, densities) = build_modal_solver_input(net, &compiled, opts)?;
         let solved = solve_modal_3d(&solver_input, &densities, opts.num_modes);
         let highest = match &solved {
-            Ok(r) => r.modes.iter().map(|m| m.frequency).fold(0.0, f64::max),
+            Ok(r) => highest_mode_hz(r),
             // A short pipe between two supports has no free node until it is divided.
             Err(_) => f64::INFINITY,
         };
@@ -704,7 +708,7 @@ fn run_modal_on(
         hz = highest.min(hz * SPAN_MESH_STEP).min(MAX_SPAN_MESH_HZ);
     };
     let mut warnings = compiled.warnings.clone();
-    let highest = modal_res.modes.iter().map(|m| m.frequency).fold(0.0, f64::max);
+    let highest = highest_mode_hz(&modal_res);
     if highest > hz {
         compiled.span_mesh_limited = true;
         warnings.push(format!(

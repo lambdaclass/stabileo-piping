@@ -246,6 +246,8 @@ pub(crate) struct CompiledModel {
     pub span_mesh_hz: Option<f64>,
     /// A requested dynamic mesh target could not be met.
     pub span_mesh_limited: bool,
+    /// Original pipe IDs whose straight spans needed more than MAX_SPAN_DIVISIONS.
+    pub limited_span_edges: BTreeSet<EdgeId>,
 }
 
 /// A snubber of the solver model: an axial connector of stiffness `k_kn_m` along the unit
@@ -2352,7 +2354,7 @@ pub(crate) fn compile_frame(
         }
     }
 
-    let mut span_mesh_limited = false;
+    let mut limited_span_edges = BTreeSet::new();
     if let Some(hz) = opts.span_mesh_hz {
         let limited = divide_spans(
             SpanMesh::Dynamic(hz),
@@ -2362,11 +2364,12 @@ pub(crate) fn compile_frame(
             &edges,
             &mut branch_rigid_lengths,
         );
-        span_mesh_limited = !limited.is_empty();
-        if span_mesh_limited {
+        if !limited.is_empty() {
             warnings.push(format!(
                 "Dynamic mesh capped at {MAX_SPAN_DIVISIONS} divisions on edge(s) {limited:?}. The {hz:.2} Hz target was not met. Subdivide and verify frequency convergence."
             ));
+            // Keep the original order in the warning. The exported IDs are sorted and unique.
+            limited_span_edges.extend(limited);
         }
     }
 
@@ -2423,7 +2426,8 @@ pub(crate) fn compile_frame(
         branch_rigid_lengths,
         snubbers,
         span_mesh_hz: opts.span_mesh_hz,
-        span_mesh_limited,
+        span_mesh_limited: !limited_span_edges.is_empty(),
+        limited_span_edges,
     })
 }
 

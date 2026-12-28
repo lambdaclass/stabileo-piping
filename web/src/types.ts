@@ -1632,12 +1632,20 @@ export function normalizeBundle(raw: unknown): PipingBundle {
   const hydCertified = hydCertRaw.reported === false ? undefined :
     reportedBool(hydCertRaw, ["certified", "accepted", "passed", "ok"]);
 
+  // Even a line without pumps has a hydraulic row per run. Index once
+  // for both result formats. Keep the first match as in saved previews.
+  const edgeById = new Map<number, PipingEdge>();
+  if (hydEdgesRaw.length) {
+    for (const edge of network.edges) {
+      if (!edgeById.has(edge.id)) edgeById.set(edge.id, edge);
+    }
+  }
   const derivedPumps: PumpNpshResult[] = hydEdgesRaw.flatMap((rawEdge) => {
     const er = asRec(rawEdge);
     const point = normalizePumpPoint(er.pump);
     if (!point) return [];
     const edgeId = pickNum(er, ["edgeId", "edge_id", "id"]);
-    const edge = network.edges.find((e) => e.id === edgeId);
+    const edge = edgeById.get(edgeId);
     return [{
       edgeId,
       name: edge?.name ?? `Pump #${edgeId}`,
@@ -1684,7 +1692,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     const er = asRec(rawEdge);
     const edgeId = pickNum(er, ["edgeId", "edge_id", "id"]);
     if (tabulatedIds.has(edgeId) || explicitIds.has(edgeId)) continue;
-    const edge = network.edges.find((e) => e.id === edgeId);
+    const edge = edgeById.get(edgeId);
     const npsha = pickOptNum(er, ["npshAvailableM", "npsh_available_m"]);
     if (edge?.kind.kind !== "pump" && npsha === undefined) continue;
     const point = parabolicPoint(er.parabolicPump);

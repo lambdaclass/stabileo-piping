@@ -1,3 +1,6 @@
+import { meshEvidence } from "./surge-mesh.ts";
+import { supportEvidence } from "./surge-reactions.ts";
+import { readModalDiagnostics } from "./surge-diagnostics.ts";
 import { recordingEvidence } from "./surge-recording.ts";
 import { readDamperEvidence } from "./surge-dampers.ts";
 import { readModalMass } from "./surge-mass.ts";
@@ -115,8 +118,11 @@ export function resolveSurgeRun(submission: ReturnType<typeof captureSurgeSettin
     ...(omissions ? { recordingOmissions:omissions } : {}),
     ...(sif ? { unverifiedSifNodes: sif } : {}),
     ...(bends ? { ignoredBendNodes: bends } : {}),
+    ...supportEvidence(h),
+    ...meshEvidence(h),
     ...readDamperEvidence(stress.dampers, h, steps),
     modalMass: readModalMass(h.modalMass),
+    modalDiagnostics: readModalDiagnostics(h.modalDiagnostics),
     lastSampleS: steps * timeStepS, retainedModes: h.frequenciesHz.length, reducedModes, reducedPeakRatio } };
 }
 

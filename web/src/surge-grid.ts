@@ -1,3 +1,5 @@
+import { meshEvidence, meshSummary } from "./surge-mesh.ts";
+import { readModalDiagnostics, modalDiagnosticsSummary } from "./surge-diagnostics.ts";
 import { recordingEvidence } from "./surge-recording.ts";
 import type { SurgeRun } from "./surge-trace.ts";
 import { supportHistories } from "./surge-support.ts";
@@ -34,6 +36,8 @@ function readGrid(input: unknown, requested: number, original?: SurgeRun) {
   const absent = settings?.stress.recordProbeMotion
     ? h.timeline.probes.filter(p=>!p.motion).map(p=>p.nodeId) : [];
   return { ...h, reactions, requested, timeStepS, durationS, maxWaveSpeedAdjustment,
+    ...meshEvidence(history),
+    modalDiagnostics:readModalDiagnostics(history.modalDiagnostics),
     ...(omissions ? {recordingOmissions:omissions} : {}),
     ...(absent.length ? {missingMotionNodes:absent} : {}),
     separationEdge:h.separation && typeof edge === "number" && Number.isSafeInteger(edge) ? edge : null,
@@ -184,6 +188,12 @@ function showReport(body:HTMLElement, result:Report) {
   row("Max. wave speed adjustment", runs.map(g=>percent(g.maxWaveSpeedAdjustment)));
   row("Samples in comparison", runs.map(g=>String(g.samples)));
   row("Last sample (ms)", runs.map(g=>fmt(g.lastTimeS*1000)));
+  const mesh = runs.map(g=>meshSummary(g.meshRefinement));
+  const meshRow = row("Modal mesh",mesh.map(m=>m.text));
+  mesh.forEach((m,i)=>{ if (m.limited) meshRow.cells[i+1].className="sr-flag"; });
+  const basis = runs.map(g=>modalDiagnosticsSummary(g.modalDiagnostics));
+  const diagnostics = row("Modal basis",basis.map(d=>d.text));
+  basis.forEach((d,i)=>{ if (d.warning) diagnostics.cells[i+1].className="sr-flag"; });
   const issues = row("Full run · stress",runs.map(g=>g.issues?"Review":"No flags"));
   for (const [i,g] of runs.entries()) if (g.issues) issues.cells[i+1].className="sr-flag";
   row("Full run · hydraulics",runs.map(g=>g.hydraulics?"No failure":"Review"));

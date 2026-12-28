@@ -34,27 +34,47 @@ function changeKind(row: string[], kind: Kind) {
   row[rate] = kind === "spring" ? row[rate] || "100" : "";
 }
 
+// A blank for a future parameter may look identical to the original cell.
+// Keep that intent by node in the same immutable snapshot as the visible edits.
+export class NodeDraft extends Map<number, string[]> {
+  readonly blanks: Map<number, ReadonlySet<number>>;
+  constructor(previous?: EditMap) {
+    super(previous);
+    this.blanks = new Map(previous instanceof NodeDraft ? previous.blanks : undefined);
+  }
+}
+
 // No data means Fill range. Row numbers address the filtered view only here.
 // Every draft, error, preview and eventual solve is keyed by immutable node ID.
-function writeNodes(locks: ReadonlyMap<number, string>, rows: PipingNode[], draft: EditMap, range: PipeRange, data?: string[][]): EditMap {
+function writeNodes(locks: ReadonlyMap<number, string>, rows: PipingNode[], draft: EditMap, range: PipeRange, data?: string[][]): NodeDraft {
   checkSheetBounds(rows.length, nodeColumns.length, range);
   const { top, left, bottom, right } = range;
   if (data && (data.length !== bottom - top + 1 || data.some(row => row.length !== right - left + 1)))
     throw Error("The pasted cells do not match the selection.");
   const cells = (node: PipingNode) => draft.get(node.id) ?? nodeCells(node);
   const source = cells(rows[top]).slice(left, right + 1);
-  const result = new Map(draft);
-  for (let i = top; i <= bottom; i++) {
-    const node = rows[i], row = [...cells(node)], values = data?.[i - top] ?? source;
+  const result = new NodeDraft(draft);
+  for (let i = data ? top : top + 1; i <= bottom; i++) {
+    const node = rows[i], original = nodeCells(node);
+    const row = [...(draft.get(node.id) ?? original)], values = data?.[i - top] ?? source;
+    const blanks = new Set(result.blanks.get(node.id));
     // A rejected type is visible for correction. It must never clear or
     // initialize parameters on a locked support, even in a filtered fill.
     if (!locks.has(node.id) && left <= supportColumn && right >= supportColumn) {
       const kind = kindOf(values[supportColumn - left]);
-      if (kind && kind !== kindOf(row[supportColumn])) changeKind(row, kind);
+      if (kind && kind !== kindOf(row[supportColumn])) {
+        changeKind(row, kind);
+        for (const column of blanks) row[column] = "";
+      }
     }
     // Explicitly pasted cells always win, including blanks.
     row.splice(left, values.length, ...values);
-    const original = nodeCells(node);
+    for (let j = Math.max(gap, left); j <= right; j++) {
+      if (row[j].trim()) blanks.delete(j);
+      else blanks.add(j);
+    }
+    if (blanks.size) result.blanks.set(node.id, blanks);
+    else result.blanks.delete(node.id);
     if (row.every((value, j) => value === original[j])) result.delete(node.id);
     else result.set(node.id, row);
   }
@@ -157,20 +177,41 @@ export function nodeWorksheet(net: PipingNetwork) {
   const locks = typeLocks(net, false, reducers);
   const {stations,tangentIssue} = importedBendEdits(net,byId);
 
-  function review(draft: EditMap) {
+  // Only a row's own inputs determine this part. Check all relationships
+  // again below, even when both ends of a run are outside the current page.
+  function checkRow(node: PipingNode, row: string[]) {
+    const { next, errors, original } = inspect(node, row, locks.get(node.id));
+    const axes = [1, 2, 3].filter(j => node.position[j - 1] !== next.position[j - 1]);
+    const bend = stations.get(node.id);
+    if (bend) for (const j of axes) if (!errors.has(j)) errors.set(j, bend);
+    const changed = !errors.size && nodeCells(next).some((v, j) => v !== original[j]);
+    return { next: changed ? next : undefined, errors: errors.size ? errors : undefined, axes: axes.length ? axes : undefined };
+  }
+
+  // The source model is fixed for the lifetime of the dialog. Keep at most
+  // one preview per node, independent of the number of undo steps. Compare
+  // actual cell contents so even an in-place correction invalidates the row.
+  const previews = new Map<number, { cells: string[]; result: ReturnType<typeof checkRow> }>();
+  function previewRow(node: PipingNode, row: string[]) {
+    const previous = previews.get(node.id);
+    if (previous && previous.cells.length === row.length && previous.cells.every((v, j) => v === row[j]))
+      return previous.result;
+    const result = checkRow(node, row);
+    previews.set(node.id, { cells: [...row], result });
+    return result;
+  }
+
+  function evaluate(draft: EditMap, readRow: typeof checkRow) {
     const changes = new Map<number, PipingNode>();
     const failures = new Map<number, CellErrors>();
     const moved = new Map<number, number[]>();
     for (const [id, row] of draft) {
       const node = byId.get(id);
       if (!node) throw Error("Missing node N" + id + ".");
-      const { next, errors, original } = inspect(node, row, locks.get(id));
-      const axes = [1, 2, 3].filter(j => node.position[j - 1] !== next.position[j - 1]);
-      const bend = stations.get(id);
-      if (bend) for (const j of axes) if (!errors.has(j)) errors.set(j, bend);
-      if (errors.size) { failures.set(id, errors); continue; }
-      if (nodeCells(next).some((v, j) => v !== original[j])) changes.set(id, next);
-      if (axes.length) moved.set(id, axes);
+      const { next, errors, axes } = readRow(node, row);
+      if (errors) { failures.set(id, errors); continue; }
+      if (next) changes.set(id, next);
+      if (axes) moved.set(id, axes);
     }
     // Validate connected lengths after all moves, including hidden endpoints.
     if (moved.size) for (const { id, from, to } of net.edges) {
@@ -197,6 +238,12 @@ export function nodeWorksheet(net: PipingNetwork) {
     }
     return { changes, failures, moves };
   }
+  // The preview is read-only. Review and Apply always re-parse the full draft.
+  function preview(draft: EditMap) {
+    if (!draft.size) previews.clear();
+    return evaluate(draft, previewRow);
+  }
+  const review = (draft: EditMap) => evaluate(draft, checkRow);
   function apply(draft: EditMap) {
     const { changes, failures, moves } = review(draft);
     for (const [id, errors] of failures) throw Error("N" + id + " · " + errors.values().next().value);
@@ -208,5 +255,5 @@ export function nodeWorksheet(net: PipingNetwork) {
   function write(rows: PipingNode[], draft: EditMap, range: PipeRange, data?: string[][]) {
     return writeNodes(locks, rows, draft, range, data);
   }
-  return { byId, locks, write, review, apply };
+  return { byId, locks, write, preview, review, apply };
 }

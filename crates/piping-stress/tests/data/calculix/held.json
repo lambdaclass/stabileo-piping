@@ -1,0 +1,400 @@
+{
+ "program": "This is Version 2.24",
+ "perM": [
+  4,
+  8
+ ],
+ "springs": [
+  2
+ ],
+ "installedClosed": [
+  4,
+  7
+ ],
+ "operatingClosed": [
+  4
+ ],
+ "meshChange": {
+  "installed": 0.0005386821952392443,
+  "held": 0.001485648295654951,
+  "operating": 0.001622363378446701
+ },
+ "installed": [
+  {
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "displacement": [
+    0.0,
+    -0.0,
+    0.0
+   ],
+   "supportForce": [
+    -76.25,
+    21.09,
+    290.86
+   ]
+  },
+  {
+   "position": [
+    4,
+    0,
+    0
+   ],
+   "displacement": [
+    7.4e-07,
+    -0.00542515,
+    0.00325596
+   ],
+   "supportForce": [
+    0.0,
+    -0.0,
+    1337.2
+   ]
+  },
+  {
+   "position": [
+    8,
+    0,
+    0
+   ],
+   "displacement": [
+    1.49e-06,
+    -0.02023505,
+    0.00671025
+   ],
+   "supportForce": null
+  },
+  {
+   "position": [
+    8,
+    3,
+    0
+   ],
+   "displacement": [
+    0.01548988,
+    -0.0202352,
+    0.0
+   ],
+   "supportForce": [
+    -0.0,
+    0.0,
+    2142.6
+   ]
+  },
+  {
+   "position": [
+    8,
+    6,
+    0
+   ],
+   "displacement": [
+    0.03157706,
+    -0.02023536,
+    -0.0226346
+   ],
+   "supportForce": null
+  },
+  {
+   "position": [
+    8,
+    6,
+    5
+   ],
+   "displacement": [
+    -1.31e-06,
+    0.01166322,
+    -0.02263268
+   ],
+   "supportForce": null
+  },
+  {
+   "position": [
+    11,
+    6,
+    5
+   ],
+   "displacement": [
+    -7.4e-07,
+    0.0040839,
+    0.0
+   ],
+   "supportForce": [
+    0.0,
+    0.0,
+    2841.06
+   ]
+  },
+  {
+   "position": [
+    15,
+    6,
+    5
+   ],
+   "displacement": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "supportForce": [
+    76.25,
+    -21.09,
+    -422.59
+   ]
+  }
+ ],
+ "held": [
+  {
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "displacement": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "supportForce": [
+    -20.77,
+    179.06,
+    435.99
+   ]
+  },
+  {
+   "position": [
+    4,
+    0,
+    0
+   ],
+   "displacement": [
+    2e-07,
+    -0.01615987,
+    0.01212473
+   ],
+   "supportForce": [
+    0.0,
+    -0.0,
+    893.76
+   ]
+  },
+  {
+   "position": [
+    8,
+    0,
+    0
+   ],
+   "displacement": [
+    4e-07,
+    -0.05204077,
+    0.04466656
+   ],
+   "supportForce": null
+  },
+  {
+   "position": [
+    8,
+    3,
+    0
+   ],
+   "displacement": [
+    0.02958172,
+    -0.05204208,
+    0.0
+   ],
+   "supportForce": [
+    -0.0,
+    0.0,
+    3385.72
+   ]
+  },
+  {
+   "position": [
+    8,
+    6,
+    0
+   ],
+   "displacement": [
+    0.05861909,
+    -0.0520434,
+    -0.07371578
+   ],
+   "supportForce": null
+  },
+  {
+   "position": [
+    8,
+    6,
+    5
+   ],
+   "displacement": [
+    -3.5e-07,
+    0.03794448,
+    -0.07372539
+   ],
+   "supportForce": null
+  },
+  {
+   "position": [
+    11,
+    6,
+    5
+   ],
+   "displacement": [
+    -2e-07,
+    0.01475145,
+    -0.03491049
+   ],
+   "supportForce": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "position": [
+    15,
+    6,
+    5
+   ],
+   "displacement": [
+    0.0,
+    -0.0,
+    0.0
+   ],
+   "supportForce": [
+    20.77,
+    -179.06,
+    1473.66
+   ]
+  }
+ ],
+ "operating": [
+  {
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "displacement": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "supportForce": [
+    -55.67,
+    154.58,
+    428.68
+   ]
+  },
+  {
+   "position": [
+    4,
+    0,
+    0
+   ],
+   "displacement": [
+    0.00619254,
+    -0.01575152,
+    0.00965824
+   ],
+   "supportForce": [
+    0.0,
+    -0.0,
+    1017.09
+   ]
+  },
+  {
+   "position": [
+    8,
+    0,
+    0
+   ],
+   "displacement": [
+    0.01238509,
+    -0.05213914,
+    0.03645132
+   ],
+   "supportForce": null
+  },
+  {
+   "position": [
+    8,
+    3,
+    0
+   ],
+   "displacement": [
+    0.04406073,
+    -0.04749627,
+    0.0
+   ],
+   "supportForce": [
+    -0.0,
+    0.0,
+    3020.12
+   ]
+  },
+  {
+   "position": [
+    8,
+    6,
+    0
+   ],
+   "displacement": [
+    0.07560575,
+    -0.04285341,
+    -0.06116906
+   ],
+   "supportForce": null
+  },
+  {
+   "position": [
+    8,
+    6,
+    5
+   ],
+   "displacement": [
+    -0.00083695,
+    0.03143572,
+    -0.05343563
+   ],
+   "supportForce": null
+  },
+  {
+   "position": [
+    11,
+    6,
+    5
+   ],
+   "displacement": [
+    0.00380746,
+    0.00893461,
+    0.00208832
+   ],
+   "supportForce": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "position": [
+    15,
+    6,
+    5
+   ],
+   "displacement": [
+    0.01,
+    -0.005,
+    0.05
+   ],
+   "supportForce": [
+    55.67,
+    -154.58,
+    1723.25
+   ]
+  }
+ ]
+}

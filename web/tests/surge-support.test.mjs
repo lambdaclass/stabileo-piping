@@ -268,6 +268,13 @@ test("the saved settings belong to the submitted solve and disappear with every 
   assert.equal(before.resolved.lastSampleS,before.resolved.timeStepS*470);
   assert.equal(before.resolved.durationS,.2);
   assert.equal(before.timeline_samples,471);
+  const basis=before.resolved.modalDiagnostics;
+  assert.equal(basis.nullModeCount,0);
+  assert.equal(typeof basis.finiteSpectrumReported,"boolean");
+  assert.ok(Array.isArray(basis.solver));
+  assert.match(await trace.innerText(),/Modal basis/);
+  for(const diagnostic of basis.solver)
+    assert.ok((await trace.innerText()).includes(diagnostic.code));
   assert.deepEqual(await record(),before);
   await p.click("#surge-add-device");
   await cleared();

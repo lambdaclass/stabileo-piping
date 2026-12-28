@@ -48,7 +48,14 @@ pub(super) fn annotate(cases: &[CaesarCase], reports: &mut [CaseReport]) {
         cases,
         reports,
         "GLOBAL_FORCE_REPORT",
-        |c| c.forces.iter().map(|e| (e.from, e.to)),
+        |c| {
+            let forces = if super::is_alternate(c) {
+                &[][..]
+            } else {
+                &c.forces[..]
+            };
+            forces.iter().map(|e| (e.from, e.to))
+        },
         element,
     );
 }

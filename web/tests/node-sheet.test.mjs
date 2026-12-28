@@ -127,3 +127,32 @@ test("correcting a blocked type preserves prior, explicit and invalid parameters
   assert.throws(() => sheet.apply(paste(sheet, rows, 3, 4, "Spring", blank)), /Spring.*number/);
   assert.deepEqual(net, before);
 });
+
+test("fixing a support typo never replaces an explicit blank with a numeric default", () => {
+  const net = example();
+  net.nodes[0].support = {kind:"free"};
+  const rows = net.nodes.slice(0,2), sheet = nodeWorksheet(net);
+  for (const [typo, valid, blanks, columns] of [
+    ["Lin stop", "Line stop", "\t\t", [5,6]],
+    ["Gude", "Guide", "\t\t0", [5]],
+    ["Res", "Rest", "\t\t", [6]],
+    ["Sprng", "Spring", "\t\t\t", [7]],
+  ]) {
+    const bad = paste(sheet, rows, 0, 4, typo+blanks);
+    const fixed = paste(sheet, rows, 0, 4, valid, bad);
+    assert.deepEqual([...sheet.review(fixed).failures.get(10).keys()], columns);
+    assert.throws(() => sheet.apply(fixed), /number/);
+    const typed = [...valid].reduce((d,_,i) => paste(sheet,rows,0,4,valid.slice(0,i+1),d), fixed);
+    assert.deepEqual(typed.get(10), fixed.get(10));
+    assert.equal(bad.get(10)[4], typo);
+  }
+  // Blank cells can be identical to the original, and the rows can be filtered.
+  const untouched = paste(sheet,rows,0,5,"\t");
+  assert.equal(sheet.review(untouched).changes.size,0);
+  const filled = sheet.write([rows[1],rows[0]], untouched, pipeRange(0,4,1,4));
+  assert.deepEqual([...sheet.review(filled).failures.get(10).keys()], [5,6]);
+  const corrected = paste(sheet,rows,0,5,"1\t0",filled);
+  assert.deepEqual(sheet.apply(corrected).nodes[0].support,{kind:"guide", clearanceM:.001, friction:0});
+  assert.throws(() => sheet.apply(filled), /Gap/);
+  assert.deepEqual(paste(sheet,rows,0,4,"Guide").get(10).slice(5),["3","0.3",""]);
+});

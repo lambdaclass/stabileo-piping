@@ -151,5 +151,41 @@ fn high_frequency_modes_mark_the_modal_mesh_as_limited() {
     assert!(result.warnings.iter().any(|w| w.contains("capped at 10000 Hz")));
 }
 
+#[test]
+fn transient_mesh_reports_the_final_target_and_distinguishes_both_limits() {
+    use piping_stress::dynamics::transient::{solve, LegHistory, VerificationIssue};
+
+    let check = |net: &PipingNetwork, num_modes, ids: &[usize], frequency_limit| {
+        let modal = ModalOptions { num_modes, ..Default::default() };
+        let thrusts = [[0., 0.], [0., 1.]];
+        let leg = LegHistory { nodes: [1, 2], axis: [0., 1., 0.], thrusts: &thrusts };
+        let h = solve(net, &net.conditions[0], &StressOptions::default(), &modal, &[0., 1e-8], &[leg], &[])
+            .unwrap();
+        let mesh = &h.mesh_refinement;
+        assert_eq!(mesh.limited_edge_ids, ids);
+        assert_eq!(mesh.highest_hz > mesh.target_hz, frequency_limit);
+        assert_eq!(h.verification_issues.contains(&VerificationIssue::SpanMeshLimit),
+            !ids.is_empty() || frequency_limit);
+        let highest = h.frequencies_hz.iter().copied().fold(0., f64::max);
+        assert_eq!(highest, mesh.highest_hz);
+        assert_eq!(serde_json::to_value(&h).unwrap()["meshRefinement"], serde_json::json!({
+            "limitedEdgeIds": ids, "targetHz": mesh.target_hz, "highestHz": mesh.highest_hz
+        }));
+        mesh.target_hz
+    };
+    let mut net = line(1, SupportKind::Free);
+    // The default basis needs refinement beyond the first 10 Hz mesh.
+    assert!(check(&net, 12, &[], false) > 10.);
+    net.nodes[1].position[0] = 0.1;
+    assert_eq!(check(&net, 12, &[], true), 10_000.);
+
+    let mut long = line(2, SupportKind::Anchor);
+    long.nodes[1].support = SupportKind::Anchor;
+    long.nodes[1].position[0] = 250.;
+    long.nodes[2].position[0] = 515.;
+    long.edges[0].id = 700;
+    assert_eq!(check(&long, 4, &[2, 700], false), 10.);
+}
+
 #[path = "modal_span_mesh/signed_pulses.rs"]
 mod signed_pulses;

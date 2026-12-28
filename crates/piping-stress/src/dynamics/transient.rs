@@ -420,10 +420,68 @@ pub struct ModalMass {
     pub target: f64,
 }
 
+/// Stable engine code and severity, without parsing the diagnostic message.
+#[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ModalDiagnosticCode {
+    pub code: String,
+    pub severity: &'static str,
+}
+
+/// Evidence from the final modal solve used for integration. Missing on
+/// legacy histories. This is separate from stress and load verification.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModalDiagnostics {
+    pub null_mode_count: usize,
+    /// Only the presence flag travels with downloads. The message stays in warnings.
+    pub finite_spectrum_reported: bool,
+    /// Distinct warning and error pairs, sorted by code and severity.
+    pub solver: Vec<ModalDiagnosticCode>,
+}
+
+impl From<&ModalResult3D> for ModalDiagnostics {
+    fn from(raw: &ModalResult3D) -> Self {
+        use dedaliano_engine::types::Severity;
+        // Use the same code names as merge_solver_diagnostics. Different
+        // KnownIssue messages can share a code. Keep their text in warnings.
+        let mut solver = Vec::new();
+        for diagnostic in &raw.structured_diagnostics {
+            let severity = match diagnostic.severity {
+                Severity::Info => continue,
+                Severity::Warning => "warning",
+                Severity::Error => "error",
+            };
+            solver.push(ModalDiagnosticCode {
+                code: format!("{:?}", diagnostic.code),
+                severity,
+            });
+        }
+        solver.sort_unstable();
+        solver.dedup();
+        Self {
+            null_mode_count: raw.null_modes.len(),
+            finite_spectrum_reported: raw.finite_spectrum_diagnostic.is_some(),
+            solver,
+        }
+    }
+}
+
+/// Final modal mesh used for integration. The target can be exceeded even
+/// when no individual straight span reached its division limit.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshRefinement {
+    pub limited_edge_ids: Vec<EdgeId>,
+    pub target_hz: f64,
+    pub highest_hz: f64,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct History {
+    pub mesh_refinement: MeshRefinement,
     pub modal_mass: ModalMass,
+    pub modal_diagnostics: ModalDiagnostics,
     /// Stress only. This does not validate reaction or damper loads.
     pub verified: bool,
     pub verification_issues: Vec<VerificationIssue>,
@@ -1136,7 +1194,13 @@ pub fn solve_with_recording(
     }
     warnings.push("Linear supports, viscous dampers with velocity deadband. Forces sampled at interval midpoints. Static occasional stresses exclude transient response.".into());
     Ok(History {
+        mesh_refinement: MeshRefinement {
+            limited_edge_ids: compiled.limited_span_edges.iter().copied().collect(),
+            target_hz: compiled.span_mesh_hz.ok_or("Missing transient mesh target")?,
+            highest_hz: highest_mode_hz(&raw),
+        },
         modal_mass,
+        modal_diagnostics: ModalDiagnostics::from(&raw),
         verified: verify_peaks(&mut edge_peaks, &verification_issues),
         verification_issues,
         unverified_sif_nodes: compiled.unverified_sif_nodes.iter().copied().collect(),
@@ -1498,4 +1562,32 @@ fn unverified_history_preserves_stresses_but_never_returns_passing_edges() {
         assert_eq!(edges[0].stress.ratio, 0.5);
         assert_eq!(edges[2].stress.s_occ_mpa, peak(1.1).stress.s_occ_mpa);
     }
+}
+
+#[test]
+fn modal_evidence_retains_null_modes_and_severity_without_messages() {
+    use dedaliano_engine::types::{DiagnosticCode, Severity, StructuredDiagnostic};
+    use serde_json::json;
+
+    // Exercise the conversion independently of whether an under-restrained
+    // model can complete both the modal and the static preparation.
+    let mut raw: ModalResult3D = serde_json::from_value(json!({
+        "modes": [], "nDof": 1, "totalMass": 1,
+        "cumulativeMassRatioX": 0, "cumulativeMassRatioY": 0, "cumulativeMassRatioZ": 0,
+        "nullModes": [{"omegaSq": 0, "nodeId": 8, "dof": "rx"}],
+        "finiteSpectrumDiagnostic": "detailed spectrum message"
+    })).unwrap();
+    for severity in [Severity::Info, Severity::Warning, Severity::Error, Severity::Warning] {
+        raw.structured_diagnostics.push(StructuredDiagnostic::global(
+            DiagnosticCode::KnownIssue, severity, "detailed solver message",
+        ));
+    }
+    let diagnostics = serde_json::to_value(ModalDiagnostics::from(&raw)).unwrap();
+    assert_eq!(diagnostics, json!({
+        "nullModeCount": 1, "finiteSpectrumReported": true,
+        "solver": [
+            {"code": "KnownIssue", "severity": "error"},
+            {"code": "KnownIssue", "severity": "warning"}
+        ]
+    }));
 }

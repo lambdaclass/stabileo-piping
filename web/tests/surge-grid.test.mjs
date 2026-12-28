@@ -167,3 +167,18 @@ test("missing motion keeps hydraulic and network metrics and the reason at every
   }
   assert.deepEqual(report.metrics.map(m=>m.label),["Stress ratio","Network motion"]);
 });
+
+test("each time grid keeps its own modal diagnostics",async()=>{
+  const solve=n=>{
+    const result=grid(n);
+    if(n!==4) result.structuralHistory.meshRefinement={limitedEdgeIds:[],targetHz:n+12,highestHz:12};
+    if(n!==4) result.structuralHistory.modalDiagnostics={
+      nullModeCount:n===8?1:0,finiteSpectrumReported:n===16,solver:[]};
+    return result;
+  };
+  const report=await refineTimeGrid(solve(4),4,async n=>solve(n),()=>true);
+  assert.deepEqual(report.runs.map(r=>r.meshRefinement?.targetHz),[undefined,20,28]);
+  assert.deepEqual(report.runs.map(r=>r.modalDiagnostics),[null,
+    {nullModeCount:1,finiteSpectrumReported:false,solver:[]},
+    {nullModeCount:0,finiteSpectrumReported:true,solver:[]}]);
+});

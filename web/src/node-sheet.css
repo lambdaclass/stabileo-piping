@@ -44,3 +44,17 @@
 #node-sheet .node-changes [data-invalid=true] > span:last-child { grid-column: 2; color: var(--fail); }
 #node-sheet .node-pages { display: flex; gap: 8px; justify-content: end; align-items: center; padding: 4px 10px; border-top: var(--rule); }
 #node-sheet footer strong { flex: 1 1 280px; overflow-wrap: anywhere; }
+#node-sheet .node-recovery {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--active);
+  color: var(--text-muted);
+  background: var(--bg-hover);
+  font-size: 12px;
+}
+#node-sheet .node-recovery[data-warning=true] { color: var(--fail); border-color: currentColor; }
+#node-sheet .node-recovery:not(:has([hidden])) ~ :is(section,.sheet-scroll) { opacity: .6; }

@@ -157,5 +157,37 @@ test("a different friction basis for SUS is not mistaken for a missing pressure"
   const r = compare(filtered);
   assert.equal(at(r, 2).rows.length, 0);
   assert.match(at(r, 2).notes.join(" "), /different friction basis/);
+  assert.deepEqual(r.replayBasis.gravity, []);
+  assert.deepEqual(r.replayBasis.pressureStretch.cases, []);
+  assert.equal(r.replayBasis.bourdonEnabled, false);
+  assert.match(r.notes.join(" "), /No sustained gravity resultant/);
   assert.equal(at(r, 3).rows.length, 0);
+
+  // A conflicting axis on an unrelated SUS must not turn this review
+  // into a global error or re-admit the withheld pair on the last import.
+  const extra = filtered.match(/<RESTRAINT_REPORT [^>]*CASE 2 [^]+?<\/RESTRAINT_REPORT>/)[0]
+    .replace("CASE 2", "CASE 5").replace("W+P1", "W")
+    .replaceAll(/FY="(-?\d+)" FZ="0"/g, 'FY="0" FZ="$1"');
+  const withExtra = compare(filtered.replace("</PIPINGMODEL>", extra + "</PIPINGMODEL>"));
+  assert.deepEqual(withExtra.replayBasis, r.replayBasis);
+  for (const n of [1, 2, 3]) assert.deepEqual(at(withExtra, n).rows, at(r, n).rows);
+});
+
+test("Unpaired gravity cannot suppress a sustained case without a reaction sum", () => {
+  const source = model.replaceAll('PRESSURE1="1000"', 'PRESSURE1="1000" PRESSURE2="2000"');
+  const xml = reports("zero");
+  const sus = xml.match(/<RESTRAINT_REPORT [^>]*CASE 2 [^]+?<\/RESTRAINT_REPORT>/)[0];
+  const reference = xml.replace(sus, "");
+  const extra = sus.replace("CASE 2", "CASE 5").replace("W+P1", "W+P2");
+  for (const run of Object.values(paths)) {
+    const expected = compare(reference, run, source);
+    assert.ok(at(expected, 2).rows.length && at(expected, 3).rows.length);
+    for (const text of [reference.replace("<DISPLACEMENT_REPORT", extra + "<DISPLACEMENT_REPORT"),
+                        reference.replace("</PIPINGMODEL>", extra + "</PIPINGMODEL>")]) {
+      const actual = compare(text, run, source);
+      assert.match(at(actual, 5).notes.join(" "), /Skipped.*same pressure/);
+      assert.deepEqual(actual.replayBasis, expected.replayBasis);
+      for (const n of [1, 2, 3]) assert.deepEqual(at(actual, n).rows, at(expected, n).rows);
+    }
+  }
 });
