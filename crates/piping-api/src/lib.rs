@@ -725,6 +725,83 @@ mod tests {
     }
 
     #[test]
+    fn surge_support_history_uses_selected_reactions_and_the_full_structural_clock() {
+        let mut request = json!({
+            "command": "analyzeSurge", "network": pump_to_vessel_example(),
+            "event": {"kind": "valveClosure", "edgeId": 11, "closureTimeS": 0.05},
+            "options": {"durationS": 0.1, "historyNodes": [17, 13, 1, 17], "maxHistoryPoints": 5},
+            "stress": {"timeHistory": true, "modes": 8, "dynamicLoadFactor": 0,
+                "dampers": [{"nodeId": 13, "axis": [1, 0, 1], "dampingNsM": 10000}]}
+        });
+        let run = |req: &Value| parse_ok_response(&execute_json(&req.to_string()));
+        let baseline = run(&request);
+        assert!(baseline["structuralHistory"].get("supportHistory").is_none());
+        request["stress"]["recordSupportHistory"] = json!(true);
+        let mut result = run(&request);
+        assert!(result["structuralHistory"].get("probeMotion").is_none());
+        let rows = result["structuralHistory"].as_object_mut().unwrap().remove("supportHistory").unwrap();
+        assert_eq!(result, baseline);
+        let h = &result["structuralHistory"];
+        assert!(h["reducedModes"].as_u64().unwrap() > 0);
+        let times = h["timesS"].as_array().unwrap();
+        assert!(times.len() > result["historyTimesS"].as_array().unwrap().len());
+        let midpoints: Vec<_> = times.windows(2)
+            .map(|t| (t[0].as_f64().unwrap() + t[1].as_f64().unwrap()) / 2.)
+            .collect();
+        // N13 is free, N17 is repeated and other supports were not requested.
+        let traces = rows.as_array().unwrap();
+        assert_eq!(traces.len(), 2);
+        assert_eq!(traces[0]["nodeId"], 1);
+        assert_eq!(traces[1]["nodeId"], 17);
+        let mut distinct_peaks = false;
+        for row in traces {
+            assert_eq!(row["timesS"], json!(midpoints));
+            let mut indices = Vec::new();
+            for (key, field) in [("supportPeaks", "forceKn"), ("supportMomentPeaks", "momentKnm")] {
+                let peak = h[key].as_array().unwrap().iter()
+                    .find(|p| p["nodeId"] == row["nodeId"]).unwrap();
+                let samples: Vec<[f64; 3]> = serde_json::from_value(row[field].clone()).unwrap();
+                assert_eq!(samples.len(), midpoints.len());
+                let norm2 = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>();
+                let i = (1..samples.len()).fold(0, |best, i| {
+                    if norm2(samples[i]) > norm2(samples[best]) { i } else { best }
+                });
+                indices.push(i);
+                assert_eq!(peak["timeS"], row["timesS"][i]);
+                assert_eq!(peak["forceKn"], row["forceKn"][i]);
+                assert_eq!(peak["momentKnm"], row["momentKnm"][i]);
+            }
+            distinct_peaks |= indices[0] != indices[1];
+        }
+        assert!(distinct_peaks);
+        request["stress"]["recordProbeMotion"] = json!(true);
+        let both = run(&request);
+        assert_eq!(both["structuralHistory"]["supportHistory"], rows);
+        assert_eq!(both["structuralHistory"]["probeMotion"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn surge_support_history_requires_explicit_probes_and_time_history() {
+        let mut request = json!({
+            "command": "analyzeSurge", "network": pump_to_vessel_example(),
+            "event": {"kind": "valveClosure", "edgeId": 11, "closureTimeS": 0.05},
+            "stress": {"recordSupportHistory": true}
+        });
+        let check = |req: &Value, message: &str| {
+            let response: Value = serde_json::from_str(&execute_json(&req.to_string())).unwrap();
+            assert_eq!(response["status"], "error");
+            assert!(response["message"].as_str().unwrap().contains(message), "{response}");
+        };
+        check(&request, "timeHistory");
+        request["stress"]["timeHistory"] = json!(true);
+        check(&request, "historyNodes");
+        request["options"] = json!({"historyNodes": []});
+        check(&request, "historyNodes");
+        request["options"]["historyNodes"] = json!([999]);
+        check(&request, "History node 999");
+    }
+
+    #[test]
     fn bilinear_stops_withhold_occasional_and_history_passes() {
         let mut net = pump_to_vessel_example();
         net.nodes[0].support = piping_ir::SupportKind::Flexible {

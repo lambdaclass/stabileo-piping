@@ -134,7 +134,7 @@ def table(stream):
     return reader
 
 
-def timeline_check(stream, identity, support_times, device_times):
+def timeline_check(stream, identity, support_times, device_times, dt=None):
     """Stream the structural grid. Store only the instants cited in the load CSVs."""
     previous, probe, peak, count = None, None, 0.0, 0
     for row in table(stream):
@@ -151,6 +151,7 @@ def timeline_check(stream, identity, support_times, device_times):
             support_times.discard((previous + t) / 2)
             device_times.discard(previous + (t - previous) / 2)
         previous = t
+        require(dt is None or t == count*dt, "timeline settings mismatch")
         peak = max(peak, number(row["network_governing_ratio"]))
         count += 1
     require(count >= 2, "missing structural timeline")
@@ -165,11 +166,76 @@ def unique_keys(pairs):
     return data
 
 
-def match_record(stream, identity, counts):
+def check_request(record):
+    """Legacy records lack all three fields. A partial new record is not legacy."""
+    require("support_history_error" not in record, "incomplete support histories")
+    fields = {"settings", "requested_supports", "resolved"}
+    if fields.isdisjoint(record):
+        return None
+    require(fields <= record.keys(), "incomplete run settings")
+
+    def integer(x, minimum=0):
+        return type(x) is int and minimum <= x < 2**53
+
+    def finite(x):
+        return type(x) in (int, float) and math.isfinite(x)
+
+    settings = record["settings"]
+    event, options, stress = (settings[k] for k in ("event", "options", "stress"))
+    require(event["kind"] == record["event"] and integer(event["edgeId"])
+            and event["edgeId"] == record["event_edge_id"], "event settings mismatch")
+    if event["kind"] == "valveClosure":
+        require(finite(event["closureTimeS"]) and event["closureTimeS"] >= 0, "invalid valve settings")
+    probes, requested = options["historyNodes"], record["requested_supports"]
+    for ids in (probes, requested):
+        require(type(ids) is list and all(integer(n) for n in ids) and len(ids) == len(set(ids)),
+                "invalid or duplicate requested nodes")
+    require(set(requested) <= set(probes) and stress["timeHistory"] is True
+            and stress.get("recordSupportHistory", False) is bool(requested),
+            "contradictory support request")
+    require(integer(stress["modes"], 1) and finite(stress["damping"]) and 0 <= stress["damping"] < 1,
+            "invalid modal settings")
+    grid = record["resolved"]
+    retained = grid["retainedModes"]
+    require(integer(retained, 1) and retained <= stress["modes"], "invalid retained mode count")
+    dt, steps, duration, end = (grid[k] for k in ("timeStepS", "steps", "durationS", "lastSampleS"))
+    # Structural history records every step. The last boundary can exceed
+    # the requested duration, unlike a grid compressed to fit the request.
+    require(integer(steps, 1) and steps + 1 == record["timeline_samples"]
+            and all(finite(x) and x > 0 for x in (dt, duration, end))
+            and steps == max(1, math.ceil(duration/dt)) and end == steps*dt
+            and finite(options.get("durationS", duration)) and options.get("durationS", duration) == duration,
+            "inconsistent resolved clock")
+    onset = record["hydraulics"]["separation_time_s"]
+    require(onset is None or onset <= end, "separation after final sample")
+    receipts = record.get("support_histories", [])
+    require(type(receipts) is list and bool(requested) == ("support_histories" in record)
+            and len(receipts) == len(requested), "incomplete support histories")
+    seen = set()
+    for h in receipts:
+        n = h["node_id"]
+        require(integer(n) and n in requested and n not in seen and integer(h["rows"], 1)
+                and h["rows"] == steps and re.fullmatch("[0-9a-f]{64}", h["on_pipe_sha256"]),
+                "unexpected or incomplete support receipt")
+        require(integer(h["full_modes"], 1) and h["full_modes"] == retained
+                and h["load_mode_check"] in ("withinThreshold", "review", "notCompared", "unknown")
+                and all(h[k] == receipts[0][k] for k in ("full_modes", "load_mode_check")),
+                "inconsistent modal receipt")
+        seen.add(n)
+    devices = stress["dampers"]
+    require(type(devices) is list and record["load_rows"]["dampers"] in (len(devices), 2*len(devices)),
+            "inconsistent damper count")
+    for d in devices:
+        axis = d["axis"]
+        require(integer(d["nodeId"]) and type(axis) is list and len(axis) == 3
+                and all(finite(x) for x in axis) and any(axis) and finite(d["dampingNsM"])
+                and d["dampingNsM"] > 0 and finite(d["deadbandMS"]) and d["deadbandMS"] >= 0,
+                "invalid damper settings")
+    return dt
+
+
+def match_record(record, identity, counts, families, modes, checks):
     """Check an independently retained run record, including the expected load families."""
-    record = json.load(stream, object_pairs_hook=unique_keys)
-    require(isinstance(record, dict) and record.get("format") == "piping-load-review/v1",
-            "unsupported run record")
     for key in RUN:
         value = record[key]
         # JSON has one numeric type. Never let true compare equal to 1.
@@ -190,11 +256,36 @@ def match_record(stream, identity, counts):
     time = flags["separation_time_s"]
     require((flags["column_separation"] and type(time) in (int, float) and math.isfinite(time) and time >= 0)
             or (not flags["column_separation"] and time is None), "invalid separation time")
+    if "settings" in record:
+        settings = record["settings"]
+        probes = settings["options"]["historyNodes"]
+        if "timeline" in identity and probes:
+            require(identity["timeline"]["probe_node_id"] in probes, "unexpected timeline probe")
+        require(modes[1] == record["resolved"]["retainedModes"], "unexpected modal count")
+        nodes = {int(row["node_id"]) for row in families.get("supports", [])}
+        for receipt in record.get("support_histories", []):
+            require(receipt["full_modes"] == modes[1] and receipt["load_mode_check"] ==
+                    checks.get("supports", "notCompared") and (not nodes or receipt["node_id"] in nodes),
+                    "support comparison mismatch")
+        devices = settings["stress"]["dampers"]
+        full = {int(r["device"]): r for r in families.get("dampers", []) if r["basis"] == "full"}
+        require(set(full) == set(range(1, len(devices)+1)), "missing or unexpected damper")
+        for i, d in enumerate(devices, 1):
+            row = full[i]
+            require(int(row["node_id"]) == d["nodeId"] and float(row["damping_Ns_m"]) == d["dampingNsM"]
+                    and float(row["deadband_m_s"]) == d["deadbandMS"]
+                    and [float(row["axis_"+a]) for a in "xyz"] == d["axis"], "damper settings mismatch")
     return {k: flags[k] for k in ("pass", "warnings", "violations", "column_separation", "separation_time_s")}
 
 
 def inspect(files, timeline=None, expected_run=None):
     identity, checks, modes = None, {}, None
+    families, dt = {}, None
+    if expected_run is not None:
+        record = json.load(expected_run, object_pairs_hook=unique_keys)
+        require(isinstance(record, dict) and record.get("format") == "piping-load-review/v1",
+                "unsupported run record")
+        dt = check_request(record)
     counts = {"supports": 0, "dampers": 0}
     support_times, device_times = set(), set()
     for stream in files:
@@ -204,6 +295,7 @@ def inspect(files, timeline=None, expected_run=None):
         family = "dampers" if "device" in reader.fieldnames else "supports"
         require(family not in checks, "duplicate load family")
         counts[family] = len(rows)
+        families[family] = rows
         for row in rows:
             current = {key: row[key] for key in RUN}
             identity = identity or current
@@ -212,7 +304,7 @@ def inspect(files, timeline=None, expected_run=None):
         status, bases = (dampers if family == "dampers" else supports)(rows)
         require(modes is None or modes == bases, "mixed modal bases across load families")
         modes = bases
-        if timeline is not None:
+        if timeline is not None or dt is not None:
             if family == "supports":
                 support_times.update(number(r["time_s"]) for r in rows)
             else:
@@ -231,7 +323,15 @@ def inspect(files, timeline=None, expected_run=None):
             "missing or contradictory stress evidence")
     require("modeSensitive" not in issues or modes[0] is not None, "mode sensitivity without reduced basis")
     if timeline is not None:
-        identity["timeline"] = timeline_check(timeline, identity, support_times, device_times)
+        identity["timeline"] = timeline_check(timeline, identity, support_times, device_times, dt)
+    elif dt is not None:
+        # Validate cited midpoints directly when no full timeline was supplied.
+        for times in (support_times, device_times):
+            for t in times:
+                i = math.floor(t/dt)
+                a, b = i*dt, (i+1)*dt
+                midpoint = (a+b)/2 if times is support_times else a+(b-a)/2
+                require(i < record["resolved"]["steps"] and t == midpoint, "load outside resolved midpoints")
     # Downstream JSON readers must never treat the non-empty string "false" as true.
     identity["stress_verified"] = verified == "true"
     identity["event_edge_id"] = int(identity["event_edge_id"])
@@ -239,7 +339,7 @@ def inspect(files, timeline=None, expected_run=None):
     over = identity["network_peak_stress_ratio"] > 1
     review = not identity["stress_verified"] or over or any(s != "withinThreshold" for s in checks.values())
     if expected_run is not None:
-        flags = match_record(expected_run, identity, counts)
+        flags = match_record(record, identity, counts, families, modes, checks)
         identity["expected_run_matched"] = True
         identity["hydraulics"] = flags
         review |= not flags["pass"] or bool(flags["warnings"] or flags["violations"] or flags["column_separation"])
@@ -262,7 +362,7 @@ if __name__ == "__main__":
             parser.error("supply only one expected run")
         result = inspect(args.files, args.timeline[0] if args.timeline else None,
                          args.expect_run[0] if args.expect_run else None)
-    except (KeyError, ValueError, csv.Error, OSError, OverflowError, RecursionError) as error:
+    except (KeyError, ValueError, TypeError, csv.Error, OSError, OverflowError, RecursionError) as error:
         print(f"Invalid load export: {error}", file=sys.stderr)
         sys.exit(2)
     print(json.dumps(result, indent=2))

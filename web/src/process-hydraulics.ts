@@ -1,3 +1,4 @@
+import { hydraulicTable, pumpRows, parsePumpPoints } from "./hydraulic-input.ts";
 import { engine } from "./engine.ts";
 import type {
   EdgeHydraulicData, Fluid, FluidModel, HydraulicCatalogs, PipingEdge, TabulatedPumpCurve,
@@ -15,12 +16,20 @@ function field<T extends HTMLElement>(id: string): T {
 }
 
 function numeric(id: string): number {
-  return field<HTMLInputElement>(id).valueAsNumber;
+  const input = field<HTMLInputElement>(id);
+  const n = input.valueAsNumber;
+  if (n === 0 && /[1-9]/.test(input.value.split(/e/i)[0])) return NaN;
+  return n;
 }
 
 function optionalNumber(id: string): number | undefined {
+  const input = field<HTMLInputElement>(id);
+  if (!input.value && !input.validity.badInput) return;
   const value = numeric(id);
-  return Number.isFinite(value) ? value : undefined;
+  if (!Number.isFinite(value)) {
+    throw new Error("Enter a finite number in " + input.closest("label")?.querySelector("span")?.textContent + ".");
+  }
+  return value;
 }
 
 function optionList(select: HTMLSelectElement, options: readonly (readonly [string, string])[], selected: string) {
@@ -28,13 +37,7 @@ function optionList(select: HTMLSelectElement, options: readonly (readonly [stri
 }
 
 function records(id: string, columns: number): number[][] {
-  const rows = field<HTMLTextAreaElement>(id).value.trim().split(/\r?\n/)
-    .filter((line) => line.trim().length > 0)
-    .map((line) => line.trim().split(/[\s,]+/).map(Number));
-  if (!rows.length || rows.some((row) => row.length !== columns || row.some((x) => !Number.isFinite(x)))) {
-    throw new Error(`Enter ${columns} numbers per line, separated by spaces or commas.`);
-  }
-  return rows;
+  return hydraulicTable(field<HTMLTextAreaElement>(id).value, columns);
 }
 
 function openEditor<T>(
@@ -174,12 +177,14 @@ export async function editFluid(fluid: Fluid, temperatureC: number, pressureBarG
     }
     if (!model) throw new Error("Select a liquid model.");
     const { properties, warnings } = await engine.evaluateFluid(model, t, p * 1e5 + 101325);
-    return { fluid: { name: entry.name, ...properties, propertyModel: model }, temperatureC: t, pressureBarGauge: p, warnings };
+    return { fluid: { name: previous?.kind === selection ? fluid.name : entry.name, ...properties, propertyModel: model }, temperatureC: t, pressureBarGauge: p, warnings };
   });
 }
 
 function pumpFields(): string {
   return `<label class="field"><span>Pump curve</span><select id="ph-pump-model"></select></label>
+    <p id="ph-pump-description" class="empty-hint" role="status"></p>
+    <label id="ph-discard-row" hidden><input type="checkbox" id="ph-discard-table" /> Remove the stored table and use the parabolic heads</label>
     <div id="ph-pump-inputs">
       <div class="form-grid-3">
         <label class="field"><span>Speed ratio</span><input id="ph-pump-n" type="number" step="any" /></label>
@@ -187,9 +192,11 @@ function pumpFields(): string {
         <label class="field"><span>NPSHr factor (optional)</span><input id="ph-pump-npsh" type="number" step="any" /></label>
       </div>
       <label class="field"><span>Curve points · Q (m³/h), head (m), efficiency (%), NPSHr (m)</span>
-        <textarea id="ph-pump-points" rows="6" placeholder="Start at zero flow and enter one point per line"></textarea>
+        <textarea id="ph-pump-points" rows="6" placeholder="One point per line, starting at zero flow"></textarea>
       </label>
-      <p class="empty-hint">With a speed or diameter change, enter a measured NPSHr factor to report the margin.</p>
+      <p class="empty-hint">Use decimal points. Separate the four values with commas or spaces. Enter NPSHr in metres, including an explicit 0 if applicable.</p>
+      <p class="empty-hint">After a speed or diameter change, the margin requires a measured NPSHr factor.</p>
+      <label id="ph-factor-row" hidden><input type="checkbox" id="ph-keep-factor" /> This NPSHr factor applies at the new speed and diameter</label>
     </div>`;
 }
 
@@ -197,16 +204,12 @@ function setPumpCurve(curve: TabulatedPumpCurve | undefined) {
   field<HTMLInputElement>("ph-pump-n").value = String(curve?.speedRatio ?? 1);
   field<HTMLInputElement>("ph-pump-d").value = String(curve?.impellerDiameterRatio ?? 1);
   field<HTMLInputElement>("ph-pump-npsh").value = String(curve?.npshRequiredFactor ?? "");
-  field<HTMLTextAreaElement>("ph-pump-points").value = (curve?.points ?? []).map(
-    (r) => [Number((r.flowM3S * 3600).toPrecision(12)), r.headM, Number((r.efficiency * 100).toPrecision(12)), r.npshRequiredM].join(", "),
-  ).join("\n");
+  field<HTMLTextAreaElement>("ph-pump-points").value = pumpRows(curve);
 }
 
-function readPumpCurve(): TabulatedPumpCurve | undefined {
+function readPumpCurve(original?: TabulatedPumpCurve): TabulatedPumpCurve | undefined {
   if (field<HTMLSelectElement>("ph-pump-model").value === "parabolic") return undefined;
-  const points = records("ph-pump-points", 4).map(([q, headM, eta, npshRequiredM]) => ({
-    flowM3S: q / 3600, headM, efficiency: eta / 100, npshRequiredM,
-  }));
+  const points = parsePumpPoints(field<HTMLTextAreaElement>("ph-pump-points").value, original);
   const speedRatio = numeric("ph-pump-n");
   const impellerDiameterRatio = numeric("ph-pump-d");
   const npshRequiredFactor = optionalNumber("ph-pump-npsh");
@@ -220,14 +223,21 @@ function readPumpCurve(): TabulatedPumpCurve | undefined {
       || (npshRequiredFactor !== undefined && npshRequiredFactor <= 0)) {
     throw new Error("Speed and NPSHr factor must be positive. The impeller diameter ratio must be between 0 and 1.");
   }
-  return { points, speedRatio, impellerDiameterRatio, npshRequiredFactor };
+  if (!field("ph-factor-row").hidden && !field<HTMLInputElement>("ph-keep-factor").checked) {
+    throw new Error("Confirm the existing NPSHr factor, replace it or clear it to withhold the margin.");
+  }
+  const curve = { ...original, points, npshRequiredFactor };
+  if (!original || (original.speedRatio ?? 1) !== speedRatio) curve.speedRatio = speedRatio;
+  if (!original || (original.impellerDiameterRatio ?? 1) !== impellerDiameterRatio) curve.impellerDiameterRatio = impellerDiameterRatio;
+  return curve;
 }
 
 export async function editEdgeHydraulics(edge: PipingEdge): Promise<EdgeHydraulicData | undefined> {
   const presets = await catalogs();
   const data = edge.hydraulicData ?? {};
   const fittings = [...(data.fittings ?? [])];
-  const isPump = edge.kind.kind === "pump";
+  const pump = edge.kind.kind === "pump" ? edge.kind : undefined;
+  let source = data.pumpCurve;
   return openEditor(`Hydraulics · E${edge.id}`, `
     <div class="form-grid-2">
       <label class="field"><span>Bulk liquid temperature (°C)</span><input id="ph-edge-t" type="number" step="any" placeholder="Use operating condition" value="${data.temperatureC ?? ""}" /></label>
@@ -242,7 +252,7 @@ export async function editEdgeHydraulics(edge: PipingEdge): Promise<EdgeHydrauli
     </div>
     <div class="row-actions"><button class="btn btn-xs" id="ph-add-fitting" type="button">Add fitting</button></div>
     <ul class="process-fitting-list" id="ph-fittings"></ul>
-    ${isPump ? pumpFields() : ""}`, () => {
+    ${pump ? pumpFields() : ""}`, () => {
     const fitting = field<HTMLSelectElement>("ph-fitting-model");
     optionList(fitting, presets.fittings.map(({ name }, i) => [String(i), name]), "0");
     const updateFittingFields = () => {
@@ -283,7 +293,8 @@ export async function editEdgeHydraulics(edge: PipingEdge): Promise<EdgeHydrauli
       if (preset.kind === "transition") {
         const fromDiameterM = numeric("ph-transition-from") / 1e3;
         const toDiameterM = numeric("ph-transition-to") / 1e3;
-        const includedAngleDeg = optionalNumber("ph-transition-angle");
+        const angle = field<HTMLInputElement>("ph-transition-angle");
+        const includedAngleDeg = angle.value || angle.validity.badInput ? numeric(angle.id) : undefined;
         if (!(fromDiameterM > 0 && toDiameterM > 0) || (includedAngleDeg !== undefined
             && !(includedAngleDeg > 0 && includedAngleDeg <= 180))) {
           err.textContent = "Enter positive bores and an optional included angle between 0 and 180 degrees.";
@@ -304,27 +315,78 @@ export async function editEdgeHydraulics(edge: PipingEdge): Promise<EdgeHydrauli
     });
     updateFittingFields();
     renderFittings();
-    if (isPump) {
+    if (pump) {
       const select = field<HTMLSelectElement>("ph-pump-model");
       optionList(select, [
         ["parabolic", "Parabolic curve"], ["custom", "Enter curve points"],
-        ...presets.pumps.map((p) => [p.id, p.name] as const),
-      ], data.pumpCurve ? "custom" : "parabolic");
-      setPumpCurve(data.pumpCurve);
-      const show = () => { field("ph-pump-inputs").hidden = select.value === "parabolic"; };
+        ...presets.pumps.map((p) => [p.id, p.illustrative ? p.name + " · example" : p.name] as const),
+      ], source ? "custom" : "parabolic");
+      const table = field<HTMLTextAreaElement>("ph-pump-points");
+      const keep = field<HTMLInputElement>("ph-keep-factor");
+      const discard = field<HTMLInputElement>("ph-discard-table");
+      const show = () => {
+        const parabola = select.value === "parabolic";
+        const inputs = field("ph-pump-inputs");
+        inputs.hidden = parabola;
+        inputs.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea").forEach(control => {
+          control.disabled = parabola;
+        });
+        field("ph-discard-row").hidden = !parabola || !data.pumpCurve;
+        field("ph-factor-row").hidden = !source || source.npshRequiredFactor === undefined
+          || numeric("ph-pump-npsh") !== source.npshRequiredFactor
+          || (numeric("ph-pump-n") === (source.speedRatio ?? 1)
+            && numeric("ph-pump-d") === (source.impellerDiameterRatio ?? 1));
+        const example = presets.pumps.find(p => p.illustrative && pumpRows(p.curve) === table.value);
+        field("ph-pump-description").textContent = parabola
+          ? `Shutoff ${pump.curve.shutoffHeadM} m · design ${pump.curve.designHeadM} m at ${pump.curve.designFlowM3S * 3600} m³/h`
+          : example ? "Points match an example curve. Check against the manufacturer's data." : "";
+      };
+      setPumpCurve(source);
+      let selection = select.value;
       select.addEventListener("change", () => {
         const preset = presets.pumps.find((p) => p.id === select.value);
-        if (preset) setPumpCurve(preset.curve);
+        if (preset) {
+          if (table.value.trim() && !window.confirm("Replace the current pump points, ratios and NPSHr factor with this preset?")) {
+            select.value = selection;
+            return;
+          }
+          source = preset.curve;
+          setPumpCurve(source);
+        }
+        selection = select.value;
+        keep.checked = discard.checked = false;
+        show();
+      });
+      field("ph-pump-inputs").addEventListener("input", event => {
+        if (event.target === keep) return;
+        keep.checked = false;
+        selection = select.value = "custom";
         show();
       });
       show();
     }
   }, () => {
     const p = optionalNumber("ph-edge-p");
-    if (p !== undefined && p <= 0) throw new Error("Enter a positive absolute pressure.");
-    return {
-      temperatureC: optionalNumber("ph-edge-t"), pressureAbsPa: p === undefined ? undefined : p * 1e5,
-      fittings, pumpCurve: isPump ? readPumpCurve() : undefined,
-    };
+    if (p !== undefined && (!(p > 0) || !Number.isFinite(p * 1e5))) throw new Error("Enter a positive absolute pressure.");
+    const changed: EdgeHydraulicData = { ...data };
+    const temperatureC = optionalNumber("ph-edge-t");
+    if (temperatureC !== data.temperatureC) changed.temperatureC = temperatureC;
+    if (p !== (data.pressureAbsPa === undefined ? undefined : data.pressureAbsPa / 1e5)) {
+      changed.pressureAbsPa = p === undefined ? undefined : p * 1e5;
+    }
+    if (data.fittings || fittings.length) changed.fittings = fittings;
+    if (pump) {
+      const curve = readPumpCurve(source);
+      if (!curve && data.pumpCurve) {
+        if (!field<HTMLInputElement>("ph-discard-table").checked) throw new Error("Confirm removal of the stored table before applying.");
+        const { shutoffHeadM, designHeadM, designFlowM3S } = pump.curve;
+        if (!(shutoffHeadM > designHeadM && designHeadM > 0 && designFlowM3S > 0)) {
+          throw new Error("The stored parabolic pump data are invalid. Keep the table and check the source model.");
+        }
+      }
+      if (curve) changed.pumpCurve = curve;
+      else delete changed.pumpCurve;
+    }
+    return changed;
   });
 }

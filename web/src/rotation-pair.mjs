@@ -87,51 +87,131 @@ export function readInput(xml) {
   return { elements, travel, vectors, anchors, restraints };
 }
 
+// The offline kit also accepts bare report fragments. Walk actual tag boundaries
+// so that an empty report, a comment or a truncated row cannot borrow the next
+// report's data. Keep only the two tables used by this metric reader.
+function* outputReports(xml) {
+  const tag = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<!DOCTYPE[^<>]*>|<(\/?)([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/y;
+  const stack = [];
+  let models = 0, offset = 0, scope;
+  while ((offset = xml.indexOf("<", offset)) !== -1) {
+    tag.lastIndex = offset;
+    const match = tag.exec(xml);
+    if (!match) throw Error("Malformed output XML");
+    offset = tag.lastIndex;
+    const [, close, name, body, self] = match;
+    if (!name) continue;
+    if (close) {
+      const element = stack.pop();
+      if (element?.name !== name || self || body) throw Error("Malformed output XML");
+      if (element.report) yield element;
+      continue;
+    }
+    if (name === "PIPINGMODEL" && ++models > 1) throw Error("Multiple PIPINGMODEL blocks");
+    const parent = stack.at(-1);
+    const report = name === "DISPLACEMENT_REPORT" || name === "RESTRAINT_REPORT";
+    if (report) {
+      if (parent && !["CAESARII", "PIPINGMODEL"].includes(parent.name)) throw Error("Unexpected nested report");
+      const owner = parent ?? null;
+      if (scope !== undefined && owner !== scope) throw Error("Output reports belong to different models");
+      scope = owner;
+    }
+    const element = { name, report };
+    if (report || parent?.children) {
+      element.attrs = Object.create(null);
+      element.children = [];
+      for (const [, key, a, b] of body.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+        if (Object.hasOwn(element.attrs, key)) throw Error("Duplicate output attribute");
+        element.attrs[key] = a ?? b;
+      }
+      parent?.children?.push(element);
+    }
+    if (!self) stack.push(element);
+    else if (report) yield element;
+  }
+  if (stack.length) throw Error("Truncated output XML");
+}
+
+// Match the strict reader's rule for repeated blocks. Preserve child order,
+// ignore attribute order, and never resolve competing values by a tolerance.
+function sameReport(a, b) {
+  const keys = Object.keys(a.attrs);
+  return a.name === b.name && keys.length === Object.keys(b.attrs).length
+    && keys.every(k => a.attrs[k] === b.attrs[k])
+    && a.children.length === b.children.length
+    && a.children.every((child, i) => sameReport(child, b.children[i]));
+}
+
 /** Displacements in m and rad, restraint loads in kN. The report gives the load on the restraint. */
 export function readOutput(xml) {
-  const cases = new Map();
-  const vector = (body, tag, keys, unit, scale) => {
-    const a = attrs(body.match(new RegExp(`<${tag}\\s[^>]*>`))?.[0] ?? "");
+  const cases = new Map(), labels = new Map(), seen = new Map();
+  const number = (v) => /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(v?.trim()) ? Number(v) : NaN;
+  const node = (v) => {
+    const id = number(v);
+    if (!Number.isInteger(id) || id < 1 || id > 0xffffffff) throw Error("Invalid output node number");
+    return id;
+  };
+  const vector = (row, tag, keys, unit, scale, conversion) => {
+    const group = row.children.filter(child => child.name === tag);
+    if (group.length !== 1) throw Error("Missing or duplicate " + tag);
+    const a = group[0].attrs;
     // The input blank marker is a legitimate displacement here.
-    const v = keys.map((k) => (a[k]?.trim() ? Number(a[k]) : NaN));
+    const v = keys.map(k => number(a[k]));
     if (a.UNITS?.trim() !== unit || !v.every(Number.isFinite))
       throw Error("Unsupported output units or missing value");
-    return v.map((x) => x * scale);
+    // Legacy metric fragments omit CNVCON. When present use Rust's SI rounding rule.
+    if (conversion && a.CNVCON !== undefined && !(Math.abs(conversion / number(a.CNVCON) - 1) < 1e-3))
+      throw Error("Output CNVCON disagrees with metric units");
+    return v.map(x => x * scale);
   };
-  for (const [, report, head, body] of xml.matchAll(
-    /<(DISPLACEMENT_REPORT|RESTRAINT_REPORT)\s([^>]*)>([\s\S]*?)<\/\1>/g,
-  )) {
-    const m = /^CASE\s+(\d+)\s+\(([^)]+)\)\s*(.*)$/.exec(attrs(head).LOADCASE ?? "");
-    if (!m) throw Error("Unreadable load case");
-    const c = cases.get(m[1]) ?? {
-      number: Number(m[1]),
+  for (const report of outputReports(xml)) {
+    const { name, attrs, children } = report;
+    const displacement = name === "DISPLACEMENT_REPORT";
+    const count = displacement ? "NUM_NODES" : "NUM_RESTRAINTS";
+    const rows = children.filter(r => r.name === (displacement ? "NODE" : "RESTRAINT"));
+    const declared = attrs[count]?.trim();
+    if (declared !== undefined && (!/^\+?\d+$/.test(declared) || Number(declared) !== rows.length))
+      throw Error(name + ": invalid or mismatched " + count);
+    const label = attrs.LOADCASE?.trim() ?? "";
+    const m = /^CASE\s+(\d+)\s+\(([^)]+)\)\s*(.*)$/.exec(label);
+    if (!m || Number(m[1]) > 0xffffffff) throw Error("Unreadable load case");
+    const id = Number(m[1]);
+    if (labels.has(id) && labels.get(id) !== label) throw Error("Conflicting case definitions");
+    labels.set(id, label);
+    const key = name + "/" + id;
+    if (seen.has(key)) {
+      if (!sameReport(seen.get(key), report)) throw Error(name + ": conflicting copies");
+      continue;
+    }
+    seen.set(key, report);
+    const c = cases.get(id) ?? {
+      number: id,
       kind: m[2],
       definition: m[3].trim(),
       motion: new Map(),
       restraints: [],
     };
-    if (c.kind !== m[2] || c.definition !== m[3].trim()) throw Error("Conflicting case definitions");
-    cases.set(m[1], c);
-    if (report === "DISPLACEMENT_REPORT")
-      for (const [, h, b] of body.matchAll(/<NODE\s([^>]*)>([\s\S]*?)<\/NODE>/g)) {
-        const id = Number(attrs(h).NUMBER);
+    cases.set(id, c);
+    for (const row of rows) {
+      if (displacement) {
+        const id = node(row.attrs.NUMBER);
         if (c.motion.has(id)) throw Error("Duplicate node in one case");
         c.motion.set(id, {
-          translation: vector(b, "TRANSLATIONS", ["DX", "DY", "DZ"], "mm.", 1e-3),
-          rotation: vector(b, "ROTATIONS", ["RX", "RY", "RZ"], "deg.", 1 / DEG),
+          translation: vector(row, "TRANSLATIONS", ["DX", "DY", "DZ"], "mm.", 1e-3, 25.4),
+          rotation: vector(row, "ROTATIONS", ["RX", "RY", "RZ"], "deg.", 1 / DEG),
         });
-      }
-    else
-      for (const [, h, b] of body.matchAll(/<RESTRAINT\s([^>]*)>([\s\S]*?)<\/RESTRAINT>/g)) {
-        const a = attrs(h);
+      } else {
+        // Some fixtures omit moments. Repeated component groups are ambiguous.
+        if (row.children.filter(child => child.name === "MOMENTS").length > 1) throw Error("Duplicate MOMENTS");
         c.restraints.push({
-          node: Number(a.NODE),
-          type: (a.TYPE ?? "").trim(),
-          force: vector(b, "FORCES", ["FX", "FY", "FZ"], "N.", 1e-3),
+          node: node(row.attrs.NODE),
+          type: (row.attrs.TYPE ?? "").trim(),
+          force: vector(row, "FORCES", ["FX", "FY", "FZ"], "N.", 1e-3, 4.4482216152605),
         });
       }
+    }
   }
-  return [...cases.values()];
+  return [...cases.values()].filter(c => c.motion.size || c.restraints.length);
 }
 
 /** Median axial stretch over the closed-end pressure strain, in weight and pressure cases of the export.

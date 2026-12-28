@@ -1,3 +1,4 @@
+import { declaredVertical } from "./vertical-model.ts";
 import type { PipingBundle, PumpCheck, PumpComponent, PumpLoads, PumpNozzleCheck } from "./types.ts";
 import type { Units } from "./units.ts";
 import "./pump-review.css";
@@ -103,7 +104,7 @@ function matrix(parent: HTMLElement, p: PumpCheck, units: Units) {
   }
 }
 
-export function renderPumpReview(host: HTMLElement, bundle: PipingBundle, units: Units, focus: (edgeId: number) => void, vertical: () => void): void {
+export function renderPumpReview(host: HTMLElement, bundle: PipingBundle, units: Units, focus: (edgeId: number) => void, vertical: () => void, modelReview?: (id: number) => void): void {
   const checks = bundle.evaluation.stress.pumpChecks ?? [];
   host.replaceChildren();
   const panel = add(host, "div", "", "pump-review");
@@ -139,7 +140,7 @@ export function renderPumpReview(host: HTMLElement, bundle: PipingBundle, units:
     locate.disabled = p.edgeId == null;
     locate.onclick = () => { if (p.edgeId != null) focus(p.edgeId); };
     const primary = p.cases?.[0];
-    condition.textContent = "Condition " + (p.conditionId ?? "—") + (primary ?
+    condition.textContent = (p.passed == null ? "Displayed only · " : "Condition ") + (p.conditionId ?? "—") + (primary ?
       " · " + (primary.operating ? "OPE" : "SUS") + " · " + primary.supportBasis + (primary.frictionlessRepeat ? " · μ=0 repeat" : "") : "");
     verdict.textContent = p.passed == null ? "NOT EVALUATED" : !p.passed ? "FAIL" : p.requiresPurchaserApproval ? "APPROVAL REQUIRED" : "PASS";
     verdict.className = p.passed == null || p.requiresPurchaserApproval ? "pr-warn" : p.passed ? "pr-ok" : "pr-over";
@@ -148,6 +149,15 @@ export function renderPumpReview(host: HTMLElement, bundle: PipingBundle, units:
     if (p.passed && p.requiresPurchaserApproval) add(detail, "div", "Annex F acceptance requires purchaser approval.", "pr-strip pr-warn");
     if (p.nozzles?.some(n => n.face === "unknown")) {
       add(detail, "div", p.diagnostics?.[0] ?? "Unsupported shaft. Loads shown in plant axes.", "pr-strip pr-warn");
+      if (p.edgeId != null && declaredVertical(bundle.network, p.edgeId)) {
+        const row = add(detail, "div", "", "pr-strip");
+        if (modelReview) {
+          const button = add(row, "button", "Review model pairs…");
+          button.type = "button";
+          button.onclick = () => modelReview(p.edgeId!);
+          add(row, "span", "Vertical in-line · Separate OH3 / OH6 review of both faces in every case.");
+        } else add(row, "span", "Solve the model to review vertical pairs.");
+      }
       add(detail, "div", `Plant axes · F (${units.label("force")}) · M (${units.label("moment")}) · r resultant`, "pr-strip pr-meta");
       matrix(detail, p, units);
     } else if (p.nozzles?.length || p.centre) {
@@ -164,7 +174,7 @@ export function renderPumpReview(host: HTMLElement, bundle: PipingBundle, units:
     }
     if (p.cases?.length) {
       const cases = add(detail, "details");
-      add(cases, "summary", "All load cases (" + p.cases.length + ") · governing case first");
+      add(cases, "summary", "All load cases (" + p.cases.length + (p.passed == null ? ") · no governing horizontal check" : ") · governing case first"));
       const table = add(cases, "table");
       const header = table.createTHead().insertRow();
       for (const col of ["Condition", "Load", "Supports", "Friction", "Table 5", "Annex F", "Decision"]) add(header, "th", col);

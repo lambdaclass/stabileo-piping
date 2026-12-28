@@ -17,16 +17,16 @@ export type PipeRange={top:number; left:number; bottom:number; right:number};
 export function pipeRange(i:number,j:number,endRow=i,endColumn=j):PipeRange {
   return {top:Math.min(i,endRow),left:Math.min(j,endColumn),bottom:Math.max(i,endRow),right:Math.max(j,endColumn)};
 }
-function bounds(rows:PipingEdge[],range:PipeRange) {
+export function checkSheetBounds(rowCount:number,columnCount:number,range:PipeRange) {
   const {top,left,bottom,right}=range;
-  if(![top,left,bottom,right].every(Number.isSafeInteger) || top<0 || top>bottom || bottom>=rows.length ||
-    left<0 || left>right || right>=columns.length)
+  if(![top,left,bottom,right].every(Number.isSafeInteger) || top<0 || top>bottom || bottom>=rowCount ||
+    left<0 || left>right || right>=columnCount)
     throw Error("Range exceeds the filtered rows or available columns.");
 }
 
 // A new map and new arrays for touched rows keep every undo snapshot immutable.
 function writeBlock(rows:PipingEdge[],draft:EditMap,range:PipeRange,data:string[][]) {
-  bounds(rows,range);
+  checkSheetBounds(rows.length,columns.length,range);
   const result=new Map(draft);
   for(let i=range.top;i<=range.bottom;i++){
     const row=rows[i], original=pipeCells(row), cells=[...draft.get(row.id)??original];
@@ -39,13 +39,13 @@ function writeBlock(rows:PipingEdge[],draft:EditMap,range:PipeRange,data:string[
 }
 
 export function fillRange(rows:PipingEdge[],draft:EditMap,range:PipeRange) {
-  bounds(rows,range);
+  checkSheetBounds(rows.length,columns.length,range);
   const first=rows[range.top];
   const source=(draft.get(first.id)??pipeCells(first)).slice(range.left,range.right+1);
   return writeBlock(rows,draft,range,[source]);
 }
 
-export function pasteRange(rows:PipingEdge[],draft:EditMap,target:PipeRange,text:string) {
+export function parseSheetPaste(target:PipeRange,text:string) {
   const data=text.replace(/\r\n?/g,"\n").replace(/\n$/,"").split("\n").map(row=>row.split("\t"));
   const width=data[0].length;
   if(data.some(row=>row.length!==width)) throw Error("Paste a rectangular range of tab-separated cells.");
@@ -57,6 +57,10 @@ export function pasteRange(rows:PipingEdge[],draft:EditMap,target:PipeRange,text
   const range=pipeRange(top,left,top+data.length-1,left+width-1);
   if((bottom!==top || right!==left) && (range.bottom!==bottom || range.right!==right))
     throw Error("Paste a block matching the selection, or click a single starting cell.");
+  return {range,data};
+}
+export function pasteRange(rows:PipingEdge[],draft:EditMap,target:PipeRange,text:string) {
+  const {range,data}=parseSheetPaste(target,text);
   return {range,draft:writeBlock(rows,draft,range,data)};
 }
 export function pasteBlock(rows:PipingEdge[],draft:EditMap,start:number,column:number,text:string) {

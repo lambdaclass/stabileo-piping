@@ -1,3 +1,4 @@
+import { unlinkedWarning } from "./calculation-record.ts";
 /**
  * Load cases named the CAESAR II way, built only from what the engine computes.
  *
@@ -25,6 +26,17 @@ import type {
   SupportReactionResult,
   Vec3,
 } from "./types.ts";
+
+/** Base results share one convergence flag across all operating conditions.
+ * A missing linear round-off bound alone does not invalidate a contact solve. */
+export function baseResultWarning({stress, hydraulics, evidenceIncomplete, unlinkedPreview}: PipingBundle["evaluation"]): string {
+  if (stress.converged === false && stress.convergenceReported !== false) return "Stress solver did not converge.";
+  if (hydraulics?.converged === false && hydraulics.convergenceReported !== false) return "Hydraulic solver did not converge.";
+  if (hydraulics?.certificate?.certified === false && hydraulics.certificate.reported !== false) return "Hydraulic balance is unverified.";
+  if (unlinkedPreview) return unlinkedWarning;
+  if (evidenceIncomplete || stress.converged !== true) return "Saved calculation evidence is incomplete. Recalculate before use.";
+  return "";
+}
 
 export type StressType = "OPE" | "SUS" | "EXP" | "OCC" | "HYD";
 
@@ -187,6 +199,11 @@ function joinNotes(...notes: (string | undefined)[]): string | undefined {
   return kept.length > 0 ? kept.join("; ") : undefined;
 }
 
+/** Two arbitrary condition IDs must form a single unambiguous selection key. */
+export function rangeCaseKey(from: string, to: string): string {
+  return `range:${encodeURIComponent(from)}:${encodeURIComponent(to)}`;
+}
+
 /** Builds the load cases the engine evaluated for `bundle`, plus occasional / hydrotest runs. */
 export function buildLoadCases(
   bundle: PipingBundle,
@@ -224,19 +241,26 @@ export function buildLoadCases(
   }
 
   const dispOf = (i: number): NodeDisplacementResult[] | undefined => {
-    if (!multi) return stress.displacements;
-    return stress.conditionDisplacements?.find((c) => c.conditionId === conds[i].id)?.displacements;
+    const id = conds[i].id;
+    if (!multi) return stress.conditionId && stress.conditionId !== id ? undefined : stress.displacements;
+    const matches = stress.conditionDisplacements?.filter(c => c.conditionId === id);
+    return matches?.length === 1 && matches[0].displacements.length ? matches[0].displacements : undefined;
   };
   const reactOf = (i: number): SupportReactionResult[] | undefined => {
-    if (!multi) return stress.reactions;
-    return stress.conditionReactions?.find((c) => c.conditionId === conds[i].id)?.reactions;
+    const id = conds[i].id;
+    if (!multi) return stress.reactions.length && (!stress.conditionId || stress.conditionId === id) ? stress.reactions : undefined;
+    const matches = stress.conditionReactions?.filter(c => c.conditionId === id);
+    return matches?.length === 1 && matches[0].reactions.length ? matches[0].reactions : undefined;
   };
   const edgesOf = (i: number): ElementStressResult[] | undefined => {
     if (!multi) return stress.elements;
     return stress.conditionStresses?.find((c) => c.conditionId === conds[i].id)?.edges;
   };
-  const noDisp = "No nodal displacements in this result (older bundle or unsolved).";
-  const noReact = "No support reactions reported for this condition.";
+  const noDisp = (id: string) =>
+    `Displacements unavailable. Motion for ${id} is missing, incomplete or ambiguous. Recalculate before use.`;
+  const noReact = (id: string) => network.nodes.some(n => n.support.kind !== "free")
+    ? `Unverified reactions for ${id}. The support table is missing, incomplete or ambiguous. Recalculate before use.`
+    : "No supports in this model.";
   const noStress = multi
     ? "Per-condition stresses are missing from this result (rebuild the WASM engine)."
     : "No element stresses in this result.";
@@ -265,9 +289,9 @@ export function buildLoadCases(
       stressNA: OPE_STRESS_NA,
       stressStatus: "no code check",
       displacements: disp ? points(disp, (d) => d.ope) : undefined,
-      displacementsNA: disp ? undefined : noDisp,
+      displacementsNA: disp ? undefined : noDisp(c.id),
       reactions: react?.map((r) => ({ nodeId: r.nodeId, forceKn: r.opeForceKn, momentKnm: r.opeMomentKnm })),
-      reactionsNA: react ? undefined : noReact,
+      reactionsNA: react ? undefined : noReact(c.id),
     });
   });
   conds.forEach((c, i) => {
@@ -287,9 +311,9 @@ export function buildLoadCases(
       stresses: edges ? sustained(edges) : undefined,
       stressNA: edges ? undefined : noStress,
       displacements: disp ? points(disp, (d) => d.sus) : undefined,
-      displacementsNA: disp ? undefined : noDisp,
+      displacementsNA: disp ? undefined : noDisp(c.id),
       reactions: react?.map((r) => ({ nodeId: r.nodeId, forceKn: r.susForceKn, momentKnm: r.susMomentKnm })),
-      reactionsNA: react ? undefined : noReact,
+      reactionsNA: react ? undefined : noReact(c.id),
     });
   });
   // Held sustained state: only where a support changes state between installation and operation.
@@ -310,12 +334,13 @@ export function buildLoadCases(
       stressNA: `S_L is the larger of the installed and held states and is reported once, on ${susNames[i]}.`,
       stressStatus: `see ${susNames[i]}`,
       displacements: disp ? points(disp, (d) => d.susHeld ?? d.sus) : undefined,
-      displacementsNA: disp ? undefined : noDisp,
+      displacementsNA: disp ? undefined : noDisp(c.id),
       reactions: react?.map((r) => ({
         nodeId: r.nodeId,
         forceKn: r.susHeldForceKn ?? r.susForceKn,
         momentKnm: r.susHeldMomentKnm ?? r.susMomentKnm,
       })),
+      reactionsNA: react ? undefined : noReact(c.id),
     });
   });
   conds.forEach((c, i) => {
@@ -332,7 +357,7 @@ export function buildLoadCases(
       stresses: edges ? expansion(edges) : undefined,
       stressNA: edges ? undefined : noStress,
       displacements: disp ? points(disp, (d) => d.exp) : undefined,
-      displacementsNA: disp ? undefined : noDisp,
+      displacementsNA: disp ? undefined : noDisp(c.id),
       reactionsNA: EXP_REACTIONS_NA,
     });
   });
@@ -342,20 +367,26 @@ export function buildLoadCases(
       for (let j = i + 1; j < n; j++) {
         const a = conds[i];
         const b = conds[j];
-        const range = stress.conditionRanges?.find((r) => r.fromCondition === a.id && r.toCondition === b.id);
+        const matches = stress.conditionRanges?.filter(r => r.fromCondition === a.id && r.toCondition === b.id);
+        const range = matches?.length === 1 ? matches[0] : undefined;
         const verified = range?.verified === true && range.edges.length > 0 && !range.edges.some(e => e.pressureChange);
         const da = dispOf(i);
         const db = dispOf(j);
         let displacements: CasePoint[] | undefined;
-        if (da && db) {
-          const byKey = new Map(da.map((d) => [pointKey(d), d]));
-          displacements = db.flatMap((d) => {
-            const other = byKey.get(pointKey(d));
-            return other ? [{ nodeId: d.nodeId, bendPoint: d.bendPoint, positionM: d.positionM, disp: sub(d.ope, other.ope) }] : [];
-          });
+        if (da && db && da.length === db.length) {
+          const byKey = new Map(da.map(d => [pointKey(d), d]));
+          const delta: CasePoint[] = [];
+          for (const d of db) {
+            const key = pointKey(d);
+            const other = byKey.get(key);
+            if (!other || !other.positionM.every((x, i) => d.positionM[i] === x)) break;
+            byKey.delete(key);
+            delta.push({nodeId:d.nodeId, bendPoint:d.bendPoint, positionM:d.positionM, disp:sub(d.ope, other.ope)});
+          }
+          if (!byKey.size && delta.length === db.length) displacements = delta;
         }
         cases.push({
-          key: `range:${a.id}:${b.id}`,
+          key: rangeCaseKey(a.id, b.id),
           name: name(),
           // operating_range in check.rs subtracts sustained member forces on each side.
           // The displacement table above instead subtracts the actual operating positions.
@@ -378,14 +409,26 @@ export function buildLoadCases(
             };
           }),
           stressNA: range ? undefined
+            : matches?.length ? "Duplicate range. Recalculate before review."
             : stress.conditionRanges?.length || stress.conditionStresses?.length
               ? "The two conditions compile to different structural models; the engine did not evaluate this range."
               : "Ranges between conditions are missing from this result (rebuild the WASM engine).",
           displacements,
-          displacementsNA: displacements ? undefined : noDisp,
+          displacementsNA: displacements ? undefined : !da ? noDisp(a.id) : !db ? noDisp(b.id)
+            : `Displacements unavailable. The reported points differ between ${a.id} and ${b.id}. Recalculate before use.`,
           reactionsNA: EXP_REACTIONS_NA,
         });
       }
+    }
+  }
+  // Apply the shared status to installed, held, operating and range cases.
+  // Occasional and hydrotest commands below carry their own results.
+  const warning = baseResultWarning(evaluation);
+  for (const lc of cases) {
+    lc.verified = !warning && lc.verified !== false;
+    if (warning) {
+      if (!lc.codeCheck.startsWith("Unverified")) lc.codeCheck = "Unverified · " + lc.codeCheck;
+      lc.description += " · " + warning;
     }
   }
   for (const rec of occasional) {

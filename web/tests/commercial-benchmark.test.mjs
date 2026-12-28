@@ -120,7 +120,8 @@ test("An incomplete or ambiguous global force report cannot silently supply an e
   const missing = run(input, output.replace('<FROM FX="-1500.000"', "<FROM"));
   assert.equal(missing.status, "error");
   assert.match(missing.message, /FX/);
-  const duplicate = output.replace(/(<GLOBAL_FORCE_REPORT[^>]*>\s*)(<ELEMENT [^\n]+)/, "$1$2\n$2");
+  const duplicate = output.replace('<GLOBAL_FORCE_REPORT NUM_ELEMENTS="7"', '<GLOBAL_FORCE_REPORT NUM_ELEMENTS="8"')
+      .replace(/(<GLOBAL_FORCE_REPORT[^>]*>\s*)(<ELEMENT [^\n]+)/, "$1$2\n$2");
   const [ope, sus, exp] = run(input, duplicate).data.cases;
   for (const current of [ope, exp]) {
     assert.ok(current.unmatched.some((s) => s.startsWith("End N10 toward N20")));

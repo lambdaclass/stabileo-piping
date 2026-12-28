@@ -262,9 +262,31 @@ pub struct LegHistory<'a> {
     pub thrusts: &'a [[f64; 2]],
 }
 
-/// Optional output cap in XYZ triples. Keep the structural clock intact even
-/// when the probe set is too large to record.
+/// Optional output cap in node-time samples per quantity. Keep the structural
+/// clock intact even when the probe set is too large to record.
 pub const MAX_PROBE_SAMPLES: usize = 250_000;
+
+fn probe_slots<T>(
+    nodes: &[NodeId],
+    samples: usize,
+    quantity: &str,
+    warnings: &mut Vec<String>,
+    init: impl Fn(NodeId) -> T,
+) -> Result<BTreeMap<NodeId, T>, String> {
+    let mut slots = BTreeMap::new();
+    if nodes.len().saturating_mul(samples) > MAX_PROBE_SAMPLES {
+        warnings.push(format!(
+            "{quantity} omitted above {MAX_PROBE_SAMPLES} node-time samples. Choose fewer probes or a shorter simulation."
+        ));
+    } else {
+        for &id in nodes {
+            if slots.insert(id, init(id)).is_some() {
+                return Err(format!("Duplicate transient probe N{id}"));
+            }
+        }
+    }
+    Ok(slots)
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -274,6 +296,18 @@ pub struct ProbeMotion {
     pub point: &'static str,
     /// Incremental translations [X,Y,Z] in plant axes, one per History::times_s.
     pub translation_m: Vec<[f64; 3]>,
+}
+
+/// Dynamic reaction of the support on the pipe in plant axes, excluding SUS.
+/// Both vectors are simultaneous and use all retained modes, as in SupportPeak.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportHistory {
+    pub node_id: NodeId,
+    /// One sample at the midpoint of each interval in History::times_s.
+    pub times_s: Vec<f64>,
+    pub force_kn: Vec<[f64; 3]>,
+    pub moment_knm: Vec<[f64; 3]>,
 }
 
 #[derive(Serialize)]
@@ -293,6 +327,8 @@ pub struct History {
     pub support_peaks: Vec<SupportPeak>,
     /// Simultaneous dynamic force and moment at peak moment norm, excluding SUS.
     pub support_moment_peaks: Vec<SupportPeak>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub support_history: Vec<SupportHistory>,
     /// One row per support when a reduced basis exists. Empty means no comparison.
     pub support_sensitivity: Vec<SupportSensitivity>,
     pub frequencies_hz: Vec<f64>,
@@ -424,6 +460,22 @@ pub fn solve_with_probes(
     dampers: &[Damper],
     probe_nodes: &[NodeId],
 ) -> Result<History, String> {
+    solve_with_recording(net, cond, opts, modal, t, legs, dampers, probe_nodes, &[])
+}
+
+/// Select the motion and reaction probes independently. An empty selection
+/// disables that recording. Only physical reaction rows can supply a trace.
+pub fn solve_with_recording(
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    opts: &StressOptions,
+    modal: &ModalOptions,
+    t: &[f64],
+    legs: &[LegHistory],
+    dampers: &[Damper],
+    motion_nodes: &[NodeId],
+    support_nodes: &[NodeId],
+) -> Result<History, String> {
     if t.len() < 2
         || t[0] != 0.
         || t.windows(2).any(|a| !a[1].is_finite() || a[1] <= a[0])
@@ -445,18 +497,19 @@ pub fn solve_with_probes(
     }
     // Each slot records the next expected mode. A structural station missing
     // from any mode must not inherit the zero-filled projection used elsewhere.
-    let mut recorded = BTreeMap::new();
-    if probe_nodes.len().saturating_mul(t.len()) > MAX_PROBE_SAMPLES {
-        warnings.push(format!(
-            "Probe motion omitted above {MAX_PROBE_SAMPLES} node-time samples. Choose fewer probes or a shorter simulation."
-        ));
-    } else {
-        for &id in probe_nodes {
-            if recorded.insert(id, 0usize).is_some() {
-                return Err(format!("Duplicate transient probe N{id}"));
-            }
-        }
-    }
+    let mut recorded = probe_slots(motion_nodes, t.len(), "Probe motion", &mut warnings, |_| 0usize)?;
+    let mut support_history = probe_slots(
+        support_nodes,
+        t.len() - 1,
+        "Support history",
+        &mut warnings,
+        |node_id| SupportHistory {
+            node_id,
+            times_s: Vec::new(),
+            force_kn: Vec::new(),
+            moment_knm: Vec::new(),
+        },
+    )?;
     let mut shapes: BTreeMap<_, _> = net
         .nodes
         .iter()
@@ -773,7 +826,7 @@ pub fn solve_with_probes(
             let current =
                 occasional::aggregate_reactions(&state.reactions, &compiled.ground_to_pipe);
             // Pair only reactions from this interval and the same physical support.
-            // Memory is independent of the duration of the event.
+            // The reduced basis needs just this interval, even when recording.
             if q.len() != n {
                 small_step = Some(current);
                 small_forces = Some(forces);
@@ -791,6 +844,11 @@ pub fn solve_with_probes(
                     force_kn,
                     moment_knm,
                 };
+                if let Some(row) = support_history.get_mut(&node_id) {
+                    row.times_s.push(r.time_s);
+                    row.force_kn.push(r.force_kn);
+                    row.moment_knm.push(r.moment_knm);
+                }
                 if let Some(step) = &small_step {
                     let &(force_kn, moment_knm) = step
                         .get(&node_id)
@@ -837,6 +895,19 @@ pub fn solve_with_probes(
             return true;
         }
         warnings.push(format!("Non-finite probe motion at N{} omitted.", probe.node_id));
+        false
+    });
+    support_history.retain(|id, row| {
+        if row.times_s.is_empty() {
+            return false; // A motion probe may be a free node.
+        }
+        if row.times_s.len() == t.len() - 1
+            && row.times_s.iter().all(|v| v.is_finite())
+            && row.force_kn.iter().chain(&row.moment_knm).flatten().all(|v| v.is_finite())
+        {
+            return true;
+        }
+        warnings.push(format!("Incomplete or non-finite support history at N{id} omitted."));
         false
     });
     let peak_ratio = ratios.iter().copied().fold(0., f64::max);
@@ -899,6 +970,7 @@ pub fn solve_with_probes(
         support_sensitivity,
         support_peaks: supports.values().map(|r| r.force).collect(),
         support_moment_peaks: supports.into_values().map(|r| r.moment).collect(),
+        support_history: support_history.into_values().collect(),
         frequencies_hz: w.iter().map(|o| o / (2. * PI)).collect(),
         times_s: t.to_vec(),
         max_displacement_m: peaks,

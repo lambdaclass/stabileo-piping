@@ -1,0 +1,190 @@
+import { pumpTranslations, applyCentres } from "./pump-position.ts";
+import { checkSheetBounds, type CellErrors, type EditMap, type PipeRange } from "./pipe-sheet.ts";
+import type { PipingNetwork, PipingNode, SupportKind } from "./types.ts";
+
+export const nodeColumns = ["Tag", "X · m", "Y · m", "Z · m", "Support", "Gap · mm", "Friction μ", "Spring · kN/m"];
+export const supportColumn = 4;
+const gap = 5, friction = 6, rate = 7;
+const labels = {
+  free: "Free", anchor: "Anchor", rest: "Rest", guide: "Guide", lineStop: "Line stop", spring: "Spring", flexible: "Flexible",
+};
+type Kind = SupportKind["kind"];
+const kinds = Object.keys(labels) as Kind[];
+export const supportChoices = kinds.filter(k => k !== "flexible").map(k => labels[k]);
+const kindOf = (value: string) => kinds.find(k => k.toLowerCase() === value.trim().toLowerCase().replace(/^line stop$/, "linestop"));
+const hasGap = (kind: Kind) => kind === "guide" || kind === "lineStop";
+const slides = (kind: Kind) => kind === "rest" || hasGap(kind);
+
+export function nodeCells(node: PipingNode): string[] {
+  const s = node.support;
+  return [node.name ?? "", ...node.position.map(String), labels[s.kind],
+    s.kind === "guide" || s.kind === "lineStop" ? String(+((s.clearanceM ?? 0) * 1000).toPrecision(14)) : "",
+    s.kind === "rest" || s.kind === "guide" || s.kind === "lineStop" ? String(s.friction ?? 0) : "",
+    s.kind === "spring" ? String(s.rateKnM) : ""];
+}
+
+// A type-only edit uses the same defaults as the Supports tab. Keep compatible
+// properties, and show every added or removed parameter in the review.
+function changeKind(row: string[], kind: Kind) {
+  row[gap] = hasGap(kind) ? row[gap] || (kind === "guide" ? "3" : "0") : "";
+  row[friction] = slides(kind) ? row[friction] || "0.3" : "";
+  row[rate] = kind === "spring" ? row[rate] || "100" : "";
+}
+
+// No data means Fill range. Row numbers address the filtered view only here.
+// Every draft, error, preview and eventual solve is keyed by immutable node ID.
+export function writeNodes(rows: PipingNode[], draft: EditMap, range: PipeRange, data?: string[][]): EditMap {
+  checkSheetBounds(rows.length, nodeColumns.length, range);
+  const { top, left, bottom, right } = range;
+  if (data && (data.length !== bottom - top + 1 || data.some(row => row.length !== right - left + 1)))
+    throw Error("The pasted cells do not match the selection.");
+  const cells = (node: PipingNode) => draft.get(node.id) ?? nodeCells(node);
+  const source = cells(rows[top]).slice(left, right + 1);
+  const result = new Map(draft);
+  for (let i = top; i <= bottom; i++) {
+    const node = rows[i], row = [...cells(node)], values = data?.[i - top] ?? source;
+    if (left <= supportColumn && right >= supportColumn) {
+      const kind = kindOf(values[supportColumn - left]);
+      if (kind && kind !== kindOf(row[supportColumn])) changeKind(row, kind);
+    }
+    // Explicitly pasted cells always win, including blanks.
+    row.splice(left, values.length, ...values);
+    const original = nodeCells(node);
+    if (row.every((value, j) => value === original[j])) result.delete(node.id);
+    else result.set(node.id, row);
+  }
+  return result;
+}
+
+function typeLocks(net: PipingNetwork, inline = false) {
+  const locks = new Map<number, string>();
+  const stress = net.stressData;
+  if (Array.isArray(stress?.nodeLinks)) for (const {a,b} of stress.nodeLinks) {
+    locks.set(a, "Linked restraint");
+    locks.set(b, "Linked restraint");
+  }
+  for (const condition of Object.values(stress?.cases ?? {})) {
+    for (const id of Object.keys(condition.movements ?? {})) locks.set(Number(id), "Case movement");
+  }
+  for (const { id, support, imposedDisplacementM } of net.nodes) {
+    if (imposedDisplacementM) locks.set(id, "Imposed movement");
+    for (const [key, reason] of [
+      ["fixedDofs", "Fixed directions"], ["oneWayDofs", "One-way restraint"], ["guideStops", "Guide with stop"],
+      ["snubbers", "Snubber"], ["bilinearStops", "Bilinear stop"], ["lineStopStiffnessKnM", "Custom axial stiffness"],
+    ]) {
+      // The individual editors explicitly remove the custom rate when a
+      // line stop is removed. Batch editing cannot review that change.
+      if (inline && key === "lineStopStiffnessKnM" && support.kind === "lineStop") continue;
+      if (stress?.[key] && Object.hasOwn(stress[key], id)) locks.set(id, reason);
+    }
+    if (support.kind === "spring" && support.coldLoadKn != null) locks.set(id, "Cold load " + support.coldLoadKn + " kN");
+    if (support.kind === "flexible") locks.set(id, "Directional stiffness");
+  }
+  return locks;
+}
+
+/** Type change from an individual editor. Use the same units and protections as a worksheet. */
+export function inlineSupport(net: PipingNetwork, node: PipingNode, value: string): SupportKind {
+  const kind = kindOf(value);
+  if (kind === node.support.kind) return node.support;
+  if (!kind || kind === "flexible") throw Error("Choose an editable support type.");
+  const lock = typeLocks(net, true).get(node.id);
+  if (lock) throw Error(lock + ". Support type is locked.");
+  const row = nodeCells(node);
+  changeKind(row, kind);
+  row[supportColumn] = labels[kind];
+  const { next, errors } = inspect(node, row);
+  if (errors.size) throw Error(errors.values().next().value);
+  if ("clearanceM" in node.support && "clearanceM" in next.support)
+    next.support.clearanceM = node.support.clearanceM;
+  return next.support;
+}
+
+function inspect(node: PipingNode, row: string[], lock?: string) {
+  if (row.length !== nodeColumns.length) throw Error("Unexpected columns at N" + node.id + ".");
+  const original = nodeCells(node), errors: CellErrors = new Map();
+  const next: PipingNode = { ...node, position: [...node.position] };
+  if (row[0] !== original[0]) next.name = row[0].trim() || undefined;
+  if (/[\t\n\r]/.test(row[0]) && row[0] !== original[0]) errors.set(0, "Use a single line for the tag.");
+
+  function numeric(j: number, required = true) {
+    const raw = row[j].trim(), value = Number(raw);
+    if (!required) {
+      if (raw) errors.set(j, "Leave " + nodeColumns[j] + " blank for " + row[supportColumn] + ".");
+    } else if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(raw) || !Number.isFinite(value) ||
+      (value === 0 && /[1-9]/.test(raw.split(/e/i)[0])) || (j === gap && value !== 0 && value / 1000 === 0)) {
+      errors.set(j, nodeColumns[j] + " needs a number. Use a decimal point without units.");
+    } else if (j === rate && value <= 0) errors.set(j, "Spring rate must be above zero in kN/m.");
+    else if (j >= gap && value < 0) errors.set(j, nodeColumns[j] + " must be zero or greater.");
+    return value;
+  }
+  for (let j = 1; j <= 3; j++) next.position[j - 1] = numeric(j);
+  const kind = kindOf(row[supportColumn]), s = node.support;
+  if (lock && kind !== s.kind) errors.set(supportColumn, lock + ". Support type is locked. Undo this edit.");
+  else if (!kind || (kind === "flexible" && s.kind !== kind)) errors.set(supportColumn, "Choose " + supportChoices.join(", ") + ".");
+  else {
+    const mm = numeric(gap, hasGap(kind)), mu = numeric(friction, slides(kind)), spring = numeric(rate, kind === "spring");
+    // Retain exact original precision, optional fields and any preset cold load.
+    const changed = (j: number, value: number) => value !== Number(original[j]);
+    if (kind === "guide" || kind === "lineStop") {
+      const updated = kind === s.kind ? { ...s } : { kind, clearanceM: mm / 1000, friction: mu };
+      if (changed(gap, mm)) updated.clearanceM = mm / 1000;
+      if (changed(friction, mu)) updated.friction = mu;
+      next.support = updated;
+    } else if (kind === "rest") {
+      if (kind !== s.kind || changed(friction, mu)) next.support = { kind, friction: mu };
+    } else if (kind === "spring") {
+      next.support = s.kind === kind ? { ...s, rateKnM: spring } : { kind, rateKnM: spring };
+    } else if (kind !== "flexible" && kind !== s.kind) next.support = { kind };
+  }
+  return { next, errors, original };
+}
+
+export function nodeWorksheet(net: PipingNetwork) {
+  const byId = new Map(net.nodes.map(node => [node.id, node]));
+  if (!byId.size) throw Error("No nodes in this model.");
+  if (byId.size !== net.nodes.length) throw Error("Resolve duplicate node IDs before editing.");
+  const locks = typeLocks(net);
+
+  function review(draft: EditMap) {
+    const changes = new Map<number, PipingNode>();
+    const failures = new Map<number, CellErrors>();
+    const moved = new Map<number, number[]>();
+    for (const [id, row] of draft) {
+      const node = byId.get(id);
+      if (!node) throw Error("Missing node N" + id + ".");
+      const { next, errors, original } = inspect(node, row, locks.get(id));
+      if (errors.size) { failures.set(id, errors); continue; }
+      if (nodeCells(next).some((v, j) => v !== original[j])) changes.set(id, next);
+      const axes = [1, 2, 3].filter(j => node.position[j - 1] !== next.position[j - 1]);
+      if (axes.length) moved.set(id, axes);
+    }
+    // Validate connected lengths after all moves, including hidden endpoints.
+    if (moved.size) for (const { id, from, to } of net.edges) {
+      if (!moved.has(from) && !moved.has(to)) continue;
+      const a = (changes.get(from) ?? byId.get(from))!.position;
+      const b = (changes.get(to) ?? byId.get(to))!.position;
+      const distance = Math.hypot(...a.map((v, i) => v - b[i]));
+      if (Number.isFinite(distance) && distance > 1e-6) continue;
+      for (const endpoint of [from, to]) {
+        const axes = moved.get(endpoint);
+        if (axes) failures.set(endpoint, new Map(axes.map(j => [j, "Invalid length for E" + id + " (N" + from + " to N" + to + ")."])));
+      }
+    }
+    const {moves, errors} = pumpTranslations(net, byId, changes);
+    for (const [id, message] of errors) {
+      const axes = moved.get(id);
+      if (axes) failures.set(id, new Map(axes.map(j => [j, message])));
+    }
+    return { changes, failures, moves };
+  }
+  function apply(draft: EditMap) {
+    const { changes, failures, moves } = review(draft);
+    for (const [id, errors] of failures) throw Error("N" + id + " · " + errors.values().next().value);
+    if (!changes.size) throw Error("No changes.");
+    const next = structuredClone({ ...net, nodes: net.nodes.map(node => changes.get(node.id) ?? node) });
+    applyCentres(next,moves);
+    return next;
+  }
+  return { byId, locks, review, apply };
+}

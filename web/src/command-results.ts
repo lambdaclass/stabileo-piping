@@ -1,5 +1,6 @@
-import { traceColumns, traceValues, type SurgeTrace } from "./surge-trace.ts";
+import { traceColumns, traceValues, type SurgeRun, type SurgeTrace } from "./surge-trace.ts";
 import { spreadsheetText } from "./revision-quantities.ts";
+import { supportRecords } from "./surge-support.ts";
 import { renderTimeline } from "./surge-timeline-view.ts";
 import type { NetworkCommand } from "./engine.ts";
 
@@ -429,7 +430,7 @@ function reviewValues(h: RecordData, check: unknown, trace: SurgeTrace, count: n
 
 // The receiver can keep this small record separately from the CSVs. No model
 // geometry, input files, raw warning text or project paths are included.
-function runRecord(data: RecordData, h: RecordData, trace: SurgeTrace) {
+function runRecord(data: RecordData, h: RecordData, trace: SurgeTrace, run?: SurgeRun) {
   const devices = (h.damperSummaries ?? []) as DeviceSummary[];
   const sep = record(data.columnSeparation);
   return {
@@ -438,6 +439,8 @@ function runRecord(data: RecordData, h: RecordData, trace: SurgeTrace) {
     stress_verified: stressVerified(h), stress_issues: stressIssues(h), network_peak_stress_ratio: peakRatio(h),
     load_rows: { supports: reactionDifferences(h).length, dampers: damperRows(devices) },
     timeline_samples: (h.timesS as number[]).length,
+    ...run,
+    ...supportRecords(data,h,run?.requested_supports),
     hydraulics: {
       pass: data.pass === true,
       warnings: Array.isArray(data.warnings) ? data.warnings.length : 0,
@@ -449,7 +452,7 @@ function runRecord(data: RecordData, h: RecordData, trace: SurgeTrace) {
 
 /** Water hammer result: verdict, key numbers, findings, head history and pipe envelopes. */
 export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: number) => string,
-  trace: SurgeTrace | undefined, download?: DownloadText): void {
+  trace: SurgeTrace | undefined, download?: DownloadText, run?: SurgeRun): void {
   out.replaceChildren();
   const data = record(payload);
   const pass = data.pass === true;
@@ -539,15 +542,33 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
       const label = setText(out, "div", "", "surge-trace");
       const info = setText(label, "div", "");
       setText(info, "strong", `Run ${trace.run.slice(0,12)} · Revision ${trace.revision.slice(0,12)} · ${trace.condition} · E${trace.edge}`);
-      const separation = Object.keys(sep).length ? " · Column separation" : "";
-      setText(info, "p", "Dynamic loads for review only" + separation, separation ? "trace-warning" : "");
+      if (run) {
+        const { settings: {event, options, stress}, requested_supports: ids, resolved: clock } = run;
+        const ms = (s: number) => Number((s * 1000).toPrecision(7)) + " ms";
+        const eventLabel = event.kind === "valveClosure" ? "Valve closure in " + ms(event.closureTimeS) :
+          event.inertia ? "Pump trip at " + event.inertia.speedRpm + " rpm" : "Pump trip";
+        const duration = options.durationS === undefined ? "Automatic duration" : ms(clock.durationS) + " requested";
+        const supports = ids.length ? " · Loads at " + ids.map(id => "N" + id).join(", ") : "";
+        const damping = typeof stress.damping === "number" ? " · " + Number((stress.damping*100).toPrecision(6)) + "% damping" : "";
+        setText(info, "p", eventLabel + " · " + duration + damping + supports);
+        setText(info, "p", clock.steps + " steps of " + ms(clock.timeStepS) + " · Last sample " +
+          ms(clock.lastSampleS) + " · " + clock.retainedModes + " of " + stress.modes + " modes retained");
+      }
+      const flags = [
+        pass ? "" : "Hydraulic checks failed",
+        Object.keys(sep).length ? "Column separation" : "",
+        stressVerified(history) ? "" : "Stress unverified",
+        history.supportModeCheck === "review" ? "Review retained modes" :
+          history.supportModeCheck === "withinThreshold" ? "" : "Modes not compared",
+      ].filter(Boolean);
+      setText(info, "p", ["Dynamic loads for review only", ...flags].join(" · "), flags.length ? "trace-warning" : "");
       label.title = `Run ${trace.run} · Network SHA-256 ${trace.revision}`;
       if (download) {
         const button = setText(label, "button", "Export run record JSON", "btn btn-xs") as HTMLButtonElement;
         button.type = "button";
         button.title = "Keep separately to check the expected run, CSV row counts and hydraulic flags.";
         button.onclick = () => download("run-" + trace.run.slice(0, 12) + ".json",
-          JSON.stringify(runRecord(data, history, trace), null, 2) + "\n", "application/json");
+          JSON.stringify(runRecord(data, history, trace, run), null, 2) + "\n", "application/json");
       }
     }
     renderTimeline(out, data, history, nodeName, stressVerified(history), stressIssues(history), trace, download);

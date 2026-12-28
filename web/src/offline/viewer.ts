@@ -5,7 +5,7 @@
  */
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import type { ReviewSnapshot, SnapshotReaction } from "./snapshot.ts";
+import { fingerprint, SNAPSHOT_FORMAT, type ReviewSnapshot, type SnapshotReaction } from "./snapshot.ts";
 import { STYLE } from "./viewer-style.ts";
 import {
   MAX_COMMENTS, MAX_COMMENT_BYTES, anchorLabel, anchorOf, checkComments, commentFile, newCommentId, parseCommentFile, type ReviewComment,
@@ -39,6 +39,55 @@ function button(cls: string, text: string, title?: string) {
   return b;
 }
 
+function reviewEvidence(data: ReviewSnapshot) {
+  const v = data.verification;
+  const box = el("section", "card evidence");
+  box.append(el("h2", "", "Numerical evidence"));
+  const facts = el("dl", "facts");
+  const row = (name: string, value: string, cls = "") => facts.append(el("dt", "", name), el("dd", cls, value));
+  const check = (name: string, value: boolean | null | undefined, yes: string, no: string, negative = "fail") => {
+    if (value === true) row(name, yes);
+    else if (value === false) row(name, no, negative);
+    else row(name, "not reported", "warn");
+  };
+  check("Stress solve", v.stressConverged, "converged", "did not converge");
+  check("Hydraulic solve", v.hydraulicsConverged, "converged", "did not converge");
+  check("Hydraulic balance", v.hydraulicsCertified, "certified", "certificate failed");
+  const scope = v.usedNonlinearContact === true ? "Final contact state"
+    : v.usedNonlinearContact === false ? "Linear stress solve" : "Stress solve certificate";
+  check(scope, v.stressCertified, "certified", "uncertified", "warn");
+  const bound = v.maxRatioUpperBound;
+  if (v.stressConverged === true && v.stressCertified === true && typeof bound === "number"
+      && v.maxStressRatio != null && bound >= v.maxStressRatio) {
+    // Display the bound in the same units as the ratio and round it outward.
+    row("Certified ratio bound", "≤ " + (Math.ceil(bound * 1e6) / 1e4).toFixed(4) + " %");
+  } else row("Certified ratio bound", "unavailable", "warn");
+  box.append(facts, el("p", "muted", "The ratio bound covers solver round-off only. Modeling assumptions require engineering review."));
+  return box;
+}
+
+function rangeReview(data: ReviewSnapshot) {
+  const ranges = data.verification.ranges;
+  const count = data.conditions.length;
+  if (count < 2 && !ranges?.invalid) return null;
+  const expected = count * (count - 1) / 2;
+  if (!ranges || ranges.expected !== expected) return el("p", "warn", "Operating ranges · verification not reported");
+  const incomplete = ranges.invalid || ranges.verified !== expected;
+  const review = el("div", "range-review");
+  review.append(el("p", incomplete ? "warn" : "muted", "Operating ranges · " + ranges.verified + " of " + expected + " verified"));
+  if (ranges.missing) review.append(el("p", "warn", "Missing pairs · " + ranges.missing));
+  if (ranges.invalid) review.append(el("p", "warn", "Unexpected range records · " + ranges.invalid));
+  if (ranges.gaps.length) {
+    const list = el("ul", "notes");
+    for (const gap of ranges.gaps) {
+      const pair = data.conditions[gap.from].id + " → " + data.conditions[gap.to].id;
+      list.append(el("li", "warn", pair + " · " + gap.reason));
+    }
+    review.append(list);
+  }
+  return review;
+}
+
 function signed(value: number, digits?: number) {
   const abs = Math.abs(value);
   const d = digits ?? (abs >= 100 ? 1 : abs >= 1 ? 2 : 3);
@@ -51,10 +100,22 @@ function hex(color: number) {
   return "#" + color.toString(16).padStart(6, "0");
 }
 
-function main() {
-  const raw = document.getElementById("review-data")?.textContent;
-  const data = JSON.parse(raw ?? "null") as ReviewSnapshot;
-  if (!data || data.format !== "stabileo-piping-offline-review") throw new Error("Missing review snapshot.");
+// Check before parsing or drawing any verdict. This catches accidental edits
+// in a self-contained file. The checksum cannot establish who exported it.
+async function openReview() {
+  const blocks = document.querySelectorAll("#review-data");
+  const checks = document.querySelectorAll<HTMLMetaElement>('meta[name="review-data-sha256"]');
+  const raw = blocks[0]?.textContent;
+  if (blocks.length !== 1 || !raw || checks.length !== 1 || checks[0].content !== await fingerprint(raw)) {
+    throw new Error("The snapshot is missing its checksum or the data has changed. Request a fresh export from the solved project.");
+  }
+  const data = JSON.parse(raw) as ReviewSnapshot;
+  if (data?.format !== SNAPSHOT_FORMAT) throw new Error("Missing review snapshot.");
+  document.getElementById("review-status")?.remove();
+  main(data);
+}
+
+function main(data: ReviewSnapshot) {
   const style = el("style");
   style.textContent = STYLE;
   document.head.append(style);
@@ -337,20 +398,31 @@ function main() {
   const measureBox = el("section", "card measure");
   measureBox.hidden = true;
 
+  const v = data.verification;
+  const pending = new Set(v.unverifiedSifNodes);
   const verdictBox = el("section", "card verdict");
   verdictBox.append(el("h2", "", "Design verdict · whole network, all cases"));
-  verdictBox.append(el("div", "verdict-value " + data.verdict.design, data.verdict.design.toUpperCase()), el("p", "muted",
-    "Reported by the workbench when this file was exported. This viewer does not recalculate or change it."));
+  const ratio = v.stressConverged === true && v.maxStressRatio != null ? (v.maxStressRatio * 100).toFixed(1) + " %" : "unavailable";
+  verdictBox.append(el("span", "verdict-value " + data.verdict.design, data.verdict.design.toUpperCase()),
+    el("span", "ratio", "Max stress ratio · " + ratio),
+    el("p", "muted", "Reported by the workbench at export."));
+  if (pending.size) {
+    const sif = el("p", "warn sif", "Unverified SIFs · ");
+    for (const id of pending) {
+      if (!nodes.has(id)) { sif.append("N" + id + " "); continue; }
+      const select = button("link", "N" + id, "Locate junction N" + id);
+      select.onclick = () => choose({ kind: "node", id }, true);
+      sif.append(select);
+    }
+    verdictBox.append(sif);
+  }
+  const ranges = rangeReview(data);
+  if (ranges) verdictBox.append(ranges);
 
   const diagBox = el("section", "card");
   diagBox.append(el("h2", "", "Diagnostics"));
-  const v = data.verification;
   const diag = el("dl", "facts");
   const fact = (k: string, val: string, warn = false) => diag.append(el("dt", "", k), el("dd", warn ? "warn" : "", val));
-  fact("Stress solve", v.stressConverged ? "converged" : "not converged", !v.stressConverged);
-  fact("Hydraulic solve", v.hydraulicsConverged ? "converged" : "not converged", !v.hydraulicsConverged);
-  fact("Max stress ratio · envelope of all cases", v.maxStressRatio === null ? "not available" : (v.maxStressRatio * 100).toFixed(1) + " %");
-  fact("Unverified SIF nodes", v.unverifiedSifNodes.length ? v.unverifiedSifNodes.map(id => "N" + id).join(", ") : "none", v.unverifiedSifNodes.length > 0);
   fact("Violations", String(data.violations.length), data.violations.length > 0);
   fact("Solver warnings", String(data.warnings.length), data.warnings.length > 0);
   if (bends.length) fact("Bends drawn as corners", String(bends.length));
@@ -389,13 +461,13 @@ function main() {
     "Project name" + (Object.keys(tb).length ? " and title block (" + Object.keys(tb).join(", ") + ")" : ""),
     "Node coordinates, node and run names or tags, pipe sizes and support types",
     "Operating case names, temperatures and pressures",
-    "Frozen results: support reactions, verdict, diagnostics, violations and warnings",
+    "Frozen results including support reactions, verdict, range checks, certificate status, violations and warnings",
     "Revision label and SHA-256 fingerprint of the solved network",
   ]) contains.append(el("li", "", line));
   privacyDetails.append(contains, el("p", "muted",
     "Anyone holding this file can read all of it. Share it only with people allowed to see the project. The file loads nothing from the network. Comments you add stay in this tab until you export them, and the export contains your text, the name you enter, the item, the case and the camera."));
   privacy.append(privacyDetails);
-  side.append(findBox, caseBox, selBox, measureBox, commentBox, verdictBox, diagBox, supportBox, notes, privacy);
+  side.append(findBox, caseBox, verdictBox, reviewEvidence(data), selBox, measureBox, commentBox, diagBox, supportBox, notes, privacy);
 
   // ---------- Search ----------
   function matches(query: string): Item[] {
@@ -485,6 +557,10 @@ function main() {
     clear.onclick = () => choose(null);
     head.append(clear);
     selBox.append(head);
+    const joints = selection.kind === "edge" ? [edges.get(selection.id)!.from, edges.get(selection.id)!.to] : [selection.id];
+    for (const id of joints) if (pending.has(id)) {
+      selBox.append(el("p", "warn", "Unverified SIF at N" + id + ". Review the junction geometry and stress intensification factors."));
+    }
     if (selection.kind === "edge") {
       const e = edges.get(selection.id)!;
       const a = nodes.get(e.from), b = nodes.get(e.to);
@@ -508,6 +584,9 @@ function main() {
     if (bend) selBox.append(el("p", "note", "Bend corner of E" + bend.id + ", declared radius " + (bend.bendRadiusM! * 1000).toFixed(0) + " mm, drawn sharp. Use by the analysis is not recorded here."));
     const caseRows = Object.hasOwn(data.reactions, condition) ? data.reactions[condition] : undefined;
     if (n.support.kind === "free") selBox.append(el("p", "muted", "No support at this node."));
+    else if (v.stressConverged !== true) selBox.append(el("p", "warn", v.stressConverged === false
+      ? "Reactions withheld because the stress solve did not converge."
+      : "Reactions withheld because stress convergence was not reported."));
     else if (!caseRows) selBox.append(el("p", "warn", "No per-case reactions were recorded for case " + condition + ". Nothing is shown as zero."));
     else {
       const r = caseRows.find(x => x.nodeId === n.id);
@@ -888,8 +967,11 @@ function main() {
   frame();
 }
 
-try {
-  main();
-} catch (error) {
-  document.body.textContent = "This offline review could not be opened: " + (error instanceof Error ? error.message : String(error));
-}
+openReview().catch(error => {
+  const notice = el("main", "");
+  notice.setAttribute("role", "alert");
+  notice.style.cssText = "max-width:36rem;margin:10vh auto;padding:2rem;font:16px/1.5 system-ui;color:#203446;border-top:4px solid #a35c16";
+  notice.append(el("h1", "", "Offline review unavailable"),
+    el("p", "", error instanceof Error ? error.message : "Request a fresh export from the solved project."));
+  document.body.replaceChildren(notice);
+});

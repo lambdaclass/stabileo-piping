@@ -1,3 +1,7 @@
+import { recordMismatch } from "./calculation-record.ts";
+import { moveAlongAxis } from "./pump-position.ts";
+import { designSummary } from "./design-check.ts";
+import { issueRuns } from "./issue-runs.ts";
 import { openCommercialBenchmark } from "./commercial-benchmark-view.ts";
 import { bindNavigationTiming } from "./viewer-timing.ts";
 import { DEFAULT_LIGHTING, formatLighting, isDefaultLighting, type LightingKey } from "./viewer-lighting.ts";
@@ -11,6 +15,9 @@ import { openLineDrawings } from "./line-drawing-view.ts";
 import { restoreLineSpecs, restoreLoopLine, restoreSupportLines } from "./line-spec.ts";
 import { drawPipe } from "./draw-pipe-view.ts";
 import { pipeSheet } from "./pipe-sheet-view.ts";
+import { importProject, largeModel, solveStoredInputs, solveWorksheet } from "./worksheet-solve.ts";
+import { nodeSheet } from "./node-sheet-view.ts";
+import { inlineSupport } from "./node-sheet.ts";
 import { pumpInsertion } from "./pump-insert-view.ts";
 import { suggestRoutes } from "./pump-routing-view.ts";
 import { moveEquipment } from "./equipment-move-view.ts";
@@ -19,9 +26,11 @@ import { traceOccasional, traceHydrotest, renderLoadTrace, loadTraceJson } from 
 import { codeTracePanel } from "./code-trace-view.ts";
 import { openImportAudit } from "./import-audit-view.ts";
 import { bindStructureExchange } from "./structure-exchange-view.ts";
+import { StrokeReview } from "./hanger-stroke-view.ts";
+import { offerSupportHistory } from "./surge-support-view.ts";
 import { offerTimeGrid } from "./surge-grid.ts";
 import { offerRefinement } from "./surge-refinement.ts";
-import { surgeTrace } from "./surge-trace.ts";
+import { captureSurgeSettings, resolveSurgeRun, surgeTrace } from "./surge-trace.ts";
 import { sites as flangeSites, FlangeBook, type Cut as FlangeCut } from "./flange-data.ts";
 import { showTemperatures } from "./temperature-map.ts";
 import "./support-seats.css";
@@ -49,16 +58,18 @@ import { rackReport } from "./rack-report.ts";
 import { ClearanceReview } from "./clearance.ts";
 import { ViewReview } from "./view-review.ts";
 import { editEdgeHydraulics, editFluid } from "./process-hydraulics.ts";
-import { isArcPiece, joinStressData, pruneStressData, sameStressData, splitStressData } from "./stress-data";
+import { isArcPiece, joinStressData, pointReference, pruneStressData, sameStressData, splitStressData } from "./stress-data";
 import { previewSupports, type SupportPreview } from "./support-preview.ts";
 import "./styles.css";
 import "./workbench.css";
 import "./desk.css";
 import "./review-side.css";
 import "./direct-move-search.css";
-import { ReviewSide } from "./review-side.ts";
+import { ReviewSide, setReviewVisibility } from "./review-side.ts";
 import {bindWorkbenchTools, openContextMenu, type Action} from "./workbench-tools.ts";
 import { EXAMPLE_RACK, StructuralLayer } from "./structure.ts";
+import { editPumpInstallation } from "./pump-installation.ts";
+import { openVerticalModel } from "./vertical-model-review.ts";
 import { openVerticalPump, verticalExample } from "./vertical-pump.ts";
 import { pumpCriterion, renderPumpReview } from "./pump-review.ts";
 import { showSection } from "./pipe-study-view.ts";
@@ -66,7 +77,7 @@ import { routeRack } from "./bypass-rack.ts";
 import { RunSelection } from "./run-selection.ts";
 import { ProjectExplorer } from "./project-explorer.ts";
 import { longRadiusM, openNewModelDialog } from "./new-model.ts";
-import { editReportInfo, isometricSheetOptions, localToday, parseReportInfo, withTitleBlock, type ReportInfo } from "./report-info.ts";
+import { editReportInfo, isometricSheetOptions, localToday, withTitleBlock, type ReportInfo } from "./report-info.ts";
 import { historyPanel } from "./history-panel.ts";
 import { ModelHistory, type HistoryEntry, type AutosavedModel, type StorageStatus, describeChange, importNotes, parseAutosave, readAutosave, snapshotNetwork, writeAutosave } from "./history.ts";
 import { commandInputs } from "./command-inputs.ts";
@@ -75,10 +86,10 @@ import { exactPipeOdM } from "./pipe-od.ts";
 import { reviewCommentsPanel, type CommentActions } from "./review-comments-panel.ts";
 import offlineViewerUrl from "./offline/viewer.ts?worker&url";
 import { COMMAND_TITLES, renderCommandResult, renderPipelineCode, renderSurge } from "./command-results.ts";
-import { engine, networkCommandPayload, toWasmNetwork, type CommandRequest, type NetworkCommand, type SurgeEventInput } from "./engine.ts";
+import { engine, networkCommandPayload, toProjectNetwork, toWasmNetwork, type CommandRequest, type NetworkCommand, type SurgeEventInput } from "./engine.ts";
 import { checkModelInputs, collectIssues, importIssues, issueTarget, missingHeadIssues } from "./issues.ts";
 import {
-  buildLoadCases,
+  baseResultWarning, buildLoadCases,
   caseCombination,
   caseGoverning,
   defaultCaseKey,
@@ -142,6 +153,12 @@ function layerPreset(name: string): Partial<ViewerDisplayOptions> {
     dimensions: false, lineLabels: false, elementNumbers: false, supports: true, stressTags: name !== "clean",
   };
 }
+
+// Both editors use bar gauge, with the same full vacuum datum as the solver.
+const validGaugePressure = (bar: number) => Number.isFinite(bar * 1e5) && bar >= -1.01325;
+const validTemperature = (celsius: number) => Number.isFinite(celsius) && celsius > -273.15;
+const pressurePrompt = "Enter a pressure of −1.01325 bar g or higher.";
+const temperaturePrompt = "Enter a temperature above −273.15 °C.";
 
 const DOCK_TABS = ["line", "supports", "cases", "results", "issues", "tool"] as const;
 type DockTab = typeof DOCK_TABS[number];
@@ -302,7 +319,10 @@ function slugify(name: string): string {
 }
 
 function downloadText(filename: string, content: string, mime: string): void {
-  const blob = new Blob([content], { type: mime });
+  downloadBlob(filename, new Blob([content], { type: mime }));
+}
+
+function downloadBlob(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -326,7 +346,7 @@ function supportLabel(s: SupportKind): string {
     case "lineStop":
       return "Line Stop";
     case "spring":
-      return `Spring (${s.rateKnM.toFixed(0)} kN/m)`;
+      return `Spring (${s.rateKnM} kN/m)`;
     case "flexible":
       return "Flexible";
   }
@@ -355,6 +375,20 @@ function buildSupport(kind: string, param: number): SupportKind {
     default:
       return { kind: "free" };
   }
+}
+
+/** Keep aligned decimal places when they preserve the input, including sub-mm moves. */
+function inputNumber(value: number, digits: number): string {
+  const shown = value.toFixed(digits);
+  return Number(shown) === value ? shown : String(value);
+}
+
+/** Decimal comma is accepted. An empty field or underflow must not move a point to zero. */
+function editNumber(raw: string): number | undefined {
+  const text = raw.trim().replace(",", ".");
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return;
+  const value = Number(text);
+  if (Number.isFinite(value) && !(value === 0 && /[1-9]/.test(text.split(/e/i)[0]))) return value;
 }
 
 function renderMarkdownLite(md: string): string {
@@ -526,6 +560,8 @@ class PipingWorkbenchApp {
   private readonly history = new ModelHistory();
   /** Report title block (project, client, document, sign-offs); saved with the model file. */
   private reportInfo: ReportInfo | undefined;
+  // A preview may copy the original calculation. It cannot issue a new one.
+  private previewSource?: File;
   /** Line-table cell ("x:12") to focus once the edit it follows has been solved. */
   private pendingCellFocus: string | undefined;
   /** Row of the operating conditions table whose temperature takes the focus after the next render. */
@@ -539,6 +575,7 @@ class PipingWorkbenchApp {
   private autosavePaused = false;
   private historyStorage: StorageStatus = "unavailable";
   private solveGeneration = 0;
+  private readonly strokeReview = new StrokeReview();
   private readonly scheduledVessels = new Map<number, string>();
   private reportId: ReportId = "summary";
   private reportCase = SELECTED_CASE;
@@ -689,13 +726,18 @@ class PipingWorkbenchApp {
       }
     }
     if (raw !== null) {
+      let stopped = false;
       try {
         const saved = parseAutosave(raw);
         if (!saved) throw new Error("Invalid autosave");
-        const res = saved.importFormat === "pcf" || saved.importFormat === "cii" || saved.importFormat === "stress"
-          ? await engine.importText(JSON.stringify({network: toWasmNetwork(saved.network), importFormat: saved.importFormat}))
-          : await engine.evaluate(saved.network);
-        const problem = "solveError" in res && typeof res.solveError === "string" ? res.solveError : undefined;
+        const format = saved.importFormat;
+        const res = await solveStoredInputs("restore", saved.network,
+          format === "pcf" || format === "cii" || format === "stress" ? format : undefined);
+        if (!res) {
+          stopped = true;
+          throw new Error("Recovery stopped");
+        }
+        const problem = res.solveError;
         Object.assign(res.bundle, importNotes(saved));
         this.reportInfo = saved.reportInfo;
         this.historyResetPending = true;
@@ -712,7 +754,7 @@ class PipingWorkbenchApp {
         return;
       } catch {
         this.reportInfo = undefined;
-        this.protectAutosave(raw);
+        this.protectAutosave(raw, stopped);
       }
     }
     try {
@@ -1292,15 +1334,22 @@ class PipingWorkbenchApp {
           }, rack);
       } catch (error) { this.toast("warn", "Line sheets", String(error)); }
     };
+    byId("btn-node-sheet").onclick = () => {
+      const network = this.bundle.network;
+      if (engine.mode !== "wasm" || this.solveState !== "solved") return this.toast("warn", "Worksheet", "Solve the network first.");
+      const snapshot = snapshotNetwork(network);
+      const current = () => network === this.bundle.network && this.solveState === "solved" && snapshotNetwork(network) === snapshot;
+      try {
+        nodeSheet(network, current, next => this.commitWorksheet(next,current));
+      } catch (error) { this.toast("warn", "Worksheet", String(error)); }
+    };
     byId("btn-sheet").onclick=()=>{
       const network=this.bundle.network;
       if (engine.mode!=="wasm" || this.solveState!=="solved") return this.toast("warn","Worksheet","Solve the network first.");
+      const snapshot = snapshotNetwork(network);
+      const current = () => network === this.bundle.network && this.solveState === "solved" && snapshotNetwork(network) === snapshot;
       try {
-        pipeSheet(network,()=>network===this.bundle.network && this.solveState==="solved",next=>{
-          this.bundle.network=next;
-          this.renderedEditorKey="";
-          void this.resolveCurrentNetwork(true);
-        }, {
+        pipeSheet(network,current,next=>this.commitWorksheet(next,current), {
           revision: this.reportInfo?.revision, warnings: this.bundle.importWarnings,
           selected: this.runs.selectedIds,
           isolate: (ids, name) => {
@@ -1350,23 +1399,42 @@ class PipingWorkbenchApp {
     });
     // Points table: X, Y, Z move that one point (the runs on each side change length).
     const pointsTable = byId<HTMLTableElement>("points-table");
+    // Even a rejected edit must restore the original value on the next render.
+    for (const table of [pointsTable, byId("line-table")]) {
+      const dirty = () => { this.renderedLine = undefined; };
+      table.addEventListener("input", dirty, true);
+      table.addEventListener("change", dirty, true);
+    }
     pointsTable.addEventListener("change", (event) => {
       const el = event.target as HTMLInputElement;
       if (el.dataset.pointName) {
         const named = this.bundle.network.nodes.find((n) => n.id === Number(el.dataset.pointName));
-        if (named) named.name = el.value.trim() || undefined;
+        if (!named) return;
+        named.name = el.value.trim() || undefined;
+        if (this.selection?.kind === "node" && this.selection.id === named.id)
+          byId<HTMLInputElement>("ed-n-name").value = named.name ?? "";
         this.scheduleLiveResolve();
         return;
       }
       if (!el.dataset.point) return;
       const node = this.bundle.network.nodes.find((n) => n.id === Number(el.dataset.point));
-      const value = Number(el.value.trim().replace(",", "."));
-      if (!node || !el.value.trim() || !Number.isFinite(value)) {
+      const value = editNumber(el.value);
+      if (!node || value === undefined) {
         this.toast("warn", "Points", "Enter a coordinate in metres.");
         this.renderInputGrids();
         return;
       }
-      node.position[Number(el.dataset.axis)] = value;
+      const axis = Number(el.dataset.axis);
+      try {
+        moveAlongAxis(this.bundle.network, axis, new Map([[node.id, value]]));
+      } catch (error) {
+        el.value = String(node.position[axis]);
+        this.pendingPointFocus = undefined;
+        this.toast("warn", "Points", error instanceof Error ? error.message : String(error));
+        return;
+      }
+      if (this.selection?.kind === "node" && this.selection.id === node.id)
+        byId<HTMLInputElement>("ed-n-" + "xyz"[axis]).value = String(value);
       this.scheduleLiveResolve();
     });
     pointsTable.addEventListener("keydown", (event) => {
@@ -1403,6 +1471,8 @@ class PipingWorkbenchApp {
       const net = this.bundle.network;
       const [removed] = net.conditions.splice(Number(button.dataset.removeCond), 1);
       if (!removed) return;
+      // A new operating condition may legitimately reuse this ID.
+      if (net.stressData?.cases) delete net.stressData.cases[removed.id];
       this.toast("ok", "Condition removed", `${removed.name} and its load cases were removed.`);
       // Re-draw now: the rows are keyed by position, and a second click before the solve
       // returns must not hit the condition that moved into this row.
@@ -1455,29 +1525,22 @@ class PipingWorkbenchApp {
       });
     });
 
-    // Operating condition live inputs
-    const onOpChange = () => {
-      this.syncInputsToOperatingCondition();
-      this.scheduleLiveResolve();
-      this.renderCases();
-    };
-    byId<HTMLInputElement>("op-temp").addEventListener("input", onOpChange);
-    byId<HTMLInputElement>("op-press").addEventListener("input", onOpChange);
-    byId<HTMLInputElement>("op-install").addEventListener("input", onOpChange);
-    byId<HTMLInputElement>("op-corrosion").addEventListener("change", () => {
-      const el = byId<HTMLInputElement>("op-corrosion");
-      const mm = Number(el.value.trim().replace(",", "."));
-      if (!el.value.trim() || !Number.isFinite(mm) || mm < 0) {
-        this.toast("warn", "Corrosion allowance", "Enter the allowance in mm (0 or more).");
-        el.value = String(+((this.bundle.network.stressData?.corrosionAllowanceM ?? 0) * 1000).toFixed(2));
-        return;
-      }
-      const net = this.bundle.network;
-      const data = (net.stressData ??= {});
-      if (mm > 0) data.corrosionAllowanceM = mm / 1000;
-      else delete data.corrosionAllowanceM;
-      this.scheduleLiveResolve();
-    });
+    for (const id of ["op-temp","op-press","op-install","op-corrosion"]) {
+      const field = byId<HTMLInputElement>(id);
+      field.addEventListener("input", () => this.editDesignValue(field));
+      // Corrosion also supports the change-only path used by the workbench.
+      if (id === "op-corrosion") field.addEventListener("change", () => {
+        if (field.valueAsNumber / 1000 !== (this.bundle.network.stressData?.corrosionAllowanceM ?? 0)) this.editDesignValue(field);
+      });
+      field.addEventListener("blur", () => this.restoreDesignValue(field));
+      field.addEventListener("keydown", event => {
+        if (this.rejectedDesign?.field === field && event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          this.restoreDesignValue(field);
+        }
+      });
+    }
     byId<HTMLButtonElement>("btn-solve").addEventListener("click", () => {
       void this.resolveCurrentNetwork(true, true);
     });
@@ -1859,7 +1922,7 @@ class PipingWorkbenchApp {
       depth = 0;
       overlay.hidden = true;
       const file = e.dataTransfer?.files?.[0];
-      if (file) void this.importFile(file);
+      if (file && !document.querySelector("dialog[open]:not(#import-solve,#reducer-review)")) void this.importFile(file);
     });
   }
 
@@ -1877,6 +1940,16 @@ class PipingWorkbenchApp {
     if (tab !== "tool" || this.viewer.pressurePlayback) this.viewer.clearMode();
     this.setDrawingFocus(false);
     if (this.layout === "drawing") this.setLayout("split");
+    // Switch visible content before resetting scroll positions. Otherwise
+    // scrolling forces layout of the entire outgoing input table.
+    for (const id of DOCK_TABS) {
+      const active = id === tab;
+      const button = byId<HTMLButtonElement>(`tab-button-${id}`);
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-selected", String(active));
+      button.tabIndex = active ? 0 : -1;
+      byId(`tab-${id}`).hidden = !active;
+    }
     if (tab === "line" || tab === "supports") this.activateWorkspace("model");
     if (tab === "cases") this.activateWorkspace("analysis");
     if (tab === "results") this.activateWorkspace(this.resultGrid === "reports" && byId("app").dataset.stage === "deliverables" ? "deliverables" : "results");
@@ -1886,14 +1959,6 @@ class PipingWorkbenchApp {
     }
     this.dockTab = tab;
     if (tab !== "tool") this.lastDataTab = tab;
-    for (const id of DOCK_TABS) {
-      const active = id === tab;
-      const button = byId<HTMLButtonElement>(`tab-button-${id}`);
-      button.classList.toggle("active", active);
-      button.setAttribute("aria-selected", String(active));
-      button.tabIndex = active ? 0 : -1;
-      byId(`tab-${id}`).hidden = !active;
-    }
     if (tab === "line") this.revealLineSelection();
     if (tab === "results" && this.resultGrid === "pumps") this.selectReviewPump();
     this.renderReviewContext();
@@ -1910,7 +1975,7 @@ class PipingWorkbenchApp {
     byId("points-grid").hidden = grid !== "points";
   }
 
-  private switchResultGrid(grid: ResultGrid): void {
+  private switchResultGrid(grid: ResultGrid, openingTab = false): void {
     if (grid !== this.resultGrid) {
       this.returnRun = grid === "pumps" && this.dockTab === "results" && this.resultGrid === "stress"
         && this.selection?.kind === "edge" ? this.selection.id : undefined;
@@ -1929,19 +1994,23 @@ class PipingWorkbenchApp {
     byId("pump-result-grid").hidden = grid !== "pumps";
     byId("stress-context").hidden = grid !== "stress";
     byId("stress-verdict").hidden = grid !== "stress" || !byId("stress-verdict").textContent;
-    if (this.dockTab === "results" && grid !== "reports") this.activateWorkspace("results");
+    if (!openingTab && this.dockTab === "results" && grid !== "reports") this.activateWorkspace("results");
     if (grid === "pumps") {
       if (this.selection?.kind === "edge" && this.bundle.evaluation.stress.pumpChecks?.some(p => p.edgeId === this.selection?.id)) {
         byId("pump-result-grid").dataset.pump = String(this.selection.id);
       }
       this.renderPumps();
     }
-    byId("inspector-body").scrollTop = 0;
     byId("result-heading").textContent = grid === "hydraulics" ? "Hydraulic results" : grid === "pumps" ? "API 610 · Pump loads" : grid === "reports" ? "Reports" : "ASME B31.3 results";
-    this.setMode(grid === "hydraulics" ? "velocity" : grid === "pumps" ? "model" : "stress");
+    // When entering Results, switchTab applies both after hiding the outgoing
+    // grid. An earlier scroll reset would force layout of that grid as well.
+    if (!openingTab || this.dockTab === "results") {
+      byId("inspector-body").scrollTop = 0;
+      this.setMode(grid === "hydraulics" ? "velocity" : grid === "pumps" ? "model" : "stress");
+    }
     if (grid === "reports") this.renderReports();
     if (grid === "pumps" && this.dockTab === "results") this.selectReviewPump();
-    this.renderReviewContext();
+    if (!openingTab) this.renderReviewContext();
   }
 
   private selectReviewPump(): void {
@@ -1955,7 +2024,7 @@ class PipingWorkbenchApp {
   private renderReviewContext(): void {
     this.viewer.showNozzle();
     const panel = byId("review-context");
-    panel.hidden = true;
+    setReviewVisibility(panel, false);
     panel.replaceChildren();
     if (this.dockTab !== "results" || !["solved", "preview"].includes(this.solveState)) return;
     const { evaluation, network } = this.bundle;
@@ -2043,12 +2112,16 @@ class PipingWorkbenchApp {
       };
       panel.append(back);
     }
-    panel.hidden = false;
+    setReviewVisibility(panel, true);
   }
 
   private renderPumps(): void {
     if (this.resultGrid !== "pumps" || !["solved", "preview"].includes(this.solveState)) return;
-    renderPumpReview(byId("pump-result-grid"), this.bundle, this.units, id => this.framePump(id, "Connections"), () => openVerticalPump(downloadText));
+    const bundle = this.bundle;
+    renderPumpReview(byId("pump-result-grid"), bundle, this.units, id => this.framePump(id, "Connections"),
+      () => openVerticalPump(downloadText),
+      this.solveState === "solved" ? id => openVerticalModel(bundle, id, downloadText,
+        () => this.solveState === "solved" && this.bundle === bundle) : undefined);
   }
 
   private fitPiping(): void {
@@ -2067,7 +2140,7 @@ class PipingWorkbenchApp {
   }
 
   private showResults(grid: ResultGrid): void {
-    this.switchResultGrid(grid);
+    this.switchResultGrid(grid, true);
     this.switchTab("results");
   }
 
@@ -2095,10 +2168,15 @@ class PipingWorkbenchApp {
     if (restoreFocus) byId<HTMLButtonElement>(`tab-button-${this.lastDataTab}`).focus();
   }
 
-  private clearPreviousChecks(): void {
+  private reviewingHistory(): boolean {
+    return this.dockTab === "tool" && this.dockTool === "command" && !!document.getElementById("edit-history");
+  }
+
+  private clearPreviousChecks(keepHistory = false): void {
     this.inputIssues = [];
     byId("checks-results").replaceChildren();
     byId("model-check-results").hidden = true;
+    if (keepHistory && this.reviewingHistory()) return;
     if (this.dockTool === "command" || this.dockTool === "checks") this.closeDockTool(false);
   }
 
@@ -2146,7 +2224,8 @@ class PipingWorkbenchApp {
     if (engine.mode === "wasm") {
       txt.textContent = solveMs > 0 ? `Engine ready · solved in ${Math.round(solveMs)} ms` : "Engine ready";
     } else {
-      txt.textContent = "Engine offline · static results";
+      txt.textContent = this.bundle.evaluation.unlinkedPreview ? "Unlinked results · Recalculate"
+        : this.bundle.solvedBy ? "Saved calculation · Engine " + this.bundle.solvedBy.engine : "Engine offline · static results";
     }
   }
 
@@ -2187,7 +2266,7 @@ class PipingWorkbenchApp {
   // ── Engine Actions ────────────────────────────────────────────────
 
   private async loadExample(name: string): Promise<void> {
-    const revision = ++this.importRevision;
+    const revision = this.nextImport();
     try {
       const example = pressureExamples.find(sample=>sample.id===name);
       const braced = name === "industrial-station-braced";
@@ -2265,51 +2344,49 @@ class PipingWorkbenchApp {
 
   private importRevision = 0;
 
+  private importController?: AbortController;
+
+  private nextImport(): number {
+    this.importController?.abort();
+    document.querySelector<HTMLDialogElement>("#reducer-review[open]")?.close("cancel");
+    return ++this.importRevision;
+  }
+
   private async importFile(file: File): Promise<void> {
-    const revision = ++this.importRevision;
+    const revision = this.nextImport();
+    const controller = this.importController = new AbortController();
     try {
-      const content = await file.text();
-      if (revision === this.importRevision) await this.importContent(file.name, content, revision);
+      await this.importContent(file, controller.signal);
     } catch (err) {
-      this.toast("fail", "Import Error", err instanceof Error ? err.message : String(err));
+      if (controller.signal.aborted) return;
+      if (err instanceof Error && err.message === recordMismatch && engine.mode !== "wasm") {
+        const dialog = byId<HTMLDialogElement>("calculation-mismatch");
+        byId("mismatch-file").textContent = file.name;
+        dialog.showModal();
+      } else this.toast("fail", "Import Error", err instanceof Error ? err.message : String(err));
+    } finally {
+      if (revision === this.importRevision) this.importController = undefined;
     }
   }
 
-  private async importContent(name: string, content: string, revision: number): Promise<void> {
-    const ciiName = name.replace(/\.(xml|cii)$/i, "");
-    let res = await engine.importText(content, {ciiName});
-    if (revision !== this.importRevision) return;
+  private async importContent(file: File, signal: AbortSignal): Promise<void> {
+    const name = file.name;
+    const preview = engine.mode !== "wasm";
+    let res = await importProject(file, preview, signal);
+    if (!res || signal.aborted) return;
     if (res.reducerCandidates?.length) {
       const reducerElements = await reviewReducers(res.reducerCandidates);
-      if (!reducerElements || revision !== this.importRevision) return;
-      if (reducerElements.length) res = await engine.importText(content, {ciiName, reducerElements});
-      if (revision !== this.importRevision) return;
+      if (!reducerElements || signal.aborted) return;
+      if (reducerElements.length) res = await importProject(file, preview, signal, reducerElements);
+      if (!res || signal.aborted) return;
     }
-    try {
-      const saved = content.trimStart().startsWith("{") ? JSON.parse(content) : undefined;
-      this.reportInfo = parseReportInfo(saved?.reportInfo);
-      if (saved) {
-        const notes = importNotes(saved);
-        if (!res.bundle.teeConditionId && notes.teeConditionId && res.bundle.network.conditions.some(c => c.id === notes.teeConditionId)) {
-          res.bundle.teeConditionId = notes.teeConditionId;
-        }
-        if (notes.importWarnings) {
-          res.bundle.importFormat = notes.importFormat;
-          const previous = new Set(notes.importWarnings);
-          res.bundle.importWarnings = [...notes.importWarnings, ...res.warnings.filter(w => !previous.has(w))];
-          if (notes.importWarningRecords) {
-            res.bundle.importWarningRecords = [...notes.importWarningRecords, ...(res.bundle.importWarningRecords ?? [])];
-          }
-        }
-      }
-    } catch {
-      this.reportInfo = undefined;
-    }
+    this.reportInfo = res.reportInfo;
     this.selection = null;
     this.renderedEditorKey = "";
     this.updateExampleSelection();
     this.historyResetPending = true;
     this.loadBundle(res.bundle, false, res.solveError ? 0 : res.solveMs, false, res.solveError);
+    if (preview && res.bundle.solvedBy) this.previewSource = file;
     if (this.stressDraft || res.bundle.teeConditionId) {
       this.switchTab("issues");
       return;
@@ -2320,7 +2397,7 @@ class PipingWorkbenchApp {
       return;
     }
     const detail = `${name} (${res.bundle.network.edges.length} segs · ${Math.round(res.solveMs)} ms)`;
-    const xml = /\.xml$/i.test(name) || content.trimStart().startsWith("<");
+    const xml = /\.xml$/i.test(name) || res.xml;
     const title = `Imported ${res.format === "cii" && xml ? "CAESAR II XML" : res.format.toUpperCase()}`;
     const n = res.bundle.importWarnings?.length ?? res.warnings.length;
     this.toast(n > 0 ? "warn" : "ok", title, n > 0 ? `${detail}. ${n} import warning${n === 1 ? "" : "s"}: see Issues.` : detail);
@@ -2336,7 +2413,7 @@ class PipingWorkbenchApp {
       net.fluid = edit.fluid;
       if (condition) {
         condition.temperatureC = edit.temperatureC;
-        condition.pressurePa = edit.pressureBarGauge * 1e5;
+        if (edit.pressureBarGauge !== condition.pressurePa / 1e5) condition.pressurePa = edit.pressureBarGauge * 1e5;
       } else if (edit.fluid.propertyModel) {
         net.conditions.push({ id: "OPE1", name: "Operating", temperatureC: edit.temperatureC,
           pressurePa: edit.pressureBarGauge * 1e5, cycles: 7000 });
@@ -2349,26 +2426,98 @@ class PipingWorkbenchApp {
     }
   }
 
-  private syncInputsToOperatingCondition(): void {
+  private rejectedDesign?: { field:HTMLInputElement; solved:boolean };
+
+  private designText(field: HTMLInputElement): string {
     const net = this.bundle.network;
-    if (net.conditions.length === 0) {
-      net.conditions.push({
-        id: "OPE1",
-        name: "Operating",
-        temperatureC: 150,
-        pressurePa: 1_500_000,
-        cycles: 7000,
-      });
+    const first = net.conditions[0];
+    switch (field.id) {
+      case "op-temp": return first ? String(first.temperatureC) : "";
+      case "op-press": return first ? String(first.pressurePa / 1e5) : "";
+      case "op-install": return String(net.installTemperatureC);
+      default: return String((net.stressData?.corrosionAllowanceM ?? 0) * 1000);
     }
-    const t = byId<HTMLInputElement>("op-temp").valueAsNumber;
-    const pBar = byId<HTMLInputElement>("op-press").valueAsNumber;
-    const tInst = byId<HTMLInputElement>("op-install").valueAsNumber;
-    if (Number.isFinite(t)) net.conditions[0].temperatureC = t;
-    if (Number.isFinite(pBar) && pBar >= 0) net.conditions[0].pressurePa = pBar * 1e5;
-    if (Number.isFinite(tInst)) net.installTemperatureC = tInst;
   }
 
+  private clearDesignWarning(): void {
+    this.rejectedDesign?.field.removeAttribute("aria-invalid");
+    this.rejectedDesign?.field.removeAttribute("aria-describedby");
+    this.rejectedDesign = undefined;
+    byId("design-error").hidden = true;
+  }
+
+  private restoreDesignValue(field: HTMLInputElement): void {
+    const previous = this.rejectedDesign;
+    if (previous?.field !== field) return;
+    field.value = this.designText(field);
+    this.clearDesignWarning();
+    // No model edit took place. Avoid an expensive solve if the previous
+    // results still describe this exact revision.
+    if (previous.solved && this.history.current?.snapshot === snapshotNetwork(this.bundle.network)) {
+      this.setSolveState("solved");
+      this.renderReport();
+      this.renderCases();
+    } else {
+      this.scheduleLiveResolve();
+    }
+  }
+
+  private editDesignValue(field: HTMLInputElement): void {
+    if (field.readOnly) return;
+    const net = this.bundle.network;
+    const value = field.valueAsNumber;
+    const pressure = field.id === "op-press";
+    const allowance = field.id === "op-corrosion";
+    const valid = pressure ? validGaugePressure(value)
+      : allowance ? Number.isFinite(value) && (value === 0 || value / 1000 > 0)
+      : validTemperature(value);
+    if (!valid) {
+      const solved = this.rejectedDesign?.solved ?? this.solveState === "solved";
+      this.cancelPendingSolve();
+      this.rejectedDesign = {field, solved};
+      field.setAttribute("aria-invalid","true");
+      field.setAttribute("aria-describedby","design-error");
+      const message = byId("design-error");
+      const expected = pressure ? pressurePrompt : allowance ? "Enter 0 mm or more." : temperaturePrompt;
+      const previous = this.designText(field);
+      const unit = pressure ? " bar g" : allowance ? " mm" : " °C";
+      message.textContent = expected + " Press Esc or leave the field to restore " + (previous ? previous + unit : "the previous value") + ".";
+      message.hidden = false;
+      this.setSolveState("ready");
+      this.renderCases();
+      return;
+    }
+    this.clearDesignWarning();
+    // Preserve every other field at its original precision and unit.
+    if (allowance) {
+      if (value > 0) (net.stressData ??= {}).corrosionAllowanceM = value / 1000;
+      else if (net.stressData) delete net.stressData.corrosionAllowanceM;
+    } else if (field.id === "op-install") {
+      net.installTemperatureC = value;
+    } else {
+      if (!net.conditions.length) net.conditions.push({
+        id:"OPE1", name:"Operating", temperatureC:150, pressurePa:1_500_000, cycles:7000,
+      });
+      if (pressure) net.conditions[0].pressurePa = value * 1e5;
+      else net.conditions[0].temperatureC = value;
+    }
+    this.scheduleLiveResolve();
+    this.renderCases();
+  }
+
+  private async commitWorksheet(next: PipingNetwork, current: () => boolean): Promise<boolean> {
+    const result = await solveWorksheet(next);
+    if (!result) return false;
+    if (!current()) throw Error("Model changed. Reopen the worksheet.");
+    this.renderedEditorKey = "";
+    this.loadBundle(result.bundle, true, result.solveMs);
+    return true;
+  }
+
+  private calculation?: AbortController;
   private cancelPendingSolve(): void {
+    this.calculation?.abort();
+    this.calculation = undefined;
     this.solveGeneration++;
     if (this.solveTimer !== null) window.clearTimeout(this.solveTimer);
     this.solveTimer = null;
@@ -2379,38 +2528,49 @@ class PipingWorkbenchApp {
     this.clearPreviousChecks();
     this.setSolveState("ready");
     this.syncHistoryButtons();
-    this.solveTimer = window.setTimeout(() => {
+    const recalculate = () => {
+      if (this.importController) {
+        // A successful replacement cancels this timer. A cancelled import
+        // must still leave the original edit eligible for calculation.
+        this.solveTimer = window.setTimeout(recalculate, 220);
+        return;
+      }
       this.solveTimer = null;
       void this.resolveCurrentNetwork(true);
-    }, 220);
+    };
+    this.solveTimer = window.setTimeout(recalculate, 220);
   }
 
   private async resolveCurrentNetwork(preserveCamera: boolean, showResults = false): Promise<void> {
+    if (this.rejectedDesign) return;
     this.cancelPendingSolve();
     const generation = this.solveGeneration;
     const stale = () => generation !== this.solveGeneration;
-    this.clearPreviousChecks();
+    // A user can open the journal during the live edit debounce. It still
+    // describes the current unsolved input, including a rejected edit.
+    this.clearPreviousChecks(!showResults);
     this.setSolveState("solving");
     let applying = false;
     try {
-      // Only a structural draft accepted by WASM can advance draft history.
-      // Invalid edits and failed edits of solved models keep the last good save.
-      if (this.stressDraft) {
-        const draft = await engine.importText(JSON.stringify({
-          importFormat: "stress", network: toWasmNetwork(this.bundle.network),
-        }));
-        if (stale()) return;
-        if (draft.solveError) {
-          applying = true;
-          this.loadBundle(draft.bundle, preserveCamera, 0, true, draft.solveError);
-          return;
-        }
-      }
-      const res = await engine.evaluate(this.bundle.network);
+      const net = this.bundle.network;
+      const format = this.stressDraft ? "stress" : undefined;
+      const controller = this.calculation = new AbortController();
+      const res = largeModel(net) && engine.mode === "wasm"
+        ? await solveStoredInputs("edit",net,format,controller.signal)
+        : await engine.evaluateStored(net,format,true);
       if (stale()) return;
+      if (!res) {
+        this.setSolveState("ready");
+        this.syncHistoryButtons();
+        return;
+      }
+      // Read the active panel at completion. A user who moved to another
+      // tab during the solve should stay there.
+      const refreshHistory = !showResults && this.reviewingHistory();
       applying = true;
-      this.loadBundle(res.bundle, preserveCamera, res.solveMs);
-      if (showResults) this.showResults("stress");
+      this.loadBundle(res.bundle, preserveCamera, res.solveError ? 0 : res.solveMs, undefined, res.solveError);
+      if (refreshHistory) byId("btn-history").click();
+      if (showResults && !res.solveError) this.showResults("stress");
     } catch (err) {
       if (!applying && stale()) return;
       const message = err instanceof Error ? err.message : String(err);
@@ -2512,7 +2672,8 @@ class PipingWorkbenchApp {
       const pending = stress.unverifiedSifNodes;
       // The optimizer minimizes cost against the sustained stress only; spans, deflection and the
       // other load cases are checked afterwards. When that check fails, say so and offer the way back.
-      const verdict = this.rangeReviewOnly ? "requires independent operating range verification" : feasible
+      const verdict = this.rangeReviewOnly ? "requires independent operating range verification"
+        : !feasible && res.bundle.evaluation.designVerdict === "incomplete" ? designSummary(res.bundle.evaluation).text : feasible
         ? pending.length ? `review required: ${sifReview(pending).slice(0, -1)}` : "passes the full evaluation"
         : `fails the full evaluation (see Issues): the optimizer weighs sustained stress only, not spans or the other cases${passedBefore ? "; the line passed before, Undo restores it" : ""}`;
       this.toast(
@@ -2694,7 +2855,8 @@ class PipingWorkbenchApp {
 
   private get rangeReviewOnly(): boolean {
     const evaluation = this.bundle.evaluation;
-    return !evaluation.feasible && evaluation.designVerdict === "incomplete";
+    return !evaluation.evidenceIncomplete && !evaluation.feasible && evaluation.designVerdict === "incomplete"
+      && !!evaluation.issues?.some(i => i.source === "range" && i.severity === "fail");
   }
 
   private stressBadge(passed: boolean): string {
@@ -2979,6 +3141,9 @@ class PipingWorkbenchApp {
         <legend>Modal response · linear supports</legend>
         <label class="field"><span>Modes</span><input type="number" id="surge-modes" min="1" value="20" required /></label>
         <label class="field"><span>Damping (%)</span><input type="number" id="surge-damping" min="0" max="99.99" step="any" value="3" required /></label>
+        <label class="field"><span>Support probe</span>
+          <select id="surge-support-pick"><option value="">Add to probes…</option></select></label>
+        <label class="field field-check"><input type="checkbox" id="surge-record-reactions" /><span>Record support loads</span></label>
         <button type="button" class="btn" id="surge-add-device">Add viscous damper</button>
       </fieldset>
       <label class="field field-check"><input type="checkbox" id="surge-dlf-modal" /><span>DLF per leg from the piping modes</span></label>
@@ -3000,14 +3165,41 @@ class PipingWorkbenchApp {
     const probes = form.querySelector<HTMLInputElement>("#surge-probes")!;
     const probeIds = () => probes.value.split(/[,\s]+/).filter(Boolean)
       .map(token => /^\d+$/.test(token) ? Number(token) : NaN);
-    probes.oninput = () => {
+    const supportPick = form.querySelector<HTMLSelectElement>("#surge-support-pick")!;
+    const recordLoads = form.querySelector<HTMLInputElement>("#surge-record-reactions")!;
+    const supports = new Set<number>();
+    for (const node of network.nodes) {
+      const snubber = network.stressData?.snubbers?.[node.id]?.length;
+      if (node.support.kind === "free" && !snubber) continue;
+      supports.add(node.id);
+      const kind = node.support.kind === "free" ? "Snubber" : supportTypeLabel(node.support);
+      supportPick.add(new Option("N"+node.id+" · "+nodeName(node.id)+" · "+kind, String(node.id)));
+    }
+    recordLoads.disabled = !supports.size;
+    const validateProbes = () => {
       const ids = probeIds();
       const valid = ids.length <= 3 && new Set(ids).size === ids.length
         && ids.every(id => Number.isSafeInteger(id) && network.nodes.some(node => node.id === id));
-      probes.setCustomValidity(valid ? "" : "Enter up to three different node IDs from this model.");
+      const needSupport = history.checked && recordLoads.checked && !ids.some(id => supports.has(id));
+      probes.setCustomValidity(!valid ? "Enter up to three different node IDs from this model." :
+        needSupport ? "Choose a support probe or enter a support node ID." : "");
+      supportPick.disabled = !supports.size || !valid || ids.length >= 3;
+      supportPick.options[0].text = !supports.size ? "No supports" : !valid ? "Check probe IDs" :
+        ids.length >= 3 ? "3 probes selected" : "Add to probes…";
+      for (const opt of supportPick.options) if (opt.value) opt.disabled=ids.includes(Number(opt.value));
     };
+    supportPick.onchange = () => {
+      if (!supportPick.value) return;
+      probes.value = [...probeIds(),Number(supportPick.value)].join(", ");
+      recordLoads.checked = true;
+      supportPick.value = "";
+      validateProbes();
+    };
+    probes.oninput = recordLoads.onchange = validateProbes;
+    validateProbes();
     history.onchange = () => {
       dynamics.hidden = dynamics.disabled = !history.checked;
+      validateProbes();
       reaches.placeholder = history.checked ? "16" : "4";
     };
     const addDevice = dynamics.querySelector<HTMLButtonElement>("#surge-add-device")!;
@@ -3111,21 +3303,26 @@ class PipingWorkbenchApp {
       const trace = captured
         ? surgeTrace(captured, network.conditions[0]?.id ?? "DEFAULT", event)
         : undefined;
+      const supportIds = history.checked && recordLoads.checked ? probeIds().filter(id => supports.has(id)) : [];
       const dynamic = history.checked ? { ...stress, timeHistory: true, recordProbeMotion: true,
+        ...(supportIds.length ? { recordSupportHistory:true } : {}),
         modes: value("modes"), damping: value("damping") / 100, dampers } : undefined;
+      const submission = dynamic ? captureSurgeSettings(event, options, dynamic, supportIds) : undefined;
       const request = engine.analyzeSurge(network, event, options,
         dynamic ?? (modalInput.checked || dlf > 0 ? stress : undefined));
       Promise.all([trace, request])
         .then(([trace, data]) => {
           if (generation !== surgeGeneration || !results.isConnected) return;
-          renderSurge(results, data, nodeName, trace, downloadText);
+          const run = submission && resolveSurgeRun(submission, data);
+          renderSurge(results, data, nodeName, trace, downloadText, run);
           if (captured && dynamic) offerRefinement(results, data, dynamic.modes,
             () => engine.analyzeSurge(JSON.parse(captured), event, options, { ...dynamic, modes: 2 * dynamic.modes }));
-          if (captured && dynamic && trace) offerTimeGrid(results, data, Number(options.minReaches),
+          if (captured && dynamic && trace && run) offerTimeGrid(results, data, Number(options.minReaches),
             minReaches => engine.analyzeSurge(JSON.parse(captured), event, { ...options, minReaches }, dynamic),
             report => downloadText("time-grid.json", JSON.stringify({
-              ...report, original: trace, settings: { event, options, stress: dynamic }
+              ...report, original: trace, settings: run.settings
             }, null, 2), "application/json"));
+          if (trace && captured && supportIds.length) offerSupportHistory(results,data,trace,supportIds,nodeName,downloadText,captured);
           waveControls(results, data, this.viewer, network, downloadText, () => {
             if (this.layout === "table") this.setLayout("split");
             this.viewer.move.close();
@@ -3405,8 +3602,10 @@ class PipingWorkbenchApp {
       }
     }
     byId("structure-demo").hidden = !bundle.network.nodes.some(n => n.name === "RACK_MID");
+    this.strokeReview.reset(bundle, this.historyResetPending);
     this.scheduledVessels.clear();
     byId<HTMLFormElement>("nozzle-assign").reset();
+    this.previewSource = undefined;
     this.bundle = bundle;
     this.runs.setNetwork(bundle.network);
     this.setGroupPicking(false);
@@ -3460,6 +3659,9 @@ class PipingWorkbenchApp {
       this.recordHistory(restoringHistory, saved);
       return;
     }
+    // Never apply the previous bundle's cases to a new solve. rebuildCases()
+    // below will paint the current reactions and checks once.
+    this.caseSet = { basic: [], cases: [] };
     this.setSolveState(engine.mode === "wasm" ? "solved" : "preview");
     this.renderCertificates();
     this.renderInputGrids();
@@ -3480,10 +3682,12 @@ class PipingWorkbenchApp {
     byId("autosave-reason").textContent = "Browser storage is full or unavailable. Use Save to download your work.";
   }
 
-  private protectAutosave(raw: string): void {
+  private protectAutosave(raw: string, stopped: boolean): void {
     this.autosavePaused = true;
     byId("autosave-warning").hidden = false;
-    byId("autosave-reason").textContent = "Could not restore the previous model. The original is intact. Use Save for new work.";
+    byId("autosave-reason").textContent = stopped
+      ? "Recovery stopped. Your original is intact. Reload to retry or download it now."
+      : "Could not restore the previous model. The original is intact. Use Save for new work.";
     const download = byId("download-recovery");
     const resume = byId("resume-autosave");
     download.hidden = resume.hidden = false;
@@ -3565,11 +3769,12 @@ class PipingWorkbenchApp {
       snapshotNetwork(this.bundle.network) !== original;
     try {
       const network = JSON.parse(target.snapshot);
-      const res = target.state === "geometry"
-        ? await engine.importText(JSON.stringify({ importFormat: target.notes.importFormat, network: toWasmNetwork(network) }))
-        : await engine.evaluate(network);
-      if (stale()) return;
-      const problem = "solveError" in res && typeof res.solveError === "string" ? res.solveError : undefined;
+      const format = target.state === "geometry" ? target.notes.importFormat : undefined;
+      const res = largeModel(network)
+        ? await solveStoredInputs("revision",network,format)
+        : await engine.evaluateStored(network,format);
+      if (!res || stale()) return;
+      const problem = res.solveError;
       if (snapshotNetwork(res.bundle.network) !== target.snapshot || Boolean(problem) !== (target.state === "geometry")) {
         throw new Error("The engine could not reproduce the saved inputs and solve state.");
       }
@@ -3578,7 +3783,7 @@ class PipingWorkbenchApp {
         else this.history.redo();
       }
       const message = dirty ? "Unsolved edit" : direction < 0 ? current.label : target.label;
-      const reviewing = !!document.getElementById("edit-history");
+      const reviewing = this.reviewingHistory();
       this.renderedEditorKey = "";
       this.loadBundle(res.bundle, true, problem ? 0 : res.solveMs, true, problem, true);
       if (reviewing) byId("btn-history").click();
@@ -3590,17 +3795,15 @@ class PipingWorkbenchApp {
 
   private syncOperatingInputs(): void {
     const net = this.bundle.network;
-    const cond = net.conditions[0];
     byId<HTMLElement>("network-title").textContent = net.name;
     document.title = net.name + " · Stabileo Piping";
-    const tEl = byId<HTMLInputElement>("op-temp");
-    const pEl = byId<HTMLInputElement>("op-press");
-    const iEl = byId<HTMLInputElement>("op-install");
-    if (document.activeElement !== tEl) tEl.value = cond ? String(cond.temperatureC) : "";
-    if (document.activeElement !== pEl) pEl.value = cond ? String(cond.pressurePa / 1e5) : "";
-    if (document.activeElement !== iEl) iEl.value = String(net.installTemperatureC);
-    const cEl = byId<HTMLInputElement>("op-corrosion");
-    if (document.activeElement !== cEl) cEl.value = String(+((net.stressData?.corrosionAllowanceM ?? 0) * 1000).toFixed(2));
+    this.clearDesignWarning();
+    for (const id of ["op-temp","op-press","op-install","op-corrosion"]) {
+      const field = byId<HTMLInputElement>(id);
+      field.readOnly = engine.mode !== "wasm";
+      const text = this.designText(field);
+      if (document.activeElement !== field || field.valueAsNumber !== Number(text)) field.value = text;
+    }
   }
 
   private setSolveState(state: SolveState, problem?: string): void {
@@ -3624,7 +3827,7 @@ class PipingWorkbenchApp {
       ...missingHeadIssues(this.bundle.network), ...importIssues(this.bundle),
     ] : [];
     const hasIssues = [...issues, ...this.inputIssues].some((issue) => issue.severity !== "info");
-    const label = {
+    let label = {
       loading: "Loading…", ready: "Ready to solve", solving: "Solving…",
       solved: hasIssues ? "Issues" : "Solved", failed: "Issues", preview: "Static preview",
     }[state];
@@ -3633,6 +3836,11 @@ class PipingWorkbenchApp {
     chip.disabled = state === "loading" || state === "solving" || state === "preview" || (state === "solved" && !hasIssues);
     chip.title = state === "failed" ? "Open solve error" : state === "ready" ? "Solve current line"
       : state === "solved" && hasIssues ? "Open issues" : "";
+    if (state === "ready" && this.rejectedDesign) {
+      chip.disabled = true;
+      label = "Check design input";
+      chip.title = label;
+    }
     const geometryOnly = state === "failed" && (this.bundle.importFormat === "pcf" || this.bundle.importFormat === "cii" || this.bundle.importFormat === "stress");
     const canReview = geometryOnly && engine.mode === "wasm" && (this.bundle.importFormat === "stress"
       ? this.stressDraft === "validated"
@@ -3647,15 +3855,22 @@ class PipingWorkbenchApp {
       byId("engine-status-text").textContent = "Geometry only · no coupled results";
     }
     for (const id of ["btn-report-csv", "btn-report-csv-all", "btn-report-print"]) byId<HTMLButtonElement>(id).disabled = !hasResults;
-    byId<HTMLButtonElement>("btn-solve").disabled = state === "solving" || state === "loading";
+    byId<HTMLButtonElement>("btn-solve").disabled = !!this.rejectedDesign || state === "solving" || state === "loading";
     for (const id of ["btn-export-md", "btn-export-html", "btn-dl-md-2", "btn-dl-html-2", "btn-copy-md"]) {
       byId<HTMLButtonElement>(id).disabled = !hasResults || !this.bundle.report;
+    }
+    if (state === "preview") {
+      for (const id of ["btn-export-html", "btn-dl-html-2"]) byId<HTMLButtonElement>(id).disabled = true;
+      const html = document.querySelector<HTMLButtonElement>('[data-invoke="btn-export-html"]');
+      if (html) html.disabled = true;
     }
     byId<HTMLButtonElement>("btn-export-offline").disabled = state !== "solved";
     byId<HTMLButtonElement>("btn-review-comments").disabled = state !== "solved";
     if (state !== "solved" && byId("command-result").querySelector(".review-comments")) this.closeDockTool(false);
     if (!hasResults) {
       byId("report-preview").textContent = "Solve the current model to view its report.";
+      byId("hanger-stroke").hidden = true;
+      byId("hanger-stroke").replaceChildren();
       byId("report-body").replaceChildren();
       byId("print-root").replaceChildren();
       byId("nozzle-assign").hidden = true;
@@ -3744,7 +3959,22 @@ class PipingWorkbenchApp {
     }
   }
 
+  private renderedLine?: string;
+
   private renderLineGrid(): void {
+    // A repeated solve changes results but often leaves every input unchanged.
+    // The two large editable tables depend only on the stored network.
+    const key = largeModel(this.bundle.network) ? snapshotNetwork(this.bundle.network) : undefined;
+    if (!key || this.renderedLine !== key) {
+      this.renderedLine = undefined;
+      this.renderGeometryTables();
+      this.renderedLine = key;
+    }
+    this.renderSupportGrid();
+    this.renderCases();
+  }
+
+  private renderGeometryTables(): void {
     const { network } = this.bundle;
     const nodes = new Map(network.nodes.map((node) => [node.id, node]));
     const num = (value: number | undefined, digits = 2) => value?.toFixed(digits) ?? "—";
@@ -3756,13 +3986,15 @@ class PipingWorkbenchApp {
       const offsets = start && end ? end.position.map((value, i) => {
         const v = value - start.position[i];
         return `<td class="num"><input class="cell-input" type="text" inputmode="decimal" spellcheck="false" data-edit="${"xyz"[i]}" data-edge="${edge.id}"
-          value="${(Math.abs(v) < 5e-4 ? 0 : v).toFixed(3)}" aria-label="Δ${"XYZ"[i]} of E${edge.id} (m)" /></td>`;
+          value="${inputNumber(v, 3)}" aria-label="Δ${"XYZ"[i]} of E${edge.id} (m)" /></td>`;
       }).join("") : numCell(undefined).repeat(3);
       const bend = edge.kind.kind === "pipe" ? edge.kind.bendRadiusM : undefined;
-      const dnSelect = `<select class="cell-input" data-edit="dn" data-edge="${edge.id}" aria-label="DN of E${edge.id}">${
+      const lock = network.stressData?.inlineComponents?.[edge.id]
+        ? 'disabled title="Size locked by a recorded inline component."' : "";
+      const dnSelect = `<select class="cell-input" ${lock} data-edit="dn" data-edge="${edge.id}" aria-label="DN of E${edge.id}">${
         [...new Set<number>([...STANDARD_DNS, edge.kind.dn])].sort((a, b) => a - b)
           .map((d) => `<option value="${d}"${d === edge.kind.dn ? " selected" : ""}>${d}</option>`).join("")}</select>`;
-      const schSelect = `<select class="cell-input" data-edit="sch" data-edge="${edge.id}" aria-label="Schedule of E${edge.id}">${
+      const schSelect = `<select class="cell-input" ${lock} data-edit="sch" data-edge="${edge.id}" aria-label="Schedule of E${edge.id}">${
         [...new Set<string>([...STANDARD_SCHEDULES, edge.kind.schedule])]
           .map((s) => `<option value="${escapeHtml(s)}"${s === edge.kind.schedule ? " selected" : ""}>${escapeHtml(s)}</option>`).join("")}</select>`;
       return `<tr class="clickable" data-select-edge="${edge.id}">
@@ -3775,12 +4007,16 @@ class PipingWorkbenchApp {
       <td>${this.rowButton(`N${node.id}`)}</td><td><input class="cell-input" type="text" spellcheck="false" data-point-name="${node.id}"
         value="${escapeHtml(node.name ?? "")}" aria-label="Tag of N${node.id}" /></td>
       ${node.position.map((v, i) => `<td class="num"><input class="cell-input" type="text" inputmode="decimal" spellcheck="false"
-        data-point="${node.id}" data-axis="${i}" value="${(Math.abs(v) < 5e-4 ? 0 : v).toFixed(3)}" aria-label="${"XYZ"[i]} of N${node.id} (m)" /></td>`).join("")}
+        data-point="${node.id}" data-axis="${i}" value="${inputNumber(v, 3)}" aria-label="${"XYZ"[i]} of N${node.id} (m)" /></td>`).join("")}
       <td>${escapeHtml(supportLabel(node.support))}</td>
       <td>${escapeHtml([...formatLoadComponents(node.externalLoadKn),
-        ...(node.imposedDisplacementM ?? []).map((v, k) => (v ? `D${"XYZ"[k]} ${+(v * 1000).toFixed(1)} mm` : "")).filter(Boolean)]
+        ...(node.imposedDisplacementM ?? []).map((v, k) => (v ? `D${"XYZ"[k]} ${v * 1000} mm` : "")).filter(Boolean)]
         .join(" · ") || "—")}</td></tr>`),
     7, "No points in this line.");
+  }
+
+  private renderSupportGrid(): void {
+    const { network } = this.bundle;
     const restraints = network.nodes.filter((node) => node.support.kind !== "free");
     // Tag, type, gap, friction and rate are edited in place, like the Line tables.
     const supInput = (node: PipingNode, field: string, value: number | string, label: string, numeric = true) =>
@@ -3793,16 +4029,29 @@ class PipingWorkbenchApp {
         ? `<select class="cell-input" data-sup-node="${node.id}" data-sup="kind" aria-label="Support type of N${node.id}">${
           kinds.map(([k, label]) => `<option value="${k}"${k === s.kind ? " selected" : ""}>${label}</option>`).join("")}</select>`
         : escapeHtml(supportLabel(s));
-      const gap = s.kind === "guide" || s.kind === "lineStop" ? supInput(node, "gap", ((s.clearanceM ?? 0) * 1000).toFixed(1), "Gap (mm)") : "—";
-      const friction = s.kind === "rest" || s.kind === "guide" || s.kind === "lineStop" ? supInput(node, "friction", (s.friction ?? 0.3).toFixed(2), "Friction") : "—";
-      const rate = s.kind === "spring" ? supInput(node, "rate", +s.rateKnM.toFixed(1), "Rate (kN/m)")
+      const gap = s.kind === "guide" || s.kind === "lineStop" ? supInput(node, "gap", inputNumber((s.clearanceM ?? 0) * 1000, 1), "Gap (mm)") : "—";
+      const friction = s.kind === "rest" || s.kind === "guide" || s.kind === "lineStop" ? supInput(node, "friction", inputNumber(s.friction ?? 0, 2), "Friction") : "—";
+      const rate = s.kind === "spring" ? supInput(node, "rate", s.rateKnM, "Rate (kN/m)")
         : s.kind === "lineStop" ? supInput(node, "axial", network.stressData?.lineStopStiffnessKnM?.[node.id] ?? "", "Axial stiffness (kN/m)")
         : "—";
       return `<tr class="clickable" data-select-node="${node.id}"><td>${this.rowButton(`N${node.id}`)}</td>
         <td>${supInput(node, "name", node.name ?? "", "Tag", false)}</td><td>${kindCell}</td>
         <td class="num">${gap}</td><td class="num">${friction}</td><td class="num">${rate}</td></tr>`;
     }), 6, "No supports in this line.");
-    this.renderCases();
+  }
+
+  private changeSupport(node: PipingNode, value: string): boolean {
+    const net = this.bundle.network;
+    try {
+      const next = inlineSupport(net, node, value);
+      if (node.support.kind === "lineStop" && next.kind !== "lineStop") setStopRate(net, node.id, "");
+      node.support = next;
+      return true;
+    } catch (error) {
+      this.toast("warn", `N${node.id}`, error instanceof Error ? error.message : String(error));
+      this.renderInputGrids();
+      return false;
+    }
   }
 
   private editSupportCell(el: HTMLInputElement | HTMLSelectElement): void {
@@ -3813,16 +4062,15 @@ class PipingWorkbenchApp {
     if (field === "name") {
       node.name = el.value.trim() || undefined;
     } else if (field === "kind") {
-      const friction = "friction" in s && s.friction !== undefined ? s.friction : 0.3;
-      if (s.kind === "lineStop" && el.value !== s.kind) setStopRate(this.bundle.network,node.id,"");
-      node.support = buildSupport(el.value, el.value === "spring" ? 100 : friction);
+      if (!this.changeSupport(node, el.value)) return;
       if (el.value === "free") this.toast("ok", "Support removed", `N${node.id} is now a free point.`);
     } else if (field === "axial") {
       try { setStopRate(this.bundle.network,node.id,el.value); }
       catch (error) { this.toast("warn","Line stop",String(error)); this.renderInputGrids(); return; }
     } else {
-      const value = Number(el.value.trim().replace(",", "."));
-      if (!el.value.trim() || !Number.isFinite(value) || value < 0 || (field === "rate" && value <= 0)) {
+      const value = editNumber(el.value);
+      if (value === undefined || value < 0 || (field === "rate" && value <= 0) ||
+          (field === "gap" && value > 0 && value / 1000 === 0)) {
         this.toast("warn", "Supports", field === "gap" ? "Enter the gap in mm (0 or more)." : field === "rate" ? "Enter a spring rate above 0 kN/m." : "Enter a friction coefficient of 0 or more.");
         this.renderInputGrids();
         return;
@@ -3868,16 +4116,16 @@ class PipingWorkbenchApp {
     if (field === "name") {
       if (!raw) return this.renderCases();
       condition.name = input.value.trim();
-    } else if (field === "t" && raw && Number.isFinite(value) && value > -273.15) {
+    } else if (field === "t" && raw && validTemperature(value)) {
       condition.temperatureC = value;
-    } else if (field === "p" && raw && Number.isFinite(value) && value >= -1.01325) {
+    } else if (field === "p" && raw && validGaugePressure(value)) {
       condition.pressurePa = value * 1e5;
-    } else if (field === "n" && (!raw || (Number.isInteger(value) && value > 0))) {
+    } else if (field === "n" && (!raw || (Number.isSafeInteger(value) && value > 0))) {
       if (raw) condition.cycles = value;
       else delete condition.cycles;
     } else {
       this.toast("warn", "Operating conditions", field === "n" ? "Cycles must be a whole number above zero, or empty for the code default."
-        : field === "p" ? "Enter a gauge pressure in bar, not below full vacuum (−1.013 bar g)." : "Enter a temperature in °C.");
+        : field === "p" ? pressurePrompt : temperaturePrompt);
       return this.renderCases();
     }
     if (field !== "name") this.scheduleLiveResolve();
@@ -3959,7 +4207,8 @@ class PipingWorkbenchApp {
     const jump = byId<HTMLButtonElement>("governing-case");
     const worst = this.caseSet.cases.find(c => (c.type === "EXP" || c.type === "SUS") &&
       c.stresses?.some(e => Math.abs(e.ratio - stress.maxRatio) < 1e-9));
-    jump.hidden = stress.maxRatio <= 1 || (!envelope && !!worst && worst.key === active?.key) || (envelope && !worst);
+    const design = designSummary(this.bundle.evaluation);
+    jump.hidden = (stress.maxRatio <= 1 && design.check?.basis !== "estimate") || (!envelope && !!worst && worst.key === active?.key) || (envelope && !worst);
     jump.textContent = `${worst ? `${worst.name} ${worst.type}` : "Envelope"} · ${ratio(stress.maxRatio)} →`;
     jump.onclick = () => {
       document.querySelector<HTMLButtonElement>('[data-stress-filter="all"]')?.click();
@@ -3971,16 +4220,32 @@ class PipingWorkbenchApp {
     const pumps = (stress.pumpChecks ?? []).filter(p => p.passed !== true);
     const approval = (stress.pumpChecks ?? []).filter(p => p.requiresPurchaserApproval);
     const pending = stress.unverifiedSifNodes;
-    const notes = [this.solveState === "preview" ? "Static preview" : "", !stress.converged ? "Solver not converged" : "",
+    const warning = baseResultWarning(this.bundle.evaluation);
+    const notes = [this.solveState === "preview" ? "Static preview" : "", warning, design.reason,
       pumps.length ? `API 610: ${pumps.map(p => p.label).join(", ")} — see Pump loads` : "",
       approval.length ? "API 610 purchaser approval required for " + approval.map(p=>p.label).join(", ") : "",
-      pending.length ? `${this.rangeReviewOnly ? "INCOMPLETE" : stressVerdict(stress.pass, pending)}: ${sifReview(pending)}` : "",
+      pending.length ? `${this.rangeReviewOnly || warning ? "INCOMPLETE" : stressVerdict(stress.pass, pending)}: ${sifReview(pending)}` : "",
       stress.elements.some(e => !e.pressureThicknessOk) ? "Wall thickness flagged" : "",
       stress.elements.some(e => e.temperatureWithinLimits === false) ? "Temperature outside material limits" : "",
-      this.rangeReviewOnly ? "INCOMPLETE · verify operating range" : !stress.pass && stress.maxRatio <= 1 && !pumps.length ? "Stress check failed · see Issues" : ""].filter(Boolean);
-    verdict.hidden = this.resultGrid !== "stress" || !notes.length;
-    verdict.textContent = notes.length ? `Line checks · ${notes.join(" · ")}` : "";
-    verdict.dataset.tone = this.rangeReviewOnly ? "warn" : !stress.pass ? "fail" : pending.length || approval.length ? "warn" : "neutral";
+    ].filter(Boolean);
+    const { designVerdict } = this.bundle.evaluation;
+    verdict.hidden = this.resultGrid !== "stress" || (designVerdict === "pass" && !notes.length);
+    verdict.replaceChildren();
+    if (designVerdict !== "pass" || notes.length) {
+      const note = document.createElement("span");
+      const label = document.createElement("strong");
+      label.textContent = design.label;
+      note.append(label, notes.length ? " · " + notes.join(" · ") : "");
+      verdict.append(note);
+      if (designVerdict !== "pass" && collectIssues(this.bundle).length) {
+        const review = document.createElement("button");
+        review.type = "button";
+        review.textContent = "Review issues →";
+        review.onclick = () => this.openFindings();
+        verdict.append(review);
+      }
+    }
+    verdict.dataset.tone = designVerdict === "fail" ? "fail" : designVerdict === "incomplete" || approval.length ? "warn" : "neutral";
     this.setGridRows("stress-summary", governing.map((item) => `<tr class="clickable" data-select-edge="${item.id}">
       <td>${item.name}</td><td>${this.rowButton(`E${item.id}`, edgeNames.get(item.id) || undefined)}</td>
       <td class="num"><span class="ratio-value"><span class="swatch" style="background:${stressRatioColor(item.ratio)}"></span>${ratio(item.ratio)}</span></td></tr>`),
@@ -4110,12 +4375,12 @@ class PipingWorkbenchApp {
       this.renderReports();
     });
     byId<HTMLButtonElement>("btn-report-csv").addEventListener("click", () => {
-      const tables = buildReport(this.reportId, this.bundle, this.caseSet, this.units, this.reportCaseKeys(), this.currentSupportSheets(), this.scheduledVessels);
+      const tables = buildReport(this.reportId, this.bundle, this.caseSet, this.units, this.reportCaseKeys(), this.currentSupportSheets(), this.scheduledVessels, this.strokeReview.limits);
       downloadText(`${slugify(this.bundle.network.name)}-${this.reportId}.csv`, tablesToCsv(tables), "text/csv;charset=utf-8");
     });
     byId<HTMLButtonElement>("btn-report-csv-all").addEventListener("click", () => {
       const keys = this.caseSet.cases.map((c) => c.key);
-      const tables = REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys, this.currentSupportSheets(), this.scheduledVessels));
+      const tables = REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys, this.currentSupportSheets(), this.scheduledVessels, this.strokeReview.limits));
       downloadText(`${slugify(this.bundle.network.name)}-stress-report.csv`, tablesToCsv(tables), "text/csv;charset=utf-8");
     });
     byId("nozzle-assign").addEventListener("submit", event => {
@@ -4139,6 +4404,7 @@ class PipingWorkbenchApp {
           this.viewer.setIsolation(null);
           this.syncIsolation();
         }
+        if (isEdge && target.dataset.pressureCase) this.selectCase(target.dataset.pressureCase);
         this.handleSelect({kind: isEdge ? "edge" : "node", id}, true);
         if (isEdge) this.viewer.focusEdge(id);
         else this.viewer.focusNode(id);
@@ -4177,7 +4443,9 @@ class PipingWorkbenchApp {
       const state = this.currentSupportSheets();
       if (!state || !this.stabileoReady(state)) return;
       state.sheets.forEach((sheet, i) => {
-        const name = `${slug}-support-loads-${slugify(sheet.conditionId)}`;
+        // Distinct condition IDs can normalize to the same file name.
+        const prefix = state.sheets.length > 1 ? String(i + 1).padStart(2, "0") + "-" : "";
+        const name = `${slug}-support-loads-${prefix}${slugify(sheet.conditionId)}`;
         const e = state?.exports?.[i];
         const fragment = e?.fragment ?? sheet.stabileoFragment;
         if (fragment) downloadText(`${name}.stabileo.txt`, fragment, "text/plain;charset=utf-8");
@@ -4231,7 +4499,9 @@ class PipingWorkbenchApp {
     byId<HTMLButtonElement>("btn-report-sheet-json").addEventListener("click", () => {
       const sheets = this.currentSupportSheets()?.sheets ?? [];
       if (!sheets.length) return;
-      const body = sheets.length === 1 ? sheets[0] : sheets;
+      // A plant sheet never carries the unplaced code cached by the solver.
+      const plant = sheets.map(({ stabileoFragment: _fragment, ...sheet }) => sheet);
+      const body = plant.length === 1 ? plant[0] : plant;
       downloadText(`${slugify(this.bundle.network.name)}-support-loads.json`, JSON.stringify(body, null, 2), "application/json");
     });
     byId<HTMLButtonElement>("btn-report-print").addEventListener("click", () => this.printReports());
@@ -4550,6 +4820,7 @@ class PipingWorkbenchApp {
       const spec = `DN${kind.dn} · Sch ${kind.schedule}`;
       sections.set(spec, (sections.get(spec) ?? 0) + 1);
     }
+    const design = ready && this.bundle.evaluation.designVerdict !== "pass" ? designSummary(this.bundle.evaluation) : undefined;
     const critical = this.scope === "case" && lc ? caseGoverning(lc) : undefined;
     const elements = this.bundle.evaluation.stress.elements;
     const envelope = ready ? elements.reduce<(typeof elements)[number] | undefined>(
@@ -4577,13 +4848,14 @@ class PipingWorkbenchApp {
         <button id="focus-critical" title="Locate governing run" class="critical-run ${peak.ratio>1?"over":""}">
         <span>E${peak.edgeId} · Focus run</span><strong>${(peak.ratio*100).toFixed(1)}%</strong>
         <i style="width:${Math.min(100,Math.max(0,peak.ratio*100))}%"></i></button>` : ""}
+      ${design ? `<button type="button" class="all-findings" title="${escapeHtml(design.reason)}">${design.label} · Review issues →</button>` : ""}
       ${approval.length ? `<h3>Purchaser approval required</h3>${approval.map(p => `<button class="finding" data-pump data-focus-edge="${p.edgeId ?? ""}"><b>API 610</b><span>${escapeHtml(p.label)}</span><strong>Annex F</strong></button>`).join("")}` : ""}
       ${failed.length || pumps.length ? `<h3>Failed checks · envelope</h3>
       ${failed.slice(0,4).map(e => `<button class="finding" data-focus-edge="${e.edgeId}"><b>E${e.edgeId}</b><span>${e.temperatureWithinLimits === false ? "Temperature" : !e.pressureThicknessOk ? "Wall thickness" : e.expansionRatio > e.sustainedRatio ? "Expansion" : "Sustained"}</span><strong>${e.governingRatio > 1 ? `${(e.governingRatio*100).toFixed(1)}%` : "FAIL"}</strong></button>`).join("")}
       ${pumps.slice(0,4).map(p => `<button class="finding" data-pump data-focus-edge="${p.edgeId ?? ""}"><b>API 610</b><span>${escapeHtml(p.label)}</span><strong>FAIL</strong></button>`).join("")}
-      <button class="all-findings">Review all issues →</button>` : ""}
+      ${design ? "" : '<button class="all-findings">Review all issues →</button>'}` : ""}
       ${sections.size > 1 ? `<h3>Pipe specifications</h3><dl>${Array.from(sections, ([spec,n]) => row(spec, String(n))).join("")}</dl>` : ""}`;
-    overview.querySelector(".all-findings")?.addEventListener("click", () => this.switchTab("issues"));
+    overview.querySelector(".all-findings")?.addEventListener("click", () => this.openFindings());
     for (const btn of overview.querySelectorAll<HTMLButtonElement>("[data-focus-edge]")) {
       btn.onclick = () => {
         if (!btn.dataset.focusEdge) return this.switchTab("issues");
@@ -5040,8 +5312,10 @@ class PipingWorkbenchApp {
 
   private stabileoReady(state?: SupportSheets): boolean {
     if (!state?.sheets.length || this.readingLoadModel || !this.validStabileoPlacement() || state.exportStatus) return false;
+    const plain = this.stabileoOptions() === null;
     return state.sheets.every((sheet, i) => sheet.converged && sheet.initialStiffnessOnly === false && !sheet.transferIssue &&
-      (this.stabileoOptions() === null ? !!sheet.stabileoFragment : !!state.exports?.[i]?.fragment));
+      (plain ? !!sheet.stabileoFragment : !!state.exports?.[i]?.fragment &&
+        (!this.stabileoModel || !!state.exports[i].mergedModel?.trim())));
   }
 
   private invalidateStabileoExports(): void {
@@ -5068,6 +5342,8 @@ class PipingWorkbenchApp {
     void (async () => {
       if (blocked) {
         state.exportStatus = "Stabileo export unavailable. " + (blocked.transferIssue ?? "Review support loads.");
+      } else if (options?.structuralModel !== undefined && !options.structuralModel.trim()) {
+        state.exportStatus = "The structural model is empty. Load another file or clear the destination.";
       } else if (!options) {
         state.exports = undefined;
         state.exportStatus = undefined;
@@ -5075,7 +5351,9 @@ class PipingWorkbenchApp {
         try {
           const exports = [];
           for (const sheet of sheets) exports.push(await engine.exportStabileoLoads(sheet, options));
-          if(revision!==this.exportRevision) return;
+          if (revision !== this.exportRevision) return;
+          if (options.structuralModel !== undefined && exports.some(e => !e.mergedModel?.trim()))
+            throw new Error("No merged model was returned. Check the destination.");
           state.exports = exports;
           state.exportStatus = undefined;
         } catch (err) {
@@ -5116,6 +5394,15 @@ class PipingWorkbenchApp {
           const sheet = await engine.supportLoadSheet(bundle.network, i, occasional);
           if (omitted.length) {
             sheet.warnings.push(`Unverified occasional cases omitted from the sheet and transfers: ${omitted.join(", ")}.`);
+            // The original bare fragment predates this warning. Rebuild its header too.
+            if (sheet.stabileoFragment) {
+              try {
+                sheet.stabileoFragment = (await engine.exportStabileoLoads(sheet, {})).fragment;
+              } catch (err) {
+                delete sheet.stabileoFragment;
+                sheet.transferIssue = err instanceof Error ? err.message : String(err);
+              }
+            }
           }
           sheets.push(sheet);
         }
@@ -5162,6 +5449,37 @@ class PipingWorkbenchApp {
     }
   }
 
+  private renderTransferSummary(state?: SupportSheets): void {
+    const summary = byId("transfer-summary");
+    summary.dataset.tone = "";
+    const pending = this.readingLoadModel ? "Reading the structural model…" : state?.status ?? state?.exportStatus;
+    if (pending || !state?.sheets.length) {
+      summary.textContent = pending || "Computing the support load sheet…";
+      if (state?.sheets.length && !this.readingLoadModel && pending !== "Updating Stabileo export…")
+        summary.dataset.tone = "warn";
+      return;
+    }
+    if (!this.stabileoReady(state)) {
+      summary.dataset.tone = "warn";
+      summary.textContent = "Structural download unavailable. Review the support sheet and destination.";
+      return;
+    }
+    const n = state.sheets.length;
+    const count = n === 1 ? "1 condition" : n + " conditions";
+    if (!this.stabileoModel) {
+      summary.textContent = count + " · Stabileo fragment only. Each load needs a structural destination. JSON stays in plant axes.";
+      return;
+    }
+    const positions = state.exports!.flatMap(e => e.supports);
+    const total = (kind: string) => positions.filter(s => s.target.kind === kind).length;
+    const members = total("member"), loose = total("unmatched");
+    summary.dataset.tone = loose ? "warn" : "";
+    summary.textContent = `${count} · ${total("node")} on nodes · ${members} on members · ${loose} unmatched. ` +
+      (loose ? "Unmatched loads remain on disconnected nodes. " : "") +
+      (members ? "Use the merged model for member loads. " : "") +
+      "JSON stays in plant axes.";
+  }
+
   private renderReports(): void {
     // An unsuccessful edit can leave the previous evaluation on the mutated network.
     if (this.solveState !== "solved" && this.solveState !== "preview") return;
@@ -5178,12 +5496,16 @@ class PipingWorkbenchApp {
     byId<HTMLButtonElement>("btn-report-stabileo").hidden = !sheetReport;
     byId<HTMLButtonElement>("btn-report-sheet-json").hidden = !sheetReport;
     byId("stabileo-placement").hidden = !sheetReport;
+    byId("transfer-summary").hidden = !sheetReport;
+    if (sheetReport) this.renderTransferSummary(this.currentSupportSheets());
     byId<HTMLButtonElement>("btn-report-stabileo").disabled = !sheetReady || !this.stabileoReady(this.currentSupportSheets());
     byId<HTMLButtonElement>("btn-report-sheet-json").disabled = !sheetReady;
     if (this.resultGrid !== "reports") return;
     this.renderNozzlePicker();
+    this.strokeReview.render(byId("hanger-stroke"), this.reportId === "hangers", this.bundle, this.caseSet,
+      this.units, () => this.renderReports(), downloadText);
     if (sheetReport) this.ensureSupportSheets();
-    const tables = buildReport(this.reportId, this.bundle, this.caseSet, this.units, this.reportCaseKeys(), this.currentSupportSheets(), this.scheduledVessels);
+    const tables = buildReport(this.reportId, this.bundle, this.caseSet, this.units, this.reportCaseKeys(), this.currentSupportSheets(), this.scheduledVessels, this.strokeReview.limits);
     byId("report-body").innerHTML = tables.map((t) => tableToHtml(t, stressRatioColor)).join("");
   }
 
@@ -5196,8 +5518,8 @@ class PipingWorkbenchApp {
     const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
     root.innerHTML = `<h1>${escapeHtml(this.bundle.network.name)} — ASME B31.3 stress report</h1>
       <p class="print-meta">Stabileo Piping (engine ${escapeHtml(engine.version)}) · ${stamp} · units ${this.units.system} (${escapeHtml(this.units.describe())})
-        · verdict ${this.rangeReviewOnly ? "INCOMPLETE (range)" : stressVerdict(stress.pass, stress.unverifiedSifNodes)} ${sifReview(stress.unverifiedSifNodes)}</p>
-      ${REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys, this.currentSupportSheets(), this.scheduledVessels)).map((t) => tableToHtml(t, stressRatioColor, "h2")).join("")}`;
+        · ${designSummary(this.bundle.evaluation).label} ${sifReview(stress.unverifiedSifNodes)}</p>
+      ${REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys, this.currentSupportSheets(), this.scheduledVessels, this.strokeReview.limits)).map((t) => tableToHtml(t, stressRatioColor, "h2")).join("")}`;
     document.body.classList.add("printing-report");
     window.print();
   }
@@ -5334,9 +5656,12 @@ class PipingWorkbenchApp {
     const clr = evaluation.clearance;
     const totalLen = this.computeTotalLength(network);
 
-    const hydDot = hc.certified ? "ok" : "fail";
+    const balance = evaluation.hydraulics.converged && hc.certified;
+    const hydUnknown = evaluation.hydraulics.convergenceReported === false || hc.reported === false;
+    const hydDot = hydUnknown ? "warn" : balance ? "ok" : "fail";
     const pending = evaluation.stress.unverifiedSifNodes;
-    const stressDot = this.rangeReviewOnly ? "warn" : !evaluation.stress.pass ? "fail" : sc.certified && !pending.length ? "ok" : "warn";
+    const failedStress = evaluation.issues?.some(i => i.severity === "fail" && i.source === "stress");
+    const stressDot = failedStress ? "fail" : this.rangeReviewOnly || evaluation.evidenceIncomplete ? "warn" : !evaluation.stress.pass ? "fail" : sc.certified && !pending.length ? "ok" : "warn";
     const clrDot =
       clr.collisionCount > 0 ? "fail" : evaluation.longSpanEdges.length > 0 ? "warn" : "ok";
 
@@ -5347,9 +5672,12 @@ class PipingWorkbenchApp {
           ? "Clear"
           : `${clr.minClearanceM.toFixed(2)} m`;
 
-    const certText = sc.certified
+    const certText = evaluation.stress.convergenceReported === false ? "Convergence not reported"
+      : !evaluation.stress.converged ? "Solver did not converge"
+      : sc.reported === false ? "Bound not reported"
+      : sc.certified
       ? sc.maxRatioUpperBound !== undefined
-        ? `Cert ratio ≤ ${(sc.maxRatioUpperBound * 100).toFixed(4)}%`
+        ? `Cert ratio ≤ ${(Math.ceil(sc.maxRatioUpperBound * 1e6) / 1e4).toFixed(4)}%`
         : `Cert ≤ ${fmtSci(sc.absDispBoundM ?? 0)} m`
       : evaluation.stress.usedNonlinearContact
         ? "Nonlinear friction"
@@ -5361,8 +5689,8 @@ class PipingWorkbenchApp {
           <span class="cert-tile-title">Hydraulics</span>
           <span class="cert-dot ${hydDot}"></span>
         </div>
-        <div class="cert-tile-main">${hc.certified ? "Balance verified" : "Unverified"}</div>
-        <div class="cert-tile-sub">Mass ${fmtSci(hc.maxMassResidual)} · E ${fmtSci(hc.maxEnergyResidual)}</div>
+        <div class="cert-tile-main">${hydUnknown ? "Not reported" : balance ? "Balance verified" : "Unverified"}</div>
+        <div class="cert-tile-sub">${hydUnknown ? "Recalculate before use" : `Mass ${fmtSci(hc.maxMassResidual)} · E ${fmtSci(hc.maxEnergyResidual)}`}</div>
       </div>
 
       <div class="cert-tile">
@@ -5410,9 +5738,18 @@ class PipingWorkbenchApp {
     return sum;
   }
 
+  private openFindings(): void {
+    this.switchTab("issues");
+    const first = document.querySelector<HTMLDetailsElement>("#issues-list .issue-group");
+    if (first) {
+      first.open = true;
+      first.querySelector("summary")?.focus();
+    } else byId("tab-button-issues").focus();
+  }
+
   private renderIssues(issues: Issue[]): void {
     const list = byId<HTMLElement>("issues-list");
-    const openSections = new Map([...list.querySelectorAll("details")].map((section) => [section.dataset.severity, section.open]));
+    const openSections = new Map([...list.querySelectorAll<HTMLDetailsElement>("details.issue-group")].map((section) => [section.dataset.severity, section.open]));
     list.replaceChildren();
     const count = byId("issues-count");
     count.textContent = String(issues.length + this.inputIssues.length);
@@ -5424,8 +5761,9 @@ class PipingWorkbenchApp {
       list.append(empty);
     }
 
+    const runs = new Set(this.bundle.network.edges.map(e => e.id));
     for (const [severity, label] of [["fail", "Fail"], ["range", "Incomplete"], ["warn", "Warning"], ["info", "Info"]] as const) {
-      const group = issues.filter(issue => (issue.source === "range" ? "range" : issue.severity) === severity);
+      const group = issues.filter(issue => ((issue.source === "range" || issue.source === "npsh") ? "range" : issue.severity) === severity);
       if (!group.length) continue;
       const section = document.createElement("details");
       section.className = `issue-group ${severity === "range" ? "warn" : severity}`;
@@ -5434,7 +5772,7 @@ class PipingWorkbenchApp {
       const summary = document.createElement("summary");
       summary.innerHTML = `<span>${label}</span><span class="issue-count">${group.length}</span>`;
       section.append(summary);
-      if (severity === "range" && this.hasPressureChanges) {
+      if (severity === "range" && group.some(i => i.source === "range") && this.hasPressureChanges) {
         const review = document.createElement("button");
         review.className = "btn btn-xs";
         review.type = "button";
@@ -5446,7 +5784,12 @@ class PipingWorkbenchApp {
         };
         section.append(review);
       }
-      section.append(...group.map((issue) => this.createIssueRow(issue)));
+      for (const issue of group) {
+        section.append(issueRuns(issue, issueSourceLabel(issue.source), runs, id => {
+          this.handleSelect({ kind: "edge", id });
+          this.viewer.focusEdge(id);
+        }) ?? this.createIssueRow(issue));
+      }
       list.append(section);
     }
   }
@@ -5455,7 +5798,7 @@ class PipingWorkbenchApp {
     const network = this.bundle.network;
     const target = issueTarget(issue, network);
     const row = target ? document.createElement("button") : document.createElement("div");
-    row.className = `issue-item ${issue.source === "range" ? "warn" : issue.severity}`;
+    row.className = `issue-item ${(issue.source === "range" || issue.source === "npsh") ? "warn" : issue.severity}`;
     const cell = (className: string, text: string) => {
       const span = document.createElement("span");
       span.className = className;
@@ -5486,7 +5829,7 @@ class PipingWorkbenchApp {
     message = message.charAt(0).toUpperCase() + message.slice(1);
     const severityLabel = { fail: "Fail", warn: "Warning", info: "Info" }[issue.severity];
     row.append(
-      cell("issue-sev", issue.source === "range" ? "Review" : severityLabel),
+      cell("issue-sev", (issue.source === "range" || issue.source === "npsh") ? "Review" : severityLabel),
       cell("issue-source", issueSourceLabel(issue.source)),
       cell("issue-element", element || "—"),
       cell("issue-message", message),
@@ -5656,6 +5999,7 @@ class PipingWorkbenchApp {
       })
       .join("");
 
+    const unverified = new Set(this.bundle.evaluation.issues?.filter(i => i.source === "npsh" && i.severity === "fail").map(i => i.edgeId));
     const pumpsBody = byId<HTMLTableElement>("hydraulics-pumps-table").tBodies[0];
     pumpsBody.innerHTML =
       hyd.pumps.length === 0
@@ -5671,7 +6015,7 @@ class PipingWorkbenchApp {
                   <td class="num">${number(p.bepPercent, 1, "%")}</td>
                   <td class="num">${p.npshAvailableM.toFixed(2)}</td>
                   <td class="num">${number(p.npshRequiredM, 2)}</td>
-                  <td class="num ${p.cavitating ? "text-fail" : ""}">${number(p.marginM, 2, " m")}</td>
+                  <td class="num ${p.cavitating ? "text-fail" : ""}">${unverified.has(p.edgeId) ? "Incomplete" : number(p.marginM, 2, " m")}</td>
                 </tr>`,
             )
             .join("");
@@ -5777,12 +6121,12 @@ class PipingWorkbenchApp {
 
     let specificHtml = "";
     if (edge.kind.kind === "pipe") {
-      const insMm = Math.round((edge.kind.insulationThicknessM ?? 0) * 1000);
+      const insMm = (edge.kind.insulationThicknessM ?? 0) * 1000;
       specificHtml = `
         <div class="form-grid-3">
-          <label class="field"><span>Insulation (mm)</span><input type="number" id="ed-e-ins" step="10" min="0" value="${insMm}" /></label>
-          <label class="field"><span>Minor Loss K</span><input type="number" id="ed-e-k" step="0.1" min="0" value="${edge.kind.minorLossK ?? 0}" /></label>
-          <label class="field"><span>Bend R (m)</span><input type="number" id="ed-e-bend" step="0.05" min="0" value="${edge.kind.bendRadiusM ?? 0}" /></label>
+          <label class="field"><span>Insulation (mm)</span><input type="number" id="ed-e-ins" step="any" min="0" value="${insMm}" /></label>
+          <label class="field"><span>Minor Loss K</span><input type="number" id="ed-e-k" step="any" min="0" value="${edge.kind.minorLossK ?? 0}" /></label>
+          <label class="field"><span>Bend R (m)</span><input type="number" id="ed-e-bend" step="any" min="0" value="${edge.kind.bendRadiusM ?? 0}" /></label>
         </div>
         <div class="form-grid-2">
           <label class="field" title="Miter joints of the bend at the end of this run (ASME B31.3 §304.2.3); 0 is a smooth bend. Bend R is then the effective radius R1."><span>Miter joints</span><input type="number" id="ed-e-miter" step="1" min="0" value="${this.bundle.network.stressData?.miterBends?.[String(edge.id)]?.joints ?? 0}" ${(edge.kind.bendRadiusM ?? 0) > 0 ? "" : "disabled"} /></label>
@@ -5809,15 +6153,15 @@ class PipingWorkbenchApp {
               <option value="0" ${!isOpen ? "selected" : ""}>Closed</option>
             </select>
           </label>
-          <label class="field"><span>Minor Loss K</span><input type="number" id="ed-e-vk" step="0.5" min="0" value="${edge.kind.minorLossK}" /></label>
+          <label class="field"><span>Minor Loss K</span><input type="number" id="ed-e-vk" step="any" min="0" value="${edge.kind.minorLossK}" /></label>
         </div>
         ${valveControlHtml(edge.kind.control)}
       `;
     } else {
       specificHtml = `
         <div class="form-grid-2">
-          <label class="field"><span>Shutoff Head (m)</span><input type="number" id="ed-e-shutoff" step="1" value="${edge.kind.curve.shutoffHeadM}" /></label>
-          <label class="field"><span>Design Head (m)</span><input type="number" id="ed-e-dhead" step="1" value="${edge.kind.curve.designHeadM}" /></label>
+          <label class="field"><span>Shutoff Head (m)</span><input type="number" id="ed-e-shutoff" step="any" value="${edge.kind.curve.shutoffHeadM}" /></label>
+          <label class="field"><span>Design Head (m)</span><input type="number" id="ed-e-dhead" step="any" value="${edge.kind.curve.designHeadM}" /></label>
         </div>
       `;
     }
@@ -5825,9 +6169,12 @@ class PipingWorkbenchApp {
     // The model's own materials first, then catalog grades it does not have yet (by name).
     const ownNames = new Set(Object.values(net.materials).map((m) => m.name));
     const materialOpts = [
+      Object.hasOwn(net.materials, edge.material) ? "" :
+        `<option selected disabled>Unknown material · ${escapeHtml(edge.material)}</option>`,
       ...Object.entries(net.materials).map(([key, spec]) =>
         `<option value="${escapeHtml(key)}" ${edge.material === key ? "selected" : ""}>${escapeHtml(spec.name)}</option>`),
-      ...this.materialCatalog.filter((m) => !ownNames.has(m.spec.name)).map((m) =>
+      ...this.materialCatalog.filter((m) => !ownNames.has(m.spec.name)
+        && !Object.hasOwn(net.materials, m.key) && !Object.hasOwn(net.materials, `catalog:${m.key}`)).map((m) =>
         `<option value="catalog:${escapeHtml(m.key)}">${escapeHtml(m.spec.name)}</option>`),
     ].join("");
     bodyEl.innerHTML = `
@@ -5840,6 +6187,7 @@ class PipingWorkbenchApp {
       ${specificHtml}
       <div class="row-actions">
         ${edge.kind.kind === "pipe" && !net.stressData?.sections?.[edge.id] && !net.stressData?.inlineComponents?.[edge.id] ? '<button type="button" class="btn btn-xs" id="btn-ed-sizes">Compare sizes…</button><button type="button" class="btn btn-xs" id="btn-ed-bypass">Reroute…</button>' : ""}
+        ${edge.kind.kind==="pump" ? '<button type="button" class="btn btn-xs" id="btn-ed-installation">Shaft and nozzles…</button>' : ""}
         ${edge.kind.kind==="pump" && net.stressData?.sections?.[edge.id]?.rigidMassKg==null ? '<button type="button" class="btn btn-xs" id="btn-pump-routes">Suggest routes…</button>' : ""}
         ${edge.kind.kind!=="pipe" && net.stressData?.sections?.[edge.id]?.rigidMassKg==null ? '<button type="button" class="btn btn-xs" id="btn-ed-relocate">Move equipment…</button><button type="button" class="btn btn-xs" id="btn-ed-access">Reserve access…</button>' : ""}
         <button type="button" class="btn btn-xs" id="btn-ed-apply-line" title="Give every pipe and valve run this run's diameter, schedule and material">Apply to all runs</button>
@@ -5872,61 +6220,98 @@ class PipingWorkbenchApp {
       applyLine.disabled = true;
       applyLine.title = "This action affects every pipe and valve in the model. Recorded sections or weighted components prevent a model-wide size change.";
     }
-    const commitEdge = () => {
-      const edge = this.bundle.network.edges.find((item) => item.id === edgeId);
-      if (!edge) return;
-      edge.name = byId<HTMLInputElement>("ed-e-name").value.trim() || undefined;
-      const dnBefore = edge.kind.dn;
-      edge.kind.dn = Number(byId<HTMLSelectElement>("ed-e-dn").value) || edge.kind.dn;
-      if (edge.kind.dn !== dnBefore) this.warnReducerAtElbow(edge);
-      edge.kind.schedule = byId<HTMLSelectElement>("ed-e-sched").value;
-      const material = byId<HTMLSelectElement>("ed-e-mat").value;
-      if (material.startsWith("catalog:")) {
-        const entry = this.materialCatalog.find((m) => `catalog:${m.key}` === material);
-        if (entry) {
-          this.bundle.network.materials[entry.key] ??= entry.spec;
-          edge.material = entry.key;
-          this.renderedEditorKey = "";
-        }
-      } else if (material) {
-        edge.material = material;
+    if (edge.kind.kind === "pump" && edge.hydraulicData?.pumpCurve) {
+      const note = document.createElement("p");
+      note.textContent = "Tabulated pump curve active. Edit it in Hydraulic properties. The two parabolic heads below are inactive.";
+      byId<HTMLInputElement>("ed-e-shutoff").closest(".form-grid-2")!.before(note);
+      byId<HTMLInputElement>("ed-e-shutoff").disabled = byId<HTMLInputElement>("ed-e-dhead").disabled = true;
+    }
+
+    // The editor survives a solve. Read the current edge and only the field that changed.
+    const commitEdge = (event: Event) => {
+      const el = event.currentTarget as HTMLInputElement | HTMLSelectElement;
+      const net = this.bundle.network;
+      const edge = net.edges.find((item) => item.id === edgeId);
+      if (!edge || !bodyEl.contains(el) || el.disabled) return;
+      const { id, value } = el;
+      const kind = edge.kind;
+      const number = editNumber(value);
+      const reject = (reason: string) => {
+        this.renderSelectedEditor(false);
+        this.toast("warn", `E${edgeId} · Value kept`, reason);
+      };
+      if (net.stressData?.inlineComponents?.[edgeId] && ["ed-e-dn", "ed-e-sched", "ed-e-mat"].includes(id)) {
+        return reject("Size and material are locked by a recorded inline component.");
       }
-      if (edge.kind.kind === "pipe") {
-        const insM = Math.max(0, Number(byId<HTMLInputElement>("ed-e-ins").value) || 0) / 1000;
-        edge.kind.insulationThicknessM = insM;
-        if (insM > 0 && (!edge.kind.insulationDensityKgM3 || edge.kind.insulationDensityKgM3 <= 0)) {
-          edge.kind.insulationDensityKgM3 = 128;
-        }
-        edge.kind.minorLossK = Math.max(0, Number(byId<HTMLInputElement>("ed-e-k").value) || 0);
-        const br = Math.max(0, Number(byId<HTMLInputElement>("ed-e-bend").value) || 0);
-        edge.kind.bendRadiusM = br > 0 ? br : undefined;
-        const miterField = byId<HTMLInputElement>("ed-e-miter");
-        miterField.disabled = br <= 0;
-        const joints = br > 0 ? Math.max(0, Math.round(Number(miterField.value) || 0)) : 0;
-        const net = this.bundle.network;
-        const miterBends = { ...(net.stressData?.miterBends ?? {}) };
-        if (joints > 0) miterBends[String(edge.id)] = { joints };
-        else delete miterBends[String(edge.id)];
-        if (Object.keys(miterBends).length || net.stressData?.miterBends) net.stressData = { ...(net.stressData ?? {}), miterBends };
-      } else if (edge.kind.kind === "valve") {
-        edge.kind.open = byId<HTMLSelectElement>("ed-e-open").value === "1";
-        edge.kind.minorLossK = Math.max(0, Number(byId<HTMLInputElement>("ed-e-vk").value) || 0);
-        const previousType = edge.kind.control?.type;
-        const control = readValveControl(edge.kind.control);
-        if (control) edge.kind.control = control;
-        else delete edge.kind.control;
-        if (control?.type !== previousType) {
-          // The parameter fields depend on the valve type.
-          this.renderedEditorKey = "";
+      if (id === "ed-e-name") {
+        edge.name = value.trim() || undefined;
+        el.value = edge.name ?? "";
+      } else if (id === "ed-e-dn") {
+        if (!number) return reject("Select a diameter.");
+        kind.dn = number;
+        this.warnReducerAtElbow(edge);
+      } else if (id === "ed-e-sched") {
+        kind.schedule = value;
+      } else if (id === "ed-e-mat") {
+        if (Object.hasOwn(net.materials, value)) {
+          edge.material = value;
+        } else {
+          const entry = this.materialCatalog.find((m) => `catalog:${m.key}` === value);
+          if (!entry || Object.hasOwn(net.materials, entry.key)) return reject("Select an available material.");
+          net.materials[entry.key] = entry.spec;
+          edge.material = entry.key;
           this.renderSelectedEditor(false);
         }
+      } else if ((id === "ed-e-k" || id === "ed-e-vk") && kind.kind !== "pump") {
+        if (number === undefined || number < 0) return reject("Enter a loss coefficient of 0 or more.");
+        kind.minorLossK = number;
+      } else if (kind.kind === "pipe") {
+        if (number === undefined || number < 0) return reject("Enter a number of 0 or more.");
+        if (id === "ed-e-ins") {
+          if (number > 0 && number / 1000 === 0) return reject("Insulation is too small to represent in metres.");
+          kind.insulationThicknessM = number / 1000;
+          if (number > 0 && kind.insulationDensityKgM3 == null) kind.insulationDensityKgM3 = 128;
+        } else if (id === "ed-e-bend") {
+          kind.bendRadiusM = number || undefined;
+          if (!number && net.stressData?.miterBends) delete net.stressData.miterBends[edgeId];
+          this.renderSelectedEditor(false);
+        } else if (id === "ed-e-miter") {
+          if (!Number.isInteger(number) || number > 0xffffffff) return reject("Enter a whole number of joints.");
+          if (number) {
+            const bends = ((net.stressData ??= {}).miterBends ??= {});
+            bends[edgeId] = { ...bends[edgeId], joints: number };
+          } else if (net.stressData?.miterBends) delete net.stressData.miterBends[edgeId];
+        } else return;
+      } else if (kind.kind === "valve") {
+        if (id === "ed-e-open") {
+          kind.open = value === "1";
+        } else if (id === "ed-e-vtype") {
+          const type = value as ValveType | "none";
+          const previous = kind.control;
+          if (type === "none") delete kind.control;
+          else {
+            const control: ValveControl = { type, flowCoeff: previous?.flowCoeff, fl: previous?.fl, ff: previous?.ff };
+            if (type === "prv" || type === "psv") control.setpointPa = previous?.setpointPa ?? 3e5;
+            if (type === "fcv") control.setpointM3S = previous?.setpointM3S ?? 0.01;
+            kind.control = control;
+          }
+          this.renderSelectedEditor(false);
+        } else if (kind.control) {
+          const error = editValveField(kind.control, el, number);
+          if (error) return reject(error);
+          if (id === "ed-e-vcoeff-unit" && value !== "none" && !kind.control.flowCoeff) return;
+        } else return;
       } else {
-        const sh = Number(byId<HTMLInputElement>("ed-e-shutoff").value);
-        const dh = Number(byId<HTMLInputElement>("ed-e-dhead").value);
-        if (Number.isFinite(dh) && dh > 0) edge.kind.curve.designHeadM = dh;
-        if (Number.isFinite(sh) && sh > edge.kind.curve.designHeadM) {
-          edge.kind.curve.shutoffHeadM = sh;
+        if (edge.hydraulicData?.pumpCurve) return reject("Edit the tabulated curve in Hydraulic properties.");
+        const curve = kind.curve;
+        const shutoff = id === "ed-e-shutoff" ? number : curve.shutoffHeadM;
+        const design = id === "ed-e-dhead" ? number : curve.designHeadM;
+        if (shutoff === undefined || design === undefined || !(shutoff > design && design > 0)) {
+          return reject("Shutoff head must exceed design head. Both must be positive, in metres.");
         }
+        if (id === "ed-e-shutoff") curve.shutoffHeadM = shutoff;
+        else if (id === "ed-e-dhead") curve.designHeadM = design;
+        else return;
       }
       this.scheduleLiveResolve();
     };
@@ -5948,14 +6333,36 @@ class PipingWorkbenchApp {
 
     byId<HTMLButtonElement>("btn-ed-hydraulics").addEventListener("click", async () => {
       try {
-        const data = await editEdgeHydraulics(edge);
-        const current = this.bundle.network.edges.find((item) => item.id === edgeId);
-        if (!data || !current || this.bundle.network !== net) return;
+        const network = this.bundle.network;
+        const current = network.edges.find((item) => item.id === edgeId);
+        if (!current) return;
+        const data = await editEdgeHydraulics(current);
+        if (!data) return;
+        if (this.bundle.network !== network) {
+          return this.toast("warn", "Hydraulic properties", "The model changed. Reopen the dialog to apply your edit.");
+        }
         current.hydraulicData = data;
+        this.renderSelectedEditor(false);
         this.scheduleLiveResolve();
       } catch (err) {
         this.toast("fail", "Edge hydraulics", err instanceof Error ? err.message : String(err));
       }
+    });
+
+    document.getElementById("btn-ed-installation")?.addEventListener("click", () => {
+      if (engine.mode !== "wasm" || this.solveState !== "solved")
+        return this.toast("warn", "Pump installation", "Solve the network first.");
+      const network = this.bundle.network;
+      const snapshot = snapshotNetwork(network);
+      const current = () => this.solveState === "solved" && network === this.bundle.network && snapshotNetwork(network) === snapshot;
+      try {
+        editPumpInstallation(network, edgeId, current, next => {
+          if (!current()) return this.toast("warn", "Model changed", "Reopen the pump editor.");
+          this.bundle.network = next;
+          this.renderedEditorKey = "";
+          void this.resolveCurrentNetwork(true);
+        });
+      } catch (error) { this.toast("warn", "Pump installation", String(error)); }
     });
 
     for(const [button,open] of [["btn-ed-relocate",moveEquipment],["btn-pump-routes",suggestRoutes(downloadText)]] as const)
@@ -6042,6 +6449,14 @@ class PipingWorkbenchApp {
       if (!isConnected(nodes.map((n) => n.id), remaining)) {
         this.toast("warn", "Run kept", `Deleting E${edgeId} would split the line in two. Delete runs from an end of the branch instead.`);
         return;
+      }
+      for (const n of current.nodes) {
+        if (used.has(n.id)) continue;
+        const ref = pointReference(current, n.id);
+        if (ref || n.externalLoadKn || n.imposedDisplacementM) {
+          this.toast("warn", "Run kept", `N${n.id} ${ref ?? "carries a load or movement."} Review it before deleting E${edgeId}.`);
+          return;
+        }
       }
       current.edges = remaining;
       current.nodes = nodes;
@@ -6159,11 +6574,15 @@ class PipingWorkbenchApp {
     const net = this.bundle.network;
     const edge = net.edges.find((e) => e.id === edgeId);
     if (!edge) return;
+    if ((field === "dn" || field === "sch") && net.stressData?.inlineComponents?.[edgeId]) {
+      this.toast("warn", `E${edgeId}`, "Size locked by a recorded inline component.");
+      this.renderInputGrids();
+      return;
+    }
     if (field === "sup") {
       const node = net.nodes.find((n) => n.id === edge.to);
       if (!node) return;
-      if (node.support.kind === "lineStop" && value !== node.support.kind) setStopRate(net,node.id,"");
-      node.support = buildSupport(value, 0.3);
+      if (!this.changeSupport(node, value)) return;
     } else if (field === "dn") {
       edge.kind.dn = Number(value);
       this.warnReducerAtElbow(edge);
@@ -6172,14 +6591,27 @@ class PipingWorkbenchApp {
     } else {
       const axis = "xyz".indexOf(field);
       // Accept a decimal comma as typed in Spanish or German locales.
-      const v = Number(value.trim().replace(",", "."));
+      const v = editNumber(value);
       const a = net.nodes.find((n) => n.id === edge.from);
       const b = net.nodes.find((n) => n.id === edge.to);
-      if (axis < 0 || !Number.isFinite(v) || !a || !b) return;
+      if (axis < 0 || !a || !b) return;
+      if (v === undefined) {
+        this.toast("warn", `E${edgeId}`, "Enter an offset in metres. The previous value was kept.");
+        this.renderInputGrids();
+        return;
+      }
       const shift = v - (b.position[axis] - a.position[axis]);
       if (Math.abs(shift) < 1e-9) return;
       const moved = downstreamNodes(net, edge);
-      for (const n of net.nodes) if (moved.has(n.id)) n.position[axis] += shift;
+      try {
+        const values = new Map<number, number>();
+        for (const n of net.nodes) if (moved.has(n.id)) values.set(n.id, n.position[axis] + shift);
+        moveAlongAxis(net, axis, values, shift);
+      } catch (error) {
+        this.toast("warn", "Run kept", error instanceof Error ? error.message : String(error));
+        this.renderInputGrids();
+        return;
+      }
     }
     this.renderedEditorKey = "";
     void this.resolveCurrentNetwork(true);
@@ -6198,6 +6630,8 @@ class PipingWorkbenchApp {
     if (incident.length !== 2) return refuse(`joins ${incident.length} runs; only a point between two runs can be removed.`);
     if (node.support.kind !== "free" || node.externalLoadKn || node.imposedDisplacementM
         || net.stressData?.snubbers?.[String(nodeId)]?.length) return refuse("carries a support, snubber or load.");
+    const ref = pointReference(net, nodeId);
+    if (ref) return refuse(ref);
     if (node.hydraulic.kind !== "junction" || node.hydraulic.demandM3S !== 0) return refuse("is a hydraulic boundary or draws flow.");
     const [e1, e2] = incident;
     if (e1.kind.kind !== "pipe" || e2.kind.kind !== "pipe") return refuse("joins a pump or valve.");
@@ -6350,7 +6784,7 @@ class PipingWorkbenchApp {
     // Concentrated loads act in the sustained and operating cases; an imposed movement (a nozzle's
     // thermal growth, say) acts in operation on the directions a support holds, so not on a free point.
     const load = node.externalLoadKn ?? [0, 0, 0, 0, 0, 0];
-    const move = (node.imposedDisplacementM ?? [0, 0, 0]).map((v) => +(v * 1000).toFixed(3));
+    const move = (node.imposedDisplacementM ?? [0, 0, 0]).map(v => v * 1000);
     const held = node.support.kind !== "free";
     const loadField = (id: string, label: string, value: number, disabled = false) =>
       `<label class="field"><span>${label}</span><input type="text" inputmode="decimal" id="${id}" value="${value}" ${disabled ? "disabled" : ""} /></label>`;
@@ -6397,7 +6831,7 @@ class PipingWorkbenchApp {
       node.support.kind === "guide" ||
       node.support.kind === "lineStop"
     ) {
-      supParam = node.support.friction ?? 0.3;
+      supParam = node.support.friction ?? 0;
     } else if (node.support.kind === "spring") {
       supParam = node.support.rateKnM;
     }
@@ -6406,7 +6840,7 @@ class PipingWorkbenchApp {
 
     const hydraulicLabel = { reservoir: "Head (m)", junction: "Demand (m³/h)", tank: "Level (m)" } as const;
     const hydraulicKind = node.hydraulic.kind;
-    const hydVal =
+    let hydVal =
       node.hydraulic.kind === "reservoir"
         ? node.hydraulic.totalHeadM
         : node.hydraulic.kind === "junction"
@@ -6435,7 +6869,7 @@ class PipingWorkbenchApp {
         <label class="field"><span>Z (m)</span><input type="number" id="ed-n-z" step="0.5" value="${node.position[2]}" /></label>
       </div>
       <div class="form-grid-2">
-        <label class="field"><span>${supKind === "spring" ? "Rate (kN/m)" : "Friction μ"}</span><input type="number" id="ed-n-sup-param" step="0.05" min="0" value="${supParam}" ${supKind === "free" || supKind === "anchor" ? "disabled" : ""} /></label>
+        <label class="field"><span>${supKind === "spring" ? "Rate (kN/m)" : "Friction μ"}</span><input type="number" id="ed-n-sup-param" step="any" min="0" value="${supParam}" ${supKind === "free" || supKind === "anchor" || supKind === "flexible" ? "disabled" : ""} /></label>
         <label class="field" title="Clearance on each side of the guide (lateral) or line stop (axial)"><span>Gap (mm)</span><input type="number" id="ed-n-sup-gap" step="any" min="0" value="${gapMm}" ${hasGap(supKind) ? "" : "disabled"} /></label>
       </div>
       <div id="ed-n-stop-panel" ${supKind === "lineStop" ? "" : "hidden"}>
@@ -6477,84 +6911,108 @@ class PipingWorkbenchApp {
     byId<HTMLButtonElement>("btn-ed-merge").addEventListener("click", () => this.removePoint(nodeId));
     // A tank's diameter is kept, so switching it to another condition and back restores it.
     const tankDiameterM = node.hydraulic.kind === "tank" ? node.hydraulic.diameterM : 1;
-    const commitNode = () => {
-      const node = this.bundle.network.nodes.find((item) => item.id === nodeId);
-      if (!node) return;
-      node.name = byId<HTMLInputElement>("ed-n-name").value.trim() || undefined;
-      // A field left empty or not a number keeps its value instead of becoming 0.
-      let rejected = false;
-      const parse = (id: string, fallback: number, emptyIsZero: boolean) => {
-        const el = byId<HTMLInputElement>(id);
-        const text = el.value.trim().replace(/,/g, ".");
-        if (!text && emptyIsZero) return 0;
-        const v = Number(text);
-        if (text && Number.isFinite(v)) return v;
-        rejected = true;
-        el.value = String(+fallback.toFixed(6));
-        return fallback;
-      };
-      node.position = [0, 1, 2].map((k) => parse(`ed-n-${"xyz"[k]}`, node.position[k], false)) as Vec3;
-      const sk = byId<HTMLSelectElement>("ed-n-sup").value;
-      const param = Math.max(0, Number(byId<HTMLInputElement>("ed-n-sup-param").value) || 0);
+    // The inspector survives live solves. Only write the field that fired
+    // change, using the latest model for all other axes and properties.
+    const commitNode = (event: Event) => {
+      const el = event.currentTarget as HTMLInputElement | HTMLSelectElement;
+      const net = this.bundle.network;
+      const node = net.nodes.find(item => item.id === nodeId);
+      if (!node || !bodyEl.contains(el)) return;
+      const id = el.id;
       const support = node.support;
-      const gapField = byId<HTMLInputElement>("ed-n-sup-gap");
-      const axial = byId<HTMLInputElement>("ed-n-stop-k");
-      if (support.kind !== sk) {
-        if (support.kind === "lineStop") setStopRate(this.bundle.network,node.id,"");
-        axial.value = "";
-        byId("ed-n-stop-panel").hidden = sk !== "lineStop";
-        node.support = buildSupport(sk, param);
-        const field = byId<HTMLInputElement>("ed-n-sup-param");
-        field.disabled = sk === "free" || sk === "anchor";
-        (field.previousElementSibling as HTMLElement).textContent = sk === "spring" ? "Rate (kN/m)" : "Friction μ";
-        gapField.disabled = !hasGap(sk);
-        const fresh = node.support;
-        gapField.value = fresh.kind === "guide" || fresh.kind === "lineStop" ? String((fresh.clearanceM ?? 0) * 1000) : "0";
-      }
-      else if (support.kind === "rest") support.friction = param;
-      else if (support.kind === "guide" || support.kind === "lineStop") {
-        support.friction = param;
-        support.clearanceM = Math.max(0, Number(gapField.value.replace(",", ".")) || 0) / 1000;
-      }
-      else if (support.kind === "spring") support.rateKnM = Math.max(1, param);
-
-      const hk = byId<HTMLSelectElement>("ed-n-hyd").value;
-      const hv = byId<HTMLInputElement>("ed-n-hyd-val").valueAsNumber;
-      if (Number.isFinite(hv)) {
+      const axis = ["ed-n-x", "ed-n-y", "ed-n-z"].indexOf(id);
+      const number = (fallback: number, blankZero = false) => {
+        if (!el.value.trim() && blankZero) return 0;
+        const value = editNumber(el.value);
+        if (value !== undefined) return value;
+        el.value = String(fallback);
+        this.toast("warn", `N${nodeId}`, "Enter a finite number. The previous value was kept.");
+        return undefined;
+      };
+      if (id === "ed-n-name") {
+        node.name = el.value.trim() || undefined;
+        el.value = node.name ?? "";
+      } else if (axis >= 0) {
+        const value = number(node.position[axis]);
+        if (value === undefined) return;
+        try {
+          moveAlongAxis(this.bundle.network, axis, new Map([[node.id, value]]));
+        } catch (error) {
+          el.value = String(node.position[axis]);
+          this.toast("warn", "Point kept", error instanceof Error ? error.message : String(error));
+          return;
+        }
+      } else if (id === "ed-n-sup") {
+        if (!this.changeSupport(node, el.value)) {
+          el.value = support.kind;
+          return;
+        }
+        this.renderSelectedEditor(false);
+        byId("ed-n-sup").focus({ preventScroll: true });
+      } else if (id === "ed-n-sup-param" || id === "ed-n-sup-gap") {
+        const gap = id === "ed-n-sup-gap";
+        const spring = support.kind === "spring";
+        const previous = gap && "clearanceM" in support ? (support.clearanceM ?? 0) * 1000
+          : spring ? support.rateKnM : "friction" in support ? support.friction ?? 0 : 0;
+        const value = number(previous);
+        if (value === undefined) return;
+        if (value < 0 || (spring && value === 0) || (gap && value > 0 && value / 1000 === 0)) {
+          el.value = String(previous);
+          this.toast("warn", `N${nodeId}`, spring ? "Enter a spring rate above 0 kN/m." :
+            gap ? "Enter the gap in mm (0 or more)." : "Enter a friction coefficient of 0 or more.");
+          return;
+        }
+        if (gap && (support.kind === "guide" || support.kind === "lineStop")) {
+          support.clearanceM = value / 1000;
+        } else if (!gap && spring) {
+          support.rateKnM = value;
+        } else if (!gap && (support.kind === "guide" || support.kind === "lineStop" || support.kind === "rest")) {
+          support.friction = value;
+        } else return;
+      } else if (id === "ed-n-hyd" || id === "ed-n-hyd-val") {
+        const hk = byId<HTMLSelectElement>("ed-n-hyd").value;
+        const hv = id === "ed-n-hyd" ? hydVal : number(hydVal);
+        if (hv === undefined) return;
         if (hk === "reservoir") node.hydraulic = { kind: "reservoir", totalHeadM: hv };
         else if (hk === "tank") node.hydraulic = { kind: "tank", levelM: hv, diameterM: node.hydraulic.kind === "tank" ? node.hydraulic.diameterM : tankDiameterM };
         else if (hk === "junction") node.hydraulic = { kind: "junction", demandM3S: hv / 3600 };
-      }
-      byId("ed-n-hyd-lbl").textContent = hydraulicLabel[node.hydraulic.kind];
-      const read = (id: string, fallback: number) => parse(id, fallback, true);
-      const oldLoad = node.externalLoadKn ?? [0, 0, 0, 0, 0, 0];
-      const oldMove = node.imposedDisplacementM ?? [0, 0, 0];
-      const forces = [0, 1, 2, 3, 4, 5].map((k) => read(`ed-n-f${k}`, oldLoad[k])) as [number, number, number, number, number, number];
-      if (forces.some((v) => v !== 0)) node.externalLoadKn = forces;
-      else delete node.externalLoadKn;
-      const moves = [0, 1, 2].map((k) => read(`ed-n-d${k}`, oldMove[k] * 1000) / 1000) as Vec3;
-      if (rejected) this.toast("warn", `N${nodeId}`, "A value that is not a number was left as it was.");
-      if (node.support.kind !== "free" && moves.some((v) => v !== 0)) node.imposedDisplacementM = moves;
-      else delete node.imposedDisplacementM;
-      for (const k of [0, 1, 2]) byId<HTMLInputElement>(`ed-n-d${k}`).disabled = node.support.kind === "free";
-      {
-        const net = this.bundle.network;
+        hydVal = hv;
+        byId("ed-n-hyd-lbl").textContent = hydraulicLabel[node.hydraulic.kind];
+      } else if (/^ed-n-f[0-5]$/.test(id)) {
+        const k = Number(id.at(-1));
+        const forces = node.externalLoadKn ?? [0, 0, 0, 0, 0, 0];
+        const value = number(forces[k], true);
+        if (value === undefined) return;
+        forces[k] = value;
+        if (forces.some(v => v !== 0)) node.externalLoadKn = forces;
+        else delete node.externalLoadKn;
+      } else if (/^ed-n-d[0-2]$/.test(id) && support.kind !== "free") {
+        const k = Number(id.at(-1));
+        const moves = node.imposedDisplacementM ?? [0, 0, 0];
+        const value = number(moves[k] * 1000, true);
+        if (value === undefined) return;
+        if (value !== 0 && value / 1000 === 0) {
+          el.value = String(moves[k] * 1000);
+          this.toast("warn", `N${nodeId}`, "Movement is too small to represent in metres.");
+          return;
+        }
+        moves[k] = value / 1000;
+        if (moves.some(v => v !== 0)) node.imposedDisplacementM = moves;
+        else delete node.imposedDisplacementM;
+      } else if (id.startsWith("ed-n-snb-")) {
+        const k = Number(id.at(-1));
         const all = { ...(net.stressData?.snubbers ?? {}) };
-        const kept = (all[String(nodeId)] ?? []).filter((s) => axisOf(s) < 0);
-        const axes = [0, 1, 2].filter((k) => byId<HTMLInputElement>(`ed-n-snb-${k}`).checked);
-        const list = [...kept, ...axes.map((k) => ({ direction: [0, 1, 2].map((i) => (i === k ? 1 : 0)) as Vec3 }))];
+        const list = (all[String(nodeId)] ?? []).filter(s => axisOf(s) !== k);
+        if ((el as HTMLInputElement).checked) list.push({ direction: [0, 1, 2].map(i => i === k ? 1 : 0) as Vec3 });
         if (list.length) all[String(nodeId)] = list;
         else delete all[String(nodeId)];
-        if (Object.keys(all).length || net.stressData?.snubbers) net.stressData = { ...(net.stressData ?? {}), snubbers: all };
-      }
-      const branch = document.getElementById("ed-n-branch") as HTMLSelectElement | null;
-      if (branch) {
-        const net = this.bundle.network;
+        net.stressData = { ...(net.stressData ?? {}), snubbers: all };
+      } else if (id === "ed-n-branch") {
         const branches = { ...(net.stressData?.branches ?? {}) };
-        if (branch.value) branches[String(nodeId)] = branch.value as BranchType;
+        if (el.value) branches[String(nodeId)] = el.value as BranchType;
         else delete branches[String(nodeId)];
         net.stressData = { ...(net.stressData ?? {}), branches };
-      }
+      } else return;
       this.scheduleLiveResolve();
     };
 
@@ -7070,6 +7528,7 @@ ${svg.slice(svg.indexOf("<svg"))}
     const active = this.viewer.isIsolated;
     button.setAttribute("aria-pressed", String(active));
     button.classList.toggle("active",active);
+    byId("app").classList.toggle("isolating",active);
     const note = byId("isolation-note");
     note.hidden = !active;
     note.textContent = "Isolated · " + this.viewer.isolationName + "   ×";
@@ -7146,16 +7605,38 @@ ${svg.slice(svg.indexOf("<svg"))}
     return active?.textContent?.trim() ? `Color: ${active.textContent.trim()}` : "";
   }
 
-  private exportJson(): void {
-    // A live edit mutates the network before the debounced solve replaces the bundle.
-    const current = (this.solveState === "solved" || this.solveState === "preview")
-      && this.history.current?.snapshot === snapshotNetwork(this.bundle.network);
-    downloadText(
-      `${slugify(this.bundle.network.name)}.json`,
-      JSON.stringify({ ...(current ? this.bundle : importNotes(this.bundle)), network: toWasmNetwork(this.bundle.network), reportInfo: this.reportInfo }, null, 2),
-      "application/json;charset=utf-8",
-    );
-    this.toast("ok", "Model saved", `Downloaded ${slugify(this.bundle.network.name)}.json. ${current ? "Open it with Ctrl+O to continue later." : "Inputs only: no current results."}`);
+  private async exportJson(): Promise<void> {
+    const bundle = this.bundle;
+    const filename = slugify(bundle.network.name) + ".json";
+    const current = this.history.current?.snapshot === snapshotNetwork(bundle.network);
+    const solved = current && this.solveState === "solved" && bundle.solvedBy;
+    const copy = current && this.solveState === "preview" && this.previewSource;
+    try {
+      if (solved || copy) {
+        const job = copy ? { copy, reportInfo:this.reportInfo }
+          : { project: { ...bundle, network:toProjectNetwork(bundle.network), reportInfo:this.reportInfo } };
+        const worker = new Worker(new URL("./project-save.worker.ts", import.meta.url), { type:"module" });
+        try {
+          const blob = await new Promise<Blob>((resolve,reject) => {
+            worker.onmessage = ({data}) => data.file instanceof Blob ? resolve(data.file) : reject(Error(data.error));
+            worker.onmessageerror = worker.onerror = () => reject(Error("Could not prepare the project file."));
+            worker.postMessage(job);
+          });
+          downloadBlob(filename, blob);
+        } finally {
+          worker.terminate();
+        }
+      } else {
+        // Includes edits waiting for a solve, failed calculations and legacy previews.
+        downloadText(filename, JSON.stringify({ ...importNotes(bundle), network:toProjectNetwork(bundle.network),
+          reportInfo:this.reportInfo }, null, 2), "application/json;charset=utf-8");
+      }
+      const detail = copy ? "Copied the original saved calculation." : solved
+        ? "Inputs and results saved together." : "Inputs only. Recalculate with the live engine.";
+      this.toast("ok", "Model saved", filename + " · " + detail);
+    } catch (err) {
+      this.toast("fail", "Project not saved", err instanceof Error ? err.message : String(err));
+    }
   }
 }
 
@@ -7198,7 +7679,7 @@ function valveControlHtml(control: ValveControl | undefined): string {
   if (control.type === "throttle") {
     const ch = control.characteristic ?? "linear";
     rows.push(`<div class="form-grid-2">
-      <label class="field"><span>Opening (%)</span><input type="number" id="ed-e-vopening" step="5" min="0" max="100" value="${Math.round((control.opening ?? 1) * 1000) / 10}" title="Relative travel; below 100 % needs a flow coefficient." /></label>
+      <label class="field"><span>Opening (%)</span><input type="number" id="ed-e-vopening" step="any" min="0" max="100" value="${(control.opening ?? 1) * 100}" title="Relative travel; below 100 % needs a flow coefficient." /></label>
       <label class="field"><span>Characteristic</span>
         <select id="ed-e-vchar">
           <option value="linear" ${ch === "linear" ? "selected" : ""}>Linear</option>
@@ -7210,56 +7691,64 @@ function valveControlHtml(control: ValveControl | undefined): string {
   } else if (control.type === "prv" || control.type === "psv") {
     const bar = control.setpointPa === undefined ? "" : String(control.setpointPa / 1e5);
     const side = control.type === "prv" ? "downstream" : "upstream";
-    rows.push(`<label class="field"><span>Setpoint (bar g)</span><input type="number" id="ed-e-vsetpa" step="0.1" value="${bar}" title="Gauge pressure the valve holds at its ${side} node." /></label>`);
+    rows.push(`<label class="field"><span>Setpoint (bar g)</span><input type="number" id="ed-e-vsetpa" step="any" value="${bar}" title="Gauge pressure the valve holds at its ${side} node." /></label>`);
   } else if (control.type === "fcv") {
     const m3h = control.setpointM3S === undefined ? "" : String(control.setpointM3S * 3600);
-    rows.push(`<label class="field"><span>Setpoint (m³/h)</span><input type="number" id="ed-e-vsetq" step="0.5" min="0" value="${m3h}" title="Flow the valve holds in the run direction (from → to)." /></label>`);
+    rows.push(`<label class="field"><span>Setpoint (m³/h)</span><input type="number" id="ed-e-vsetq" step="any" min="0" value="${m3h}" title="Flow the valve holds in the run direction (from → to)." /></label>`);
   }
-  rows.push(`<label class="field"><span>F<sub>L</sub> (optional)</span><input type="number" id="ed-e-vfl" step="0.05" min="0" max="1" value="${num(control.fl)}" title="Liquid pressure recovery factor: flags choked flow when Δp > F_L²(P1 − F_F·Pv). Leave empty to skip the check." /></label>`);
+  rows.push(`<label class="field"><span>F<sub>L</sub> (optional)</span><input type="number" id="ed-e-vfl" step="any" min="0" max="1" value="${num(control.fl)}" title="Liquid pressure recovery factor: flags choked flow when Δp > F_L²(P1 − F_F·Pv). Leave empty to skip the check." /></label>`);
   return typeRow + rows.join("");
 }
 
-function optionalNumber(id: string): number | undefined {
-  const el = document.getElementById(id) as HTMLInputElement | null;
-  if (!el || el.value.trim() === "") return undefined;
-  const v = Number(el.value);
-  return Number.isFinite(v) ? v : undefined;
-}
-
-/** Valve control from the editor fields, carrying over what the new type keeps. */
-function readValveControl(previous: ValveControl | undefined): ValveControl | undefined {
-  const typeEl = document.getElementById("ed-e-vtype") as HTMLSelectElement | null;
-  const type = (typeEl?.value ?? previous?.type ?? "none") as ValveType | "none";
-  if (type === "none") return undefined;
-  const sameType = previous?.type === type;
-  const control: ValveControl = { type };
-
-  const unitEl = document.getElementById("ed-e-vcoeff-unit") as HTMLSelectElement | null;
-  const coeff = optionalNumber("ed-e-vcoeff");
-  if (unitEl) {
-    if (unitEl.value === "cv" && coeff !== undefined) control.flowCoeff = { cv: coeff };
-    if (unitEl.value === "kv" && coeff !== undefined) control.flowCoeff = { kv: coeff };
-  } else if (previous?.flowCoeff) {
-    control.flowCoeff = previous.flowCoeff;
+/** A coefficient needs both a unit and a value. All other edits are independent. */
+function editValveField(control: ValveControl, el: HTMLInputElement | HTMLSelectElement, number: number | undefined): string | undefined {
+  switch (el.id) {
+    case "ed-e-vcoeff-unit":
+    case "ed-e-vcoeff": {
+      const unit = byId<HTMLSelectElement>("ed-e-vcoeff-unit").value;
+      const input = byId<HTMLInputElement>("ed-e-vcoeff");
+      if (unit === "none") {
+        if (el === input) return "Choose Cv or Kv first.";
+        if ((control.opening ?? 1) < 1) return "A partially open throttle needs a flow coefficient.";
+        delete control.flowCoeff;
+        input.value = "";
+      } else if (el !== input && !input.value && !control.flowCoeff) {
+        input.focus();
+        input.placeholder = "K only until entered";
+      } else {
+        const coeff = editNumber(input.value);
+        if (coeff === undefined || coeff <= 0) return "Enter a positive flow coefficient or select K only.";
+        control.flowCoeff = unit === "cv" ? { cv: coeff } : { kv: coeff };
+      }
+      return;
+    }
+    case "ed-e-vopening":
+      if (number === undefined || number < 0 || number > 100 || (number > 0 && number / 100 === 0)) {
+        return "Enter an opening from 0 to 100 %.";
+      }
+      if (number < 100 && !control.flowCoeff) return "Enter Cv or Kv before reducing the opening.";
+      control.opening = number / 100;
+      return;
+    case "ed-e-vchar":
+      if (el.value !== "linear" && el.value !== "equalPercentage" && el.value !== "quickOpening") return "Choose a characteristic.";
+      control.characteristic = el.value;
+      return;
+    case "ed-e-vsetpa":
+      if (number === undefined || !Number.isFinite(number * 1e5)) return "Enter a pressure in bar gauge.";
+      control.setpointPa = number * 1e5;
+      return;
+    case "ed-e-vsetq":
+      if (number === undefined || number < 0 || (number > 0 && number / 3600 === 0)) return "Enter a flow of 0 m³/h or more.";
+      control.setpointM3S = number / 3600;
+      return;
+    case "ed-e-vfl":
+      if (!el.value && !el.validity.badInput) delete control.fl;
+      else if (number === undefined || number <= 0 || number > 1) return "Enter FL above 0 and at most 1, or leave it empty.";
+      else control.fl = number;
+      return;
+    default:
+      return "Reopen the valve editor and try again.";
   }
-  const fl = previous ? optionalNumber("ed-e-vfl") : undefined;
-  if (fl !== undefined) control.fl = fl;
-  if (previous?.ff !== undefined) control.ff = previous.ff;
-
-  if (type === "throttle") {
-    const opening = sameType ? optionalNumber("ed-e-vopening") : undefined;
-    if (opening !== undefined) control.opening = Math.min(1, Math.max(0, opening / 100));
-    const ch = sameType ? (document.getElementById("ed-e-vchar") as HTMLSelectElement | null)?.value : undefined;
-    if (ch === "linear" || ch === "equalPercentage" || ch === "quickOpening") control.characteristic = ch;
-    if (sameType && previous?.rangeability !== undefined) control.rangeability = previous.rangeability;
-  } else if (type === "prv" || type === "psv") {
-    const bar = sameType ? optionalNumber("ed-e-vsetpa") : undefined;
-    control.setpointPa = bar !== undefined ? bar * 1e5 : previous?.setpointPa ?? 3e5;
-  } else if (type === "fcv") {
-    const m3h = sameType ? optionalNumber("ed-e-vsetq") : undefined;
-    control.setpointM3S = m3h !== undefined ? m3h / 3600 : previous?.setpointM3S ?? 0.01;
-  }
-  return control;
 }
 
 /** Valve status in the hydraulics table: type, status and, on hover, Δp and residual. */

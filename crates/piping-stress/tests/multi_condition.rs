@@ -284,6 +284,63 @@ fn greatest_range_takes_f_from_the_equivalent_cycles_of_eq_1d() {
 }
 
 #[test]
+fn range_coverage_requires_unique_pairs_and_every_run() {
+    for cases in [vec![], vec![condition("ONE", 21.)]] {
+        let net = anchored_line(cases);
+        let single = solve_stress(&net, &StressOptions::default()).unwrap();
+        assert!(single.ranges_verified() && single.ranges_verified_for(&net));
+    }
+    let net = anchored_line(vec![condition("A", 21.), condition("B", 22.), condition("C", 23.)]);
+    let mut full = solve_stress(&net, &StressOptions::default()).unwrap();
+    assert!(full.passed && full.ranges_verified());
+    full.condition_ranges.reverse();
+    full.condition_ranges[0].edges.reverse();
+    assert!(full.ranges_verified());
+
+    let mut other = net.clone();
+    other.edges[0].id = 999;
+    assert!(!full.ranges_verified_for(&other));
+    other.edges[0].id = other.edges[1].id;
+    assert!(!full.ranges_verified_for(&other));
+    other = net.clone();
+    other.edges.reverse();
+    assert!(full.ranges_verified_for(&other));
+
+    let broken = |edit: fn(&mut piping_stress::StressResult)| {
+        let mut copy = full.clone();
+        edit(&mut copy);
+        assert!(!copy.ranges_verified());
+    };
+    broken(|r| r.condition_ranges[0].edges[0].sa_mpa = 0.);
+    broken(|r| r.condition_ranges[0].edges[0].se_mpa = f64::NAN);
+    broken(|r| r.condition_stresses[1].edges[0].sl_ratio = r.max_ratio + 0.1);
+    broken(|r| {
+        let edge = &mut r.condition_ranges[0].edges[0];
+        edge.se_mpa = edge.sa_mpa * 2.;
+        edge.se_ratio = 2.;
+    });
+    broken(|r| r.condition_ranges[0] = r.condition_ranges[1].clone());
+    broken(|r| r.condition_ranges[0].from_condition = "UNKNOWN".into());
+    broken(|r| {
+        let pair = &mut r.condition_ranges[0];
+        std::mem::swap(&mut pair.from_condition, &mut pair.to_condition);
+    });
+    broken(|r| { r.condition_ranges[0].edges.pop(); });
+    broken(|r| {
+        let rows = &mut r.condition_ranges[0].edges;
+        rows[0].edge_id = rows[1].edge_id;
+    });
+    broken(|r| r.condition_ranges[0].edges[0].edge_id = 999);
+    broken(|r| r.condition_stresses[0] = r.condition_stresses[1].clone());
+    broken(|r| { r.condition_stresses[0].edges.pop(); });
+    broken(|r| r.edges[0].edge_id = r.edges[1].edge_id);
+    broken(|r| {
+        r.condition_stresses.clear();
+        r.condition_ranges.clear();
+    });
+}
+
+#[test]
 fn pressure_cycle_retains_the_numbers_but_requires_review() {
     let mut net = anchored_line(vec![condition("LOW", INSTALL_C), condition("HIGH", INSTALL_C)]);
     net.conditions[1].pressure_pa = 2_000_000.;

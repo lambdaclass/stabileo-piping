@@ -9,7 +9,8 @@
 //! * `-1.0101` marks a blank field. A blank dimension, temperature, pressure or material
 //!   property repeats the value of the previous element (CAESAR II carries element data
 //!   forward; the neutral file of the same job writes the repeated values out). A blank delta,
-//!   weight, gap, stiffness or friction is zero.
+//!   weight, gap, stiffness or friction is zero. Invalid numeric input must be rejected before
+//!   applying these defaults.
 //! * Restraint `TYPE` uses its own numbering: 0 ANC, 1 X, 2 Y, 3 Z, 4 RX, 5 RY, 6 RZ, 7 GUI,
 //!   10 LIM, 16 +X, 17 +Y, 18 +Z, and also 9 GUI, 12 LIM, 31 RX2, 32 RY2, 33 RZ2. 0–3, 5–7,
 //!   9, 10, 12, 17, 18 and 31–33 were matched against the restraint types printed in the output
@@ -57,6 +58,10 @@ pub(crate) struct XmlElement {
     pub offset: usize,
 }
 
+fn finite_number(value: &str) -> Option<f64> {
+    value.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
 impl XmlElement {
     pub fn attr(&self, key: &str) -> Option<&str> {
         self.attrs
@@ -66,11 +71,7 @@ impl XmlElement {
     }
 
     pub fn num(&self, key: &str) -> Option<f64> {
-        self.attr(key)?
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite())
+        finite_number(self.attr(key)?)
     }
 
     pub fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a XmlElement> {
@@ -250,6 +251,14 @@ pub(crate) fn parse_xml(text: &str) -> Result<XmlElement, String> {
                 let value_len = text[value_start..]
                     .find(quote as char)
                     .ok_or_else(|| format!("XML: unterminated attribute {key} in <{name}>"))?;
+                // Attribute lookup returns the first match. Reject ambiguous input
+                // and output before either reader can silently use one value.
+                if element.attr(key).is_some() {
+                    return Err(format!(
+                        "CAESAR II XML line {}: duplicate attribute {key} on <{name}>.",
+                        line_of(text, key_start)
+                    ));
+                }
                 element.attrs.push((
                     key.to_string(),
                     decode_entities(&text[value_start..value_start + value_len]),
@@ -337,7 +346,164 @@ fn line_of(text: &str, offset: usize) -> usize {
     text[..offset.min(text.len())].matches('\n').count() + 1
 }
 
+/// Check only the numeric attributes used on this record. Missing attributes and the
+/// finite XML blank marker retain their normal meaning in `given`. In particular, a
+/// corrupt pressure must never inherit the previous pressure or become zero.
+fn check_input_numbers(text: &str, row: &XmlElement, keys: &[&str]) -> Result<(), String> {
+    for key in keys {
+        let Some(value) = row.attr(key) else {
+            continue;
+        };
+        // These keys select a node, restraint, fitting or vector. Rounding a
+        // fractional identifier can move a load to the wrong place.
+        let discrete = matches!(
+            *key,
+            "FROM_NODE"
+                | "TO_NODE"
+                | "NODE"
+                | "CNODE"
+                | "NODE_NUM"
+                | "BRANCHNODE"
+                | "NODE1"
+                | "NODE2"
+                | "NODE3"
+                | "NUMBER"
+                | "TYPE"
+        );
+        if finite_number(value).is_some_and(|v| {
+            !discrete || is_blank(v) || (v.fract() == 0. && v.abs() <= u32::MAX as f64)
+        }) {
+            continue;
+        }
+        return Err(format!(
+            "CAESAR II XML input line {}: invalid numeric attribute {key} on <{}>.",
+            line_of(text, row.offset),
+            row.name
+        ));
+    }
+    Ok(())
+}
+
+const TEMPERATURE_KEYS: [&str; 9] = [
+    "TEMP_EXP_C1",
+    "TEMP_EXP_C2",
+    "TEMP_EXP_C3",
+    "TEMP_EXP_C4",
+    "TEMP_EXP_C5",
+    "TEMP_EXP_C6",
+    "TEMP_EXP_C7",
+    "TEMP_EXP_C8",
+    "TEMP_EXP_C9",
+];
+const PRESSURE_KEYS: [&str; 9] = [
+    "PRESSURE1",
+    "PRESSURE2",
+    "PRESSURE3",
+    "PRESSURE4",
+    "PRESSURE5",
+    "PRESSURE6",
+    "PRESSURE7",
+    "PRESSURE8",
+    "PRESSURE9",
+];
+
+fn check_element_numbers(text: &str, element: &XmlElement) -> Result<(), String> {
+    check_input_numbers(
+        text,
+        element,
+        &[
+            "FROM_NODE",
+            "TO_NODE",
+            "DELTA_X",
+            "DELTA_Y",
+            "DELTA_Z",
+            "DIAMETER",
+            "WALL_THICK",
+            "INSUL_THICK",
+            "CORR_ALLOW",
+            "MODULUS",
+            "POISSONS",
+            "PIPE_DENSITY",
+            "INSUL_DENSITY",
+            "FLUID_DENSITY",
+        ],
+    )?;
+    check_input_numbers(text, element, &TEMPERATURE_KEYS)?;
+    check_input_numbers(text, element, &PRESSURE_KEYS)?;
+    for row in &element.children {
+        let keys: &[&str] = match row.name.as_str() {
+            "RESTRAINT" => &[
+                "NODE",
+                "TYPE",
+                "STIFFNESS",
+                "GAP",
+                "FRIC_COEF",
+                "CNODE",
+                "XCOSINE",
+                "YCOSINE",
+                "ZCOSINE",
+            ],
+            "SIF" => &[
+                "NODE",
+                "TYPE",
+                "BRANCHNODE",
+                "SIF_IN",
+                "SIF_OUT",
+                "PAD_THK",
+                "CROTCH",
+            ],
+            "FORCESMOMENTS" | "DISPLACEMENTS" => {
+                let components = if row.name == "FORCESMOMENTS" {
+                    ["NUMBER", "FX", "FY", "FZ", "MX", "MY", "MZ"]
+                } else {
+                    ["NUMBER", "DX", "DY", "DZ", "RX", "RY", "RZ"]
+                };
+                let mut seen = [false; 9];
+                for vector in row.children_named("VECTOR") {
+                    check_input_numbers(text, vector, &components)?;
+                    if let Some(number @ 1..=9) = given(vector, "NUMBER").map(|v| v as usize) {
+                        if seen[number - 1] {
+                            return Err(format!(
+                                "CAESAR II XML input line {}: duplicate VECTOR NUMBER {number} on <{}>.",
+                                line_of(text, vector.offset),
+                                row.name
+                            ));
+                        }
+                        seen[number - 1] = true;
+                    }
+                }
+                &["NODE_NUM"]
+            }
+            "BEND" => &[
+                "RADIUS",
+                "TYPE",
+                "FITTINGTHICKNESS",
+                "KFACTOR",
+                "NUM_MITER",
+                "NODE1",
+                "NODE2",
+                "NODE3",
+                "ANGLE1",
+                "ANGLE2",
+                "ANGLE3",
+            ],
+            "RIGID" => &["WEIGHT"],
+            "HANGER" => &["NODE", "COLD_LOAD", "HOT_LOAD", "NUM_HGR", "CNODE"],
+            "ALLOWABLESTRESS" => {
+                for case in row.children_named("CASE") {
+                    check_input_numbers(text, case, &["HOT_ALLOW"])?;
+                }
+                &["COLD_ALLOW"]
+            }
+            _ => continue,
+        };
+        check_input_numbers(text, row, keys)?;
+    }
+    Ok(())
+}
+
 fn units_from_xml(
+    text: &str,
     model: &XmlElement,
     warnings: &mut Vec<ImportWarning>,
 ) -> Result<([f64; 22], Vec<String>), String> {
@@ -349,6 +515,7 @@ fn units_from_xml(
             .iter()
             .find_map(|n| units.child(n))
             .ok_or_else(|| format!("CAESAR II XML UNITS lacks {}", names[0]))?;
+        check_input_numbers(text, el, &["FACTOR"])?;
         let factor = el
             .num("FACTOR")
             .ok_or_else(|| format!("CAESAR II XML UNITS {} has no FACTOR", names[0]))?;
@@ -459,7 +626,8 @@ fn input_model(text: &str, root: &XmlElement, options: CaesarXmlOptions) -> Resu
         .child("PIPINGMODEL")
         .ok_or("CAESAR II XML input has no PIPINGMODEL")?;
     let mut warnings = Vec::new();
-    let (factors, unit_labels) = units_from_xml(model, &mut warnings)?;
+    check_input_numbers(text, model, &["NUMELT", "NUMISECT"])?;
+    let (factors, unit_labels) = units_from_xml(text, model, &mut warnings)?;
 
     let mut raw = CiiRaw {
         version: root
@@ -493,18 +661,14 @@ fn input_model(text: &str, root: &XmlElement, options: CaesarXmlOptions) -> Resu
     let mut materials: BTreeMap<String, usize> = BTreeMap::new();
     let mut restraint_codes_skipped: Vec<String> = Vec::new();
     for el in model.children_named("PIPINGELEMENT") {
+        check_element_numbers(text, el)?;
         let line = line_of(text, el.offset);
         let carry = |key: &str, old: Option<f64>| given(el, key).or(old).unwrap_or(0.0);
         let prev = previous.as_ref();
-        let temperatures: [f64; 9] = std::array::from_fn(|k| {
-            carry(
-                &format!("TEMP_EXP_C{}", k + 1),
-                prev.map(|p| p.temperatures[k]),
-            )
-        });
-        let pressures: [f64; 9] = std::array::from_fn(|k| {
-            carry(&format!("PRESSURE{}", k + 1), prev.map(|p| p.pressures[k]))
-        });
+        let temperatures: [f64; 9] =
+            std::array::from_fn(|k| carry(TEMPERATURE_KEYS[k], prev.map(|p| p.temperatures[k])));
+        let pressures: [f64; 9] =
+            std::array::from_fn(|k| carry(PRESSURE_KEYS[k], prev.map(|p| p.pressures[k])));
         for key in [
             "HYDRO_PRESSURE",
             "REFRACTORY_DENSITY",
@@ -1187,6 +1351,35 @@ pub fn parse_review_pair(
     output: &str,
     options: CaesarXmlOptions,
 ) -> Result<(CiiRaw, CaesarOutput, bool), String> {
+    read_pair(input, output, options, false)
+}
+
+/// Geometry replay uses the same checked case records as the stress comparison.
+/// It has a narrower unit contract for the printed motions and restraint forces.
+pub fn geometry_reference(
+    input: &str,
+    output: &str,
+) -> Result<(CaesarOutput, Vec<ImportWarning>), String> {
+    let (raw, mut result, _) = read_pair(input, output, CaesarXmlOptions::default(), true)?;
+    result
+        .cases
+        .retain(|case| !case.displacements.is_empty() || !case.restraints.is_empty());
+    if result
+        .cases
+        .iter()
+        .any(|case| case.number.is_none() || case.kind.is_empty())
+    {
+        return Err("Unreadable load case in geometry comparison.".into());
+    }
+    Ok((result, raw.format_warnings))
+}
+
+fn read_pair(
+    input: &str,
+    output: &str,
+    options: CaesarXmlOptions,
+    geometry: bool,
+) -> Result<(CiiRaw, CaesarOutput, bool), String> {
     fn job(root: &XmlElement) -> Option<String> {
         let name = root
             .child("PIPINGMODEL")?
@@ -1201,13 +1394,30 @@ pub fn parse_review_pair(
         (!base.is_empty()).then(|| base.to_ascii_lowercase())
     }
     let source = parse_xml(input)?;
+    review::check_model(&source)?;
     let mut raw = input_model(input, &source, options)?;
     let input_job = job(&source);
     let zero_intersections =
         source.child("PIPINGMODEL").and_then(|m| m.num("NUMISECT")) == Some(0.);
     drop(source);
     let target = parse_xml(output)?;
+    review::check_model(&target)?;
     let out = read_output(&target, true)?;
+    let mut numbers = std::collections::BTreeSet::new();
+    if out
+        .cases
+        .iter()
+        .filter_map(|c| c.number)
+        .any(|n| !numbers.insert(n))
+    {
+        return Err("The same case number has more than one definition.".into());
+    }
+    if out.cases.is_empty() || out.cases.len() > 512 {
+        return Err("Expected 1 to 512 output cases.".into());
+    }
+    if geometry {
+        review::check_geometry_units(target.child("PIPINGMODEL").ok_or("Missing PIPINGMODEL")?)?;
+    }
     match (input_job, job(&target)) {
         (Some(a), Some(b)) if a != b => {
             return Err("Input and output JOBNAME differ. Select exports from the same job.".into())
@@ -1250,7 +1460,7 @@ fn read_output(root: &XmlElement, strict: bool) -> Result<CaesarOutput, String> 
             out.cases.len() - 1
         })
     };
-    let mut filled: Vec<(String, String)> = Vec::new();
+    let mut filled: BTreeMap<(&str, &str), &XmlElement> = BTreeMap::new();
     for report in &model.children {
         let Some(label) = report.attr("LOADCASE") else {
             if report.name == "HANGER_REPORT" {
@@ -1272,15 +1482,36 @@ fn read_output(root: &XmlElement, strict: bool) -> Result<CaesarOutput, String> 
             }
             continue;
         };
-        let label = label.trim().to_string();
-        let key = (label.clone(), report.name.clone());
-        if filled.contains(&key) {
-            if !out.repeated_cases.contains(&label) {
-                out.repeated_cases.push(label);
+        if strict
+            && !matches!(
+                report.name.as_str(),
+                "DISPLACEMENT_REPORT"
+                    | "RESTRAINT_REPORT"
+                    | "STRESS_REPORT"
+                    | "GLOBAL_FORCE_REPORT"
+            )
+        {
+            continue;
+        }
+        let label = label.trim();
+        let key = (label, report.name.as_str());
+        if let Some(first) = filled.get(&key) {
+            if strict && !review::same_report(first, report) {
+                let case = parse_case_label(label)
+                    .0
+                    .map(|n| format!(" for case {n}"))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "{}: conflicting copies{case}. Export a single report per load case.",
+                    report.name
+                ));
+            }
+            if !out.repeated_cases.iter().any(|s| s == label) {
+                out.repeated_cases.push(label.to_string());
             }
             continue;
         }
-        let index = case_index(&label, &mut out);
+        let index = case_index(label, &mut out);
         let case = &mut out.cases[index];
         match report.name.as_str() {
             "DISPLACEMENT_REPORT" => {
@@ -1364,7 +1595,7 @@ fn read_output(root: &XmlElement, strict: bool) -> Result<CaesarOutput, String> 
             }
             _ => continue,
         }
-        filled.push(key);
+        filled.insert(key, report);
     }
     if out.cases.is_empty() {
         return Err("CAESAR II XML output contains no load-case reports".into());
@@ -1777,6 +2008,194 @@ mod tests {
             .warnings
             .iter()
             .any(|w| w.code == "ciiBranchWithoutBranch"));
+    }
+
+    fn review_reports(reports: &str) -> Result<CaesarOutput, String> {
+        let xml = format!(
+            r#"<CAESARII XML_TYPE="Output"><PIPINGMODEL JOBNAME="TEST">{reports}</PIPINGMODEL></CAESARII>"#
+        );
+        parse_review_pair(&input_xml(), &xml, CaesarXmlOptions::default()).map(|(_, out, _)| out)
+    }
+
+    #[test]
+    fn comparison_distinguishes_repeated_reports_from_conflicting_copies() {
+        let report = r#"<DISPLACEMENT_REPORT NUM_NODES="1" LOADCASE="CASE 1 (OPE) W">
+<NODE NUMBER="10"><TRANSLATIONS DX="0" DY="1" DZ="0" CNVCON="25.4"/>
+<ROTATIONS RX="0" RY="0" RZ="0" UNITS="deg."/></NODE></DISPLACEMENT_REPORT>"#;
+        let equivalent = report.replace(r#"DX="0" DY="1""#, r#"DY="&#49;" DX="0""#);
+        let first = format!("{report} <!-- repeated export --> {equivalent}");
+        let out = review_reports(&first).unwrap();
+        assert_eq!(out.cases.len(), 1);
+        assert_eq!(out.cases[0].displacements.len(), 1);
+        assert_eq!(out.repeated_cases, ["CASE 1 (OPE) W"]);
+        for conflict in [
+            report.replace("25.4", "25.400001"),
+            report.replace(r#"DY="1""#, r#"DY="2""#),
+            report.replace("deg.", "rad"),
+            report.replace("10", "11"),
+            r#"<DISPLACEMENT_REPORT NUM_NODES="0" LOADCASE="CASE 1 (OPE) W"/>"#.to_string(),
+        ] {
+            for pair in [format!("{first}{conflict}"), format!("{conflict}{first}")] {
+                let error = review_reports(&pair).unwrap_err();
+                assert!(error.contains("DISPLACEMENT_REPORT: conflicting copies for case 1"));
+            }
+        }
+    }
+
+    #[test]
+    fn comparison_checks_each_declared_count_including_zero_without_requiring_reports() {
+        let empty = r#"<DISPLACEMENT_REPORT LOADCASE="CASE 1 (HYD) WW+HP"/>"#;
+        assert!(review_reports(empty).unwrap().cases[0]
+            .displacements
+            .is_empty());
+        for (tag, key) in [
+            ("DISPLACEMENT_REPORT", "NUM_NODES"),
+            ("RESTRAINT_REPORT", "NUM_RESTRAINTS"),
+            ("STRESS_REPORT", "NUM_ELEMENTS"),
+            ("GLOBAL_FORCE_REPORT", "NUM_ELEMENTS"),
+            ("HANGER_REPORT", "NUM_HANGERS"),
+        ] {
+            let label = if tag == "HANGER_REPORT" {
+                ""
+            } else {
+                r#"LOADCASE="CASE 2 (SUS) W""#
+            };
+            let table = |count| format!(r#"{empty}<{tag} {label} {key}="{count}"/>"#);
+            assert!(review_reports(&table(" 0 ")).is_ok());
+            for count in ["", "-1", "½", "0.1", "NaN", "4294967296", "1"] {
+                let error = review_reports(&table(count)).unwrap_err();
+                assert!(error.contains(key) && error.contains(tag), "{error}");
+            }
+        }
+        let hanger = r#"<HANGER_REPORT NUM_HANGERS="0"/>"#;
+        for invalid in [
+            format!("{hanger}{hanger}"),
+            hanger.replace("NUM_HANGERS", r#"LOADCASE="L2" NUM_HANGERS"#),
+        ] {
+            assert!(review_reports(&format!("{empty}{invalid}"))
+                .unwrap_err()
+                .contains("HANGER_REPORT"));
+        }
+    }
+
+    #[test]
+    fn comparison_never_selects_the_first_of_multiple_models() {
+        let source = input_xml();
+        let target = r#"<CAESARII XML_TYPE="Output"><PIPINGMODEL JOBNAME="TEST"><DISPLACEMENT_REPORT LOADCASE="CASE 1 (HYD) WW"/></PIPINGMODEL></CAESARII>"#;
+        let extra = |s: &str| s.replace("</CAESARII>", "<PIPINGMODEL/></CAESARII>");
+        for (a, b) in [
+            (extra(&source), target.to_string()),
+            (source.clone(), extra(target)),
+        ] {
+            let error = parse_review_pair(&a, &b, CaesarXmlOptions::default()).unwrap_err();
+            assert!(error.contains("Multiple PIPINGMODEL"));
+        }
+    }
+
+    #[test]
+    fn invalid_pressure_is_never_inherited_or_zeroed_in_import_or_review() {
+        let output = r#"<CAESARII XML_TYPE="Output"><PIPINGMODEL JOBNAME="TEST">
+<DISPLACEMENT_REPORT NUM_NODES="1" LOADCASE="CASE 1 (OPE) W+T1+P1">
+<NODE NUMBER="10"><TRANSLATIONS DX="0" DY="0" DZ="0" CNVCON="25.4"/>
+<ROTATIONS RX="0" RY="0" RZ="0" UNITS="deg."/></NODE></DISPLACEMENT_REPORT>
+</PIPINGMODEL></CAESARII>"#;
+        let review = |xml: &str| parse_review_pair(xml, output, CaesarXmlOptions::default());
+        let first = r#"PRESSURE1="1000.000000""#;
+        let second = r#"PRESSURE1="-1.010100""#;
+        let source = input_xml().replace(first, r#"PRESSURE1=" 3.0E+4 ""#);
+        let (raw, _, _) = review(&source).unwrap();
+        assert_eq!(raw.elements[0].pressures[0], 30_000.);
+        assert_eq!(raw.elements[1].pressures[0], 30_000.);
+        let imported = import_caesar_input_xml(&source.replace(second, "")).unwrap();
+        assert!((imported.network.conditions[0].pressure_pa - 30e6).abs() < 1e-3);
+
+        for (field, line) in [(first, 3), (second, 4)] {
+            for bad in ["30,000", "NaN", "-inf", "1e999", "", "not-a-number"] {
+                let xml = input_xml().replace(field, &format!(r#"PRESSURE1="{bad}""#));
+                let error = import_caesar_input_xml(&xml).unwrap_err();
+                assert!(
+                    error.contains(&format!("line {line}: invalid numeric attribute PRESSURE1"))
+                );
+                assert_eq!(review(&xml).unwrap_err(), error);
+                assert!(!error.contains("not-a-number"));
+            }
+        }
+        let duplicate = input_xml().replace(first, r#"PRESSURE1="0" PRESSURE1="30000""#);
+        let error = import_caesar_input_xml(&duplicate).unwrap_err();
+        assert!(error.contains("duplicate attribute PRESSURE1"));
+        assert_eq!(review(&duplicate).unwrap_err(), error);
+    }
+
+    #[test]
+    fn ambiguous_vector_or_fractional_node_cannot_select_a_different_load() {
+        for (key, bad) in [
+            ("FROM_NODE", "10.1"),
+            ("NODE_NUM", "29.999"),
+            ("NUMBER", "1.1"),
+            ("CNODE", "1e20"),
+        ] {
+            let xml = input_xml().replacen(
+                &format!(r#" {key}=""#),
+                &format!(r#" {key}="{bad}" OLD=""#),
+                1,
+            );
+            let error = parse_caesar_input_xml(&xml).unwrap_err();
+            assert!(
+                error.contains(&format!("invalid numeric attribute {key} ")),
+                "{error}"
+            );
+        }
+        let xml = input_xml().replace("<VECTOR ", r#"<VECTOR NUMBER="1.0" FY="0"/><VECTOR "#);
+        assert!(parse_caesar_input_xml(&xml)
+            .unwrap_err()
+            .contains("duplicate VECTOR NUMBER 1"));
+    }
+
+    #[test]
+    fn input_number_checks_are_scoped_to_known_fields_on_each_record() {
+        let xml = input_xml().replacen(
+            "</PIPINGELEMENT>",
+            r#"<DISPLACEMENTS NODE_NUM="20"><VECTOR NUMBER="1" DX="0" NOTE="free"/></DISPLACEMENTS>
+<SIF NODE="20" TYPE="3" SIF_OUT="1.2" LABEL="user fitting"/>
+<HANGER NODE="20" COLD_LOAD="10" TAG="free"/>
+<ALLOWABLESTRESS COLD_ALLOW="200"><CASE HOT_ALLOW="150"/></ALLOWABLESTRESS>
+<VENDOR TYPE="custom" PRESSURE1="free"><VECTOR NUMBER="name" FX="free"/></VENDOR>
+</PIPINGELEMENT>"#,
+            1,
+        );
+        let xml = xml.replace(r#"NAME="""#, r#"NAME="free" PRESSURE_NOTE="test""#);
+        let raw = parse_caesar_input_xml(&xml).unwrap();
+        assert_eq!(raw.rigids[0].rigid_type, 3.0);
+        assert_eq!(raw.displacements[0].vectors[0][0], 0.);
+        assert_eq!(raw.displacements[0].vectors[0][1], FREE_DOF);
+        for key in [
+            "TEMP_EXP_C9",
+            "PRESSURE9",
+            "WALL_THICK",
+            "MODULUS",
+            "DELTA_Y",
+            "FROM_NODE",
+            "STIFFNESS",
+            "FRIC_COEF",
+            "GAP",
+            "CNODE",
+            "SIF_OUT",
+            "WEIGHT",
+            "RADIUS",
+            "COLD_LOAD",
+            "HOT_ALLOW",
+            "NUMBER",
+            "FY",
+            "DX",
+            "FACTOR",
+        ] {
+            let bad = xml.replacen(&format!(r#" {key}=""#), &format!(r#" {key}="oops"#), 1);
+            let error = parse_caesar_input_xml(&bad).unwrap_err();
+            assert!(
+                error.contains(&format!("invalid numeric attribute {key} ")),
+                "{error}"
+            );
+        }
     }
 
     #[test]

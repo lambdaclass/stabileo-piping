@@ -6,6 +6,27 @@ import type { PipingNetwork, StressSectionData } from "./types";
 
 type Keyed = Record<string, unknown>;
 
+const pointRecords = ["branches", "pendingBranchSifs", "joints", "snubbers", "guideStops",
+  "lineStopStiffnessKnM", "bilinearStops", "fixedDofs", "oneWayDofs"];
+
+/** Explain which reference would be lost before pruning a point during a geometry edit. */
+export function pointReference(net: PipingNetwork, id: number): string | undefined {
+  const data = net.stressData;
+  for (const [name, c] of Object.entries(data?.cases ?? {})) {
+    if (Object.hasOwn(c.loads ?? {}, id)) return `carries a load in case ${name}.`;
+    if (Object.hasOwn(c.movements ?? {}, id)) return `has an imposed movement in case ${name}.`;
+  }
+  if (Array.isArray(data?.nodeLinks) && data.nodeLinks.some(link => link.a === id || link.b === id))
+    return "is linked to another node.";
+  if (data?.ciiReducerMidpoints?.includes(id)) return "defines an imported reducer.";
+  for (const key of pointRecords)
+    if (data?.[key] && Object.hasOwn(data[key], id)) return `has structural data (${key}).`;
+  if (net.plantEquipment?.some(p => (p as { nodeId?: number })?.nodeId === id))
+    return "carries an equipment connection.";
+  if (net.linePlans?.some(p => p.breaks.includes(id) || p.welds?.some(w => w.node === id)))
+    return "is referenced by a spool break or weld.";
+}
+
 const caseRuns = (net: PipingNetwork): Keyed[] =>
   Object.values(net.stressData?.cases ?? {}).flatMap((c) => {
     const edges = (c as { edges?: Keyed }).edges;
@@ -110,7 +131,7 @@ export function pruneStressData(net: PipingNetwork): void {
     if (map && typeof map === "object") for (const key of Object.keys(map)) if (!keep.has(key)) delete (map as Keyed)[key];
   };
   for (const name of ["sections", "miterBends", "pumps", "inlineComponents"]) prune(data[name], runs);
-  for (const name of ["branches", "pendingBranchSifs", "joints", "snubbers", "guideStops", "lineStopStiffnessKnM", "bilinearStops", "fixedDofs", "oneWayDofs"]) prune(data[name], points);
+  for (const name of pointRecords) prune(data[name], points);
   for (const c of Object.values(data.cases ?? {}) as Keyed[]) {
     prune(c.edges, runs);
     prune(c.movements, points);

@@ -2,6 +2,8 @@
 
 Use **Model → Equipment** to attach a vertical vessel or a horizontal heat exchanger to an existing pipe end. The register records one row per nozzle for layout review. Rows with the same equipment tag are separate nozzles on one shell.
 
+Use the [equipment worksheet](EQUIPMENT_WORKSHEET.md) to paste dimensions and component limits, correct several nozzles and apply the register in one revision.
+
 ## Reproduce the cooling water layout
 
 1. Open [P-101](examples/cooling-water-p101.json) and wait for the solve.

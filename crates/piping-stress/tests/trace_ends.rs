@@ -72,5 +72,10 @@ fn traced_ends_follow_envelopes_and_leave_default_results_intact() {
         }
     }
     remove_evidence(&mut stripped);
-    assert_eq!(stripped, serde_json::to_value(plain).unwrap());
+    // Recording end actions changes the request, while every shared output must be identical.
+    let mut baseline = serde_json::to_value(plain).unwrap();
+    let first = baseline.as_object_mut().unwrap().remove("optionsFingerprint").unwrap();
+    let second = stripped.as_object_mut().unwrap().remove("optionsFingerprint").unwrap();
+    assert_ne!(first, second);
+    assert_eq!(stripped, baseline);
 }

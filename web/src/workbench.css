@@ -263,7 +263,7 @@
 #review-context dt { color:#526d80; }
 #review-context dd { margin:0; font-weight:600; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
 #review-context:not([hidden]) ~ #project-overview { display:none; }
-#app:has(#review-context:not([hidden])) #case-hud:not(:has([aria-pressed=true])) { display:none; }
+#app.review-context-open #case-hud:not(:has([aria-pressed=true])) { display:none; }
 #result-lead:not(:has(#result-data:not([hidden]) #stress-context:not([hidden]))) #stress-meta { display:none; }
 #stress-meta { margin-right:auto; }
 #stress-context .sub-pills { margin:0; }
@@ -422,7 +422,7 @@
 .line-filter select, #inspector-sections button { flex:1 auto; }
 #inspector-sections button { border-color:transparent; background:transparent; }
 #inspector-sections button:hover, .line-filter button:hover { background:#e2eff4; }
-#inspector-sections button[aria-pressed=true], #app:has(#btn-isolate.active) #line-isolate { color:white; background:#076977; }
+#inspector-sections button[aria-pressed=true], #app.isolating #line-isolate { color:white; background:#076977; }
 #properties[data-section=edit] :is(#review-context,#project-overview,.tt-row),
 #properties[data-section=geometry] :is(#review-context,[data-info=results],#editor-body),
 #properties[data-section=results] :is([data-info=geometry],#editor-body) { display:none; }
@@ -712,3 +712,43 @@
 #nav-timing b {color:white; font:600 15px/1.1 var(--font-mono)}
 #nav-timing svg {width:49%; height:22px; stroke:#62dcc6; fill:none; border-bottom:1px solid #486174}
 #nav-timing small {font-size:10.5px}
+
+/* Keep the coupled decision next to the case, including in the narrow dock. */
+#stress-verdict:not([hidden]) { display:flex; align-items:center; gap:10px; }
+#stress-verdict > span { flex:1; overflow-wrap:anywhere; }
+#stress-verdict button { background:transparent; color:inherit; font:inherit; font-weight:650;
+  border:1px solid currentColor; border-radius:4px; padding:3px 7px; white-space:nowrap; cursor:pointer; }
+#stress-verdict button:hover { text-decoration:underline; }
+#issues-list { grid-template-columns:minmax(0,1fr); container-type:inline-size; }
+#issues-list .issue-group { min-width:0; }
+#issues-list .issue-item { grid-template-columns:62px 108px minmax(72px,15%) minmax(0,1fr); }
+#issues-list .issue-source { overflow-wrap:anywhere; }
+#issues-list .grouped-runs .issue-element { color:var(--text-muted); }
+.grouped-runs .run-locator { display:flex; flex-wrap:wrap; align-items:center; gap:4px; margin:5px 0; }
+.run-locator input, .run-locator button { height:25px; padding:2px 8px; border:1px solid var(--border);
+  border-radius:4px; background:var(--bg-surface); color:var(--accent); font:600 11.5px var(--font-sans); }
+.run-locator button { cursor:pointer; }
+.run-locator button:hover { background:var(--bg-hover); }
+.run-locator button:disabled { opacity:.4; cursor:default; }
+.run-locator input { width:8ch; padding:2px 4px; font-family:var(--font-mono); color:var(--text); }
+.run-locator output { margin-left:5px; font-variant-numeric:tabular-nums; color:var(--text-muted); }
+.run-locator input[aria-invalid] ~ output { color:var(--fail); }
+.grouped-runs details summary { color:var(--accent); cursor:pointer; width:fit-content; }
+.grouped-runs details p { max-height:10em; overflow:auto; user-select:text; margin:4px 0; }
+@container (max-width:680px) {
+  #issues-list .issue-item { grid-template-columns:62px 1fr auto; gap:4px 8px; }
+  #issues-list .issue-source { display:inline; }
+  #issues-list .issue-message { grid-column:1 / -1; }
+}
+#transfer-summary { padding:5px 9px; border-left:3px solid var(--accent); background:var(--bg-subtle);
+  color:var(--text); font:500 11.5px/1.4 var(--font-sans); overflow-wrap:anywhere; }
+#transfer-summary[data-tone=warn] { background:var(--warn-bg); border-color:var(--warn); color:var(--warn); }
+
+#calculation-mismatch { margin: auto; width: min(434px, 94vw); padding: 0; color: var(--text); line-height: 1.5; }
+#calculation-mismatch::backdrop { background: rgb(10 21 31 / 46%); }
+#calculation-mismatch .modal-head { border-top: 3px solid #cd8827; }
+#calculation-mismatch .modal-foot { align-items: center; justify-content: space-between; color: var(--text-muted); }
+#mismatch-file { overflow-wrap: anywhere; }
+
+.op-grid input[aria-invalid="true"] { border-color: #c26028; box-shadow: 0 0 0 1px #c26028; }
+#design-error { margin: 6px 0 0; padding: 5px 8px; border-left: 3px solid #c26028; background: color-mix(in srgb, #e08b38 10%, transparent); font-size: 12px; line-height: 1.4; }

@@ -674,6 +674,11 @@ fn describe(t: &StabileoTarget, tol: f64) -> String {
             distance_m * 1e3
         ),
         StabileoTarget::Unmatched { nearest_m } => match nearest_m {
+            Some(d) if *d <= tol => format!(
+                "no eligible node or member within {:.1} mm (nearest geometry {:.1} mm)",
+                tol * 1e3,
+                d * 1e3
+            ),
             Some(d) => format!(
                 "no node or member within {:.1} mm (nearest {:.1} mm)",
                 tol * 1e3,
@@ -718,8 +723,11 @@ pub fn stabileo_export(
         return Err("toleranceM must be a non-negative number".into());
     }
     let model = match options.structural_model.as_deref() {
-        Some(text) if !text.trim().is_empty() => Some(parse_stabileo_model(text)?),
-        _ => None,
+        Some(text) if text.trim().is_empty() => {
+            return Err("The structural model is empty. Load a model or clear the destination.".into());
+        }
+        Some(text) => Some(parse_stabileo_model(text)?),
+        None => None,
     };
 
     let mut warnings = sheet.warnings.clone();
@@ -947,7 +955,7 @@ fn write_merged(
         .collect();
     if !unmatched.is_empty() {
         out.push(String::new());
-        out.push("# Loose nodes: supports with no node or member within tolerance".into());
+        out.push("# Loose nodes: supports with no eligible node or member within tolerance".into());
         for (i, p) in unmatched {
             next_node += 1;
             loose.insert(i, next_node);

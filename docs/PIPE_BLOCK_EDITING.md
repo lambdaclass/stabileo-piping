@@ -10,6 +10,10 @@ In a solved model, open **Runs → Worksheet… → Edit pipes**. Filter by the 
 4. **Draft preview** compares the original values with the current draft across every page and filter. Errors appear first. Click a preview row to focus its cell. If the run is hidden, the worksheet clears the filter. A red cell blocks the entire application until corrected or undone.
 5. **Undo edit** reverses one paste, fill or editing session in a cell. The worksheet keeps up to 40 draft steps. **Cancel** discards the draft. **Apply & solve** applies all validated pipe edits and any [line assignments](LINE_SCHEDULE.md) together. One workbench **Undo** restores the previous network.
 
+## Stop and retry
+
+**Apply & solve** evaluates a copy in a separate worker. The window shows the elapsed time. **Stop calculation** or Escape terminates that attempt and returns to the draft with the filter and edit history intact. A rejected solve also leaves the original model unchanged. Correct the draft and try again. Once a solve succeeds, review the results and warnings. The entire batch is one workbench **Undo**.
+
 ## Values and units
 
 The worksheet uses the units printed in its headings, regardless of the drawing display. Use plain tab-separated text, decimal points and no unit suffixes. Quoted fields with embedded tabs or line breaks are unsupported. Ragged or oversized blocks leave the draft unchanged.
@@ -41,3 +45,15 @@ node --test tests/pipe-block.test.mjs tests/pipe-block-ui.test.mjs tests/pipe-sh
 ```
 
 Set `PIPE_BLOCK_SHOTS` to a directory to capture the valid preview and the same example with cell errors.
+
+## Editing one run
+
+Select a run and use **Properties**. Changing one field leaves the other stored values alone. For example, renaming a throttle preserves its opening, coefficient and pressure drop. A partially open throttle needs Cv or Kv. Choose the coefficient unit first, then enter a positive value. To remove a coefficient, return the valve to full opening first. Check the resulting operating point after an intentional change.
+
+The inspector restores the saved value and explains a rejected input. Use an explicit zero to remove the bend radius and its miter joints. The diameter and schedule of a weighted inline component are locked in both **Line** and **Properties**. An imported section retains its own recorded dimensions when you change catalog values. The bend radius is in metres and stays fixed across a diameter change.
+
+For a parabolic pump, both heads must be positive and the shutoff head must exceed the design head. When a table drives the pump those heads are inactive. Open **Hydraulic properties** to review the table.
+
+### Regression check
+
+From `web/`, build the web app and run `node --test tests/run-editor-integrity.test.mjs`. The browser tests use variants of the public industrial station. In one test E11 starts with a linear throttle, Kv 119.9 and 33.06% opening. Renaming the valve keeps the minimum pressure near −851 Pa and the design verdict at FAIL. Explicitly entering 33.1% changes the minimum to about +2,689 Pa and the verdict to PASS. This synthetic example checks which stored inputs changed. It provides no evidence of actual valve performance.

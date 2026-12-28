@@ -1,3 +1,4 @@
+import { pumpDeclaration, type PumpDeclaration } from "./pump-declaration.ts";
 import { lineSpec, drawingRegisters, type LineSpec } from "./line-spec.ts";
 import { checkStopRates } from "./line-stop-input.ts";
 import { pruneStressData } from "./stress-data.ts";
@@ -168,6 +169,7 @@ export interface ValveEdgeResult {
 }
 
 export interface PipingEdge {
+  verticalPump?: PumpDeclaration;
   lineSpec?: LineSpec;
   id: number;
   name?: string;
@@ -352,6 +354,7 @@ export interface PumpNpshResult {
 }
 
 export interface HydraulicCertificate {
+  reported?: boolean;
   certified: boolean;
   maxMassResidual: number;
   maxEnergyResidual: number;
@@ -364,6 +367,7 @@ export interface HydraulicCertificate {
 }
 
 export interface HydraulicsResult {
+  convergenceReported?: boolean;
   converged: boolean;
   iterations?: number;
   nodes: NodeHydraulicResult[];
@@ -438,9 +442,11 @@ export interface AllowableSustained {
 function asAllowableSustained(x: unknown): AllowableSustained | undefined {
   if (x === null || typeof x !== "object") return undefined;
   const r = asRec(x);
+  const slMpa = asOptNum(r.slMpa ?? r.sl_mpa);
+  const conditionId = asStr(r.conditionId ?? r.condition_id, "");
+  if (slMpa === undefined || !conditionId) return undefined;
   return {
-    slMpa: pickNum(r, ["slMpa", "sl_mpa"]),
-    conditionId: asStr(r.conditionId ?? r.condition_id, ""),
+    slMpa, conditionId,
     supportState: asSupportState(r.supportState ?? r.support_state),
   };
 }
@@ -477,6 +483,7 @@ export interface RangeEdgeStress {
 
 /** Displacement stress range of every edge between two operating conditions. */
 export interface ConditionRangeStresses {
+  evidenceIncomplete?: boolean;
   verified?: boolean;
   fromCondition: string;
   toCondition: string;
@@ -533,6 +540,7 @@ export interface ConditionDisplacements {
 }
 
 export interface LinearFemCertificate {
+  reported?: boolean;
   certified: boolean;
   linearCertified: boolean;
   absDispBoundM?: number;
@@ -642,6 +650,8 @@ function isNozzleSet(value: unknown): value is NozzleLoadSet {
 }
 
 export interface StressResult {
+  convergenceReported?: boolean;
+  passReported?: boolean;
   nozzleLoadSets?: NozzleLoadSet[];
   /** Nodes whose automatic junction factors cannot be validated by the engine. */
   unverifiedSifNodes: number[];
@@ -679,6 +689,8 @@ export interface ClearanceReport {
 }
 
 export interface Issue {
+  stressLimitCheck?: {basis: "estimate" | "upperBound"; limit: number};
+  edgeIds?: number[];
   severity: "fail" | "warn" | "info";
   source: string;
   message: string;
@@ -694,6 +706,9 @@ export interface TemperatureMap {
 }
 
 export interface EvaluationResult {
+  unlinkedPreview?: boolean;
+  requireNpshPositive?: boolean;
+  evidenceIncomplete?: boolean;
   temperatureMaps?: TemperatureMap[];
   feasible: boolean;
   designVerdict: "pass" | "incomplete" | "fail";
@@ -710,6 +725,7 @@ export interface EvaluationResult {
 }
 
 export interface PipingBundle {
+  solvedBy?: import("./calculation-record.ts").SolveSource;
   network: PipingNetwork;
   evaluation: EvaluationResult;
   report?: string;
@@ -871,7 +887,7 @@ function asVec3(v: unknown, fallback: Vec3 = [0, 0, 0]): Vec3 {
 }
 
 function asOptVec3(v: unknown): Vec3 | undefined {
-  return Array.isArray(v) && v.length >= 3 ? asVec3(v) : undefined;
+  return Array.isArray(v) && v.length === 3 && v.every(Number.isFinite) ? [v[0], v[1], v[2]] : undefined;
 }
 
 function asOptNodalDisplacement(v: unknown): NodalDisplacement | undefined {
@@ -881,23 +897,36 @@ function asOptNodalDisplacement(v: unknown): NodalDisplacement | undefined {
   return t && rot ? { translationM: t, rotationRad: rot } : undefined;
 }
 
-function asNodeDisplacements(v: unknown): NodeDisplacementResult[] | undefined {
-  if (!Array.isArray(v)) return undefined;
-  const zero: NodalDisplacement = { translationM: [0, 0, 0], rotationRad: [0, 0, 0] };
-  return v.map((entry) => {
+// Match check.rs::report_points. A deformed shape needs one complete row per
+// node, or all three stations in place of the node at a trimmed bend.
+function asNodeDisplacements(v: unknown, network: PipingNetwork): NodeDisplacementResult[] | undefined {
+  if (!Array.isArray(v) || !v.length) return undefined;
+  const stations = new Map(network.nodes.map(n => [n.id, new Set<BendPoint | undefined>()]));
+  if (stations.size !== network.nodes.length) return undefined;
+  const rows: NodeDisplacementResult[] = [];
+  for (const entry of v) {
     const r = asRec(entry);
-    const point = r.bendPoint ?? r.bend_point;
-    return {
-      nodeId: pickNum(r, ["nodeId", "node_id"]),
-      bendPoint: point === "near" || point === "mid" || point === "far" ? point : undefined,
-      positionM: asVec3(r.positionM ?? r.position_m),
-      sus: asOptNodalDisplacement(r.sus) ?? zero,
-      ope: asOptNodalDisplacement(r.ope) ?? zero,
-      exp: asOptNodalDisplacement(r.exp) ?? zero,
-      susHeld: asOptNodalDisplacement(r.susHeld ?? r.sus_held),
-      expHeld: asOptNodalDisplacement(r.expHeld ?? r.exp_held),
-    };
-  });
+    const nodeId = asOptNum(r.nodeId ?? r.node_id);
+    if (nodeId === undefined) return undefined;
+    const seen = stations.get(nodeId);
+    const bendPoint = r.bendPoint ?? r.bend_point ?? undefined;
+    if (bendPoint !== undefined && bendPoint !== "near" && bendPoint !== "mid" && bendPoint !== "far") return undefined;
+    if (!seen || seen.has(bendPoint)) return undefined;
+    seen.add(bendPoint);
+    const positionM = asOptVec3(r.positionM ?? r.position_m);
+    const sus = asOptNodalDisplacement(r.sus);
+    const ope = asOptNodalDisplacement(r.ope);
+    const exp = asOptNodalDisplacement(r.exp);
+    if (!positionM || !sus || !ope || !exp) return undefined;
+    const sh = r.susHeld ?? r.sus_held, eh = r.expHeld ?? r.exp_held;
+    const susHeld = asOptNodalDisplacement(sh), expHeld = asOptNodalDisplacement(eh);
+    if ((sh != null || eh != null) && (!susHeld || !expHeld)) return undefined;
+    rows.push({nodeId, bendPoint, positionM, sus, ope, exp, susHeld, expHeld});
+  }
+  for (const points of stations.values()) {
+    if (points.size !== (points.has(undefined) ? 1 : 3)) return undefined;
+  }
+  return rows;
 }
 
 function asVec6(v: unknown): [number, number, number, number, number, number] | undefined {
@@ -932,13 +961,15 @@ function pickOptNum(r: Rec, keys: string[]): number | undefined {
   return undefined;
 }
 
-function pickBool(r: Rec, keys: string[], fallback = false): boolean {
+function reportedBool(r: Rec, keys: string[]): boolean | undefined {
   for (const k of keys) {
-    if (typeof r[k] === "boolean") {
-      return r[k] as boolean;
-    }
+    if (typeof r[k] === "boolean") return r[k] as boolean;
   }
-  return fallback;
+  return undefined;
+}
+
+function pickBool(r: Rec, keys: string[], fallback = false): boolean {
+  return reportedBool(r, keys) ?? fallback;
 }
 
 function optionalBool(value: unknown): boolean | undefined {
@@ -1088,11 +1119,13 @@ function normalizeValveControl(raw: unknown): { control: ValveControl } | undefi
 
 function normalizePumpPoint(raw: unknown): PumpOperatingPoint | undefined {
   const p = asRec(raw);
-  if (typeof p.bepFlowM3S !== "number") return undefined;
+  // Incomplete saved data must not supply zero available head or a shutoff exemption.
+  const npshAvailableM = asOptNum(p.npshAvailableM);
+  if (typeof p.bepFlowM3S !== "number" || npshAvailableM === undefined) return undefined;
   return {
     flowM3S: asNum(p.flowM3S), headM: asOptNum(p.headM), efficiency: asOptNum(p.efficiency),
     bepFlowM3S: p.bepFlowM3S, bepPercent: asOptNum(p.bepPercent), closed: p.closed === true,
-    npshAvailableM: asNum(p.npshAvailableM), npshRequiredM: asOptNum(p.npshRequiredM),
+    npshAvailableM, npshRequiredM: asOptNum(p.npshRequiredM),
     npshMarginM: asOptNum(p.npshMarginM), outsideRatedFlow: p.outsideRatedFlow === true,
   };
 }
@@ -1165,6 +1198,38 @@ function asSupportState(v: unknown): SustainedSupportState | undefined {
   return v === "installed" || v === "operating" ? v : undefined;
 }
 
+/** Saved pairs are solver results. Never backfill a missing stress or pressure with zero. */
+function rangeEdge(value: unknown): RangeEdgeStress | undefined {
+  const e = asRec(value);
+  const edgeId = asOptNum(e.edgeId ?? e.edge_id);
+  const seMpa = asOptNum(e.seMpa ?? e.se_mpa);
+  const saMpa = asOptNum(e.saMpa ?? e.sa_mpa);
+  const seRatio = asOptNum(e.seRatio ?? e.se_ratio);
+  if (edgeId === undefined || seMpa === undefined || seMpa < 0 || saMpa === undefined ||
+      saMpa <= 0 || seRatio === undefined || seRatio < 0) return undefined;
+
+  const raw = e.pressureChange ?? e.pressure_change;
+  let pressureChange: RangeEdgeStress["pressureChange"];
+  if (raw != null) {
+    const p = asRec(raw);
+    const fromPa = asOptNum(p.fromPa ?? p.from_pa);
+    const toPa = asOptNum(p.toPa ?? p.to_pa);
+    const shared = p.sharedHydraulicPa ?? p.shared_hydraulic_pa;
+    const sharedHydraulicPa = asOptNum(shared);
+    if (fromPa === undefined || toPa === undefined || fromPa === toPa ||
+        (shared !== undefined && sharedHydraulicPa === undefined) || p.sharedHydraulicPa === null) return undefined;
+    pressureChange = {fromPa, toPa, sharedHydraulicPa};
+  }
+  const state = e.seSupportState ?? e.se_support_state;
+  const seSupportState = asSupportState(state);
+  const credit = e.saSustained ?? e.sa_sustained;
+  const saSustained = asAllowableSustained(credit);
+  const sourceState = asRec(credit).supportState ?? asRec(credit).support_state;
+  if ((state != null && !seSupportState) || (credit != null && !saSustained) ||
+      (sourceState != null && !saSustained?.supportState)) return undefined;
+  return {edgeId, seMpa, saMpa, seRatio, seSupportState, saSustained, pressureChange};
+}
+
 function normalizeElementStress(el: unknown, fallbackEdgeId: number): ElementStressResult {
   const r = asRec(el);
   const slMpa = pickNum(r, ["slMpa", "sl_mpa", "sustainedMpa"]);
@@ -1219,18 +1284,55 @@ function normalizeElementStress(el: unknown, fallbackEdgeId: number): ElementStr
   };
 }
 
-function normalizeReaction(rx: unknown): SupportReactionResult {
-  const r = asRec(rx);
-  return {
-    nodeId: pickNum(r, ["nodeId", "node_id"]),
-    susForceKn: asVec3(r.susForceKn ?? r.sus_force_kn),
-    susMomentKnm: asVec3(r.susMomentKnm ?? r.sus_moment_knm),
-    susHeldForceKn: asOptVec3(r.susHeldForceKn ?? r.sus_held_force_kn),
-    susHeldMomentKnm: asOptVec3(r.susHeldMomentKnm ?? r.sus_held_moment_knm),
-    opeForceKn: asVec3(r.opeForceKn ?? r.ope_force_kn),
-    opeMomentKnm: asVec3(r.opeMomentKnm ?? r.ope_moment_knm),
-    reactionModulusRatio: pickNum(r, ["reactionModulusRatio", "reaction_modulus_ratio"], 1.0),
+// Check raw spring rows before unusable histories are discarded. A damaged
+// spring reading must never verify travel or FZ.
+// Older packages may omit a whole table. Such a table stays unavailable.
+function incompleteSpringReadings(network: PipingNetwork, stress: Rec): boolean {
+  const ids = new Set(network.nodes.filter(n => n.support.kind === "spring").map(n => n.id));
+  if (!ids.size) return false;
+  const vector = (v: unknown) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
+  const motion = (value: unknown) => {
+    const d = asRec(value);
+    return vector(d.translationM ?? d.translation_m) && vector(d.rotationRad ?? d.rotation_rad);
   };
+  const damaged = (rows: unknown, complete: (r: Rec) => boolean) => asArray(rows).some(value => {
+    const r = asRec(value);
+    return ids.has(pickNum(r, ["nodeId", "node_id"])) && !complete(r);
+  });
+  const badMotion = (r: Rec) => damaged(r.displacements, d => motion(d.sus) && motion(d.ope) && motion(d.exp));
+  const badForce = (r: Rec) => damaged(r.reactions, f =>
+    vector(f.susForceKn ?? f.sus_force_kn) && vector(f.opeForceKn ?? f.ope_force_kn));
+  return badMotion(stress) || badForce(stress)
+    || asArray(stress.conditionDisplacements ?? stress.condition_displacements).some(v => badMotion(asRec(v)))
+    || asArray(stress.conditionReactions ?? stress.condition_reactions).some(v => badForce(asRec(v)));
+}
+
+// The compiler reports one row per non-free node, ordered by ID rather
+// than by input sequence. An open support still has a real, often zero row.
+function reactionTable(value: unknown, supports: ReadonlySet<number>): SupportReactionResult[] | undefined {
+  if (!Array.isArray(value) || value.length !== supports.size) return undefined;
+  const pending = new Set(supports);
+  const rows: SupportReactionResult[] = [];
+  for (const rx of value) {
+    const r = asRec(rx);
+    const nodeId = asOptNum(r.nodeId ?? r.node_id);
+    if (nodeId === undefined || !pending.delete(nodeId)) return undefined;
+    const susForceKn = asOptVec3(r.susForceKn ?? r.sus_force_kn);
+    const susMomentKnm = asOptVec3(r.susMomentKnm ?? r.sus_moment_knm);
+    const opeForceKn = asOptVec3(r.opeForceKn ?? r.ope_force_kn);
+    const opeMomentKnm = asOptVec3(r.opeMomentKnm ?? r.ope_moment_knm);
+    if (!susForceKn || !susMomentKnm || !opeForceKn || !opeMomentKnm) return undefined;
+    const force = r.susHeldForceKn ?? r.sus_held_force_kn;
+    const moment = r.susHeldMomentKnm ?? r.sus_held_moment_knm;
+    const susHeldForceKn = asOptVec3(force);
+    const susHeldMomentKnm = asOptVec3(moment);
+    if ((force != null || moment != null) && (!susHeldForceKn || !susHeldMomentKnm)) return undefined;
+    rows.push({
+      nodeId, susForceKn, susMomentKnm, opeForceKn, opeMomentKnm, susHeldForceKn, susHeldMomentKnm,
+      reactionModulusRatio: pickNum(r, ["reactionModulusRatio", "reaction_modulus_ratio"], 1.0),
+    });
+  }
+  return rows;
 }
 
 function asArray(v: unknown): unknown[] {
@@ -1298,15 +1400,18 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     }),
     edges: edgesRaw.map((e, idx) => {
       const er = asRec(e);
+      const kind = normalizeEdgeKind(er.kind);
+      if (er.verticalPump !== undefined && kind.kind !== "pump") throw Error("Vertical declaration on a non-pump edge.");
       return {
         id: pickNum(er, ["id"], idx + 1),
         ...(typeof er.name === "string" ? { name: er.name } : {}),
         from: pickNum(er, ["from"], 1),
         to: pickNum(er, ["to"], 2),
-        kind: normalizeEdgeKind(er.kind),
+        kind,
         material: asStr(er.material, "a106"),
         hydraulicData: er.hydraulicData && typeof er.hydraulicData === "object"
           ? er.hydraulicData as EdgeHydraulicData : undefined,
+        ...(er.verticalPump !== undefined ? { verticalPump: pumpDeclaration(er.verticalPump) } : {}),
         ...(er.lineSpec != null ? { lineSpec: lineSpec(er.lineSpec) } : {}),
       };
     }),
@@ -1390,11 +1495,11 @@ export function normalizeBundle(raw: unknown): PipingBundle {
         ? hydCertRaw.solver_backend
         : undefined;
   const hydIterations = pickOptNum(hydRaw, ["iterations"]) ?? pickOptNum(hydCertRaw, ["iterations"]);
-  const hydCertified = pickBool(
-    hydCertRaw,
-    ["certified", "accepted", "passed", "ok"],
-    maxMassResidual <= tolMass && maxEnergyResidual <= tolEnergy,
-  );
+  // An absent residual normalizes to zero for display. It is never evidence
+  // of convergence or a balance certificate, even after another save/load.
+  const hydConverged = hydRaw.convergenceReported === false ? undefined : optionalBool(hydRaw.converged);
+  const hydCertified = hydCertRaw.reported === false ? undefined :
+    reportedBool(hydCertRaw, ["certified", "accepted", "passed", "ok"]);
 
   const derivedPumps: PumpNpshResult[] = hydEdgesRaw.flatMap((rawEdge) => {
     const er = asRec(rawEdge);
@@ -1417,6 +1522,10 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     }];
   });
   const tabulatedIds = new Set(derivedPumps.map((p) => p.edgeId));
+  // Never fill a missing operating point with the pump's inactive parabolic curve
+  // or with a second, summarized copy of a saved result.
+  const curvePumps = network.edges.filter(e => e.kind.kind === "pump" && e.hydraulicData?.pumpCurve);
+  for (const edge of curvePumps) tabulatedIds.add(edge.id);
   const explicitIds = new Set<number>();
   for (const p of hydPumpsRaw) {
     const pr = asRec(p);
@@ -1453,7 +1562,8 @@ export function normalizeBundle(raw: unknown): PipingBundle {
   }
 
   const hydraulics: HydraulicsResult = {
-    converged: pickBool(hydRaw, ["converged"], true),
+    converged: hydConverged === true,
+    ...(hydConverged === undefined ? {convergenceReported:false} : {}),
     iterations: hydIterations,
     nodes: hydNodesRaw.map((n, idx) => {
       const nr = asRec(n);
@@ -1493,7 +1603,8 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     }),
     pumps: derivedPumps,
     certificate: {
-      certified: hydCertified,
+      certified: hydCertified === true,
+      ...(hydCertified === undefined ? {reported:false} : {}),
       maxMassResidual,
       maxEnergyResidual,
       globalMassBalanceErrorM3S,
@@ -1515,7 +1626,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       : Array.isArray(stressRaw.checks)
         ? stressRaw.checks
         : [];
-  const reactionsRaw = Array.isArray(stressRaw.reactions) ? stressRaw.reactions : [];
+  const supports = new Set(network.nodes.filter(n => n.support.kind !== "free").map(n => n.id));
   const femCertRaw = asRec(
     stressRaw.certificate ??
       stressRaw.femCertificate ??
@@ -1526,7 +1637,10 @@ export function normalizeBundle(raw: unknown): PipingBundle {
 
   const elements: ElementStressResult[] = stressElemsRaw.map((el, idx) =>
     normalizeElementStress(el, network.edges[idx]?.id ?? idx + 1));
-  const reactions: SupportReactionResult[] = reactionsRaw.map(normalizeReaction);
+  const reactions = reactionTable(stressRaw.reactions, supports) ?? [];
+  // Legacy files may lack an entire table. Never pad a partial one.
+  const damagedSummary = !reactions.length && stressRaw.reactions != null &&
+    (!Array.isArray(stressRaw.reactions) || stressRaw.reactions.length > 0);
 
   const maxSlRatio = pickNum(
     stressRaw,
@@ -1550,11 +1664,9 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     false,
   );
 
-  const linearCertified = pickBool(
-    femCertRaw,
-    ["linearCertified", "linear_certified", "certified", "accepted", "passed", "ok"],
-    false,
-  );
+  const femCertified = femCertRaw.reported === false ? undefined :
+    reportedBool(femCertRaw, ["linearCertified", "linear_certified", "certified", "accepted", "passed", "ok"]);
+  const linearCertified = femCertified === true;
   const absDispBoundM = pickOptNum(femCertRaw, [
     "absDispBoundM",
     "abs_disp_bound_m",
@@ -1581,8 +1693,23 @@ export function normalizeBundle(raw: unknown): PipingBundle {
         ? femCertRaw.reason
         : undefined;
 
-  const stressPassed = pickBool(stressRaw, ["passed", "pass", "ok"], maxRatio <= 1.0);
-  const stressConverged = pickBool(stressRaw, ["converged"], true);
+  const stressPassed = stressRaw.passReported === false ? undefined : reportedBool(stressRaw, ["passed", "pass", "ok"]);
+  const stressConverged = stressRaw.convergenceReported === false ? undefined : optionalBool(stressRaw.converged);
+
+  // Reject absent or duplicated result rows before display defaults can
+  // supply a position-based ID or a zero stress ratio.
+  function completeRuns(rows: unknown[], range = false): boolean {
+    const unchecked = new Set(network.edges.map(e => e.id));
+    if (!rows.length || rows.length !== unchecked.size) return false;
+    return rows.every(value => {
+      const row = asRec(value);
+      const id = pickOptNum(row, ["edgeId", "edge_id", "id"]);
+      const sus = pickOptNum(row, ["slRatio", "sustainedRatio", "sl_ratio", "sustained_ratio"]);
+      const exp = range ? pickOptNum(row, ["seRatio", "se_ratio"])
+        : pickOptNum(row, ["seRatio", "expansionRatio", "se_ratio", "expansion_ratio"]);
+      return id !== undefined && unchecked.delete(id) && (range || sus !== undefined) && exp !== undefined;
+    });
+  }
 
   const stress: StressResult = {
     nozzleLoadSets: Array.isArray(stressRaw.nozzleLoadSets) && stressRaw.nozzleLoadSets.every(isNozzleSet)
@@ -1591,8 +1718,10 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       stressRaw.conditionId ?? stressRaw.condition_id,
       network.conditions[0]?.id ?? "OPE1",
     ),
-    converged: stressConverged,
-    pass: stressPassed,
+    converged: stressConverged === true,
+    ...(stressConverged === undefined ? {convergenceReported:false} : {}),
+    pass: stressPassed === true && stressConverged === true,
+    ...(stressPassed === undefined ? {passReported:false} : {}),
     unverifiedSifNodes: Array.isArray(stressRaw.unverifiedSifNodes)
       ? stressRaw.unverifiedSifNodes.filter((id): id is number => Number.isSafeInteger(id)) : [],
     maxSlRatio,
@@ -1604,6 +1733,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     reactions,
     certificate: {
       certified: linearCertified,
+      ...(femCertified === undefined ? {reported:false} : {}),
       linearCertified,
       absDispBoundM,
       relDispBound,
@@ -1621,13 +1751,13 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       ? ((stressRaw.pumpChecks ?? stressRaw.pump_checks) as unknown[]).map(normalizePumpCheck)
       : undefined,
     governingConditionId: asOptStr(stressRaw.governingConditionId ?? stressRaw.governing_condition_id),
-    displacements: asNodeDisplacements(stressRaw.displacements),
+    displacements: asNodeDisplacements(stressRaw.displacements, network),
     conditionDisplacements: Array.isArray(stressRaw.conditionDisplacements ?? stressRaw.condition_displacements)
       ? ((stressRaw.conditionDisplacements ?? stressRaw.condition_displacements) as unknown[]).map((entry) => {
           const c = asRec(entry);
           return {
             conditionId: asStr(c.conditionId ?? c.condition_id, ""),
-            displacements: asNodeDisplacements(c.displacements) ?? [],
+            displacements: asNodeDisplacements(c.displacements, network) ?? [],
           };
         })
       : undefined,
@@ -1635,7 +1765,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       const c = asRec(entry);
       return {
         conditionId: asStr(c.conditionId ?? c.condition_id, ""),
-        reactions: asArray(c.reactions).map(normalizeReaction),
+        reactions: reactionTable(c.reactions, supports) ?? [],
       };
     }),
     conditionStresses: asArray(stressRaw.conditionStresses ?? stressRaw.condition_stresses).map((entry) => {
@@ -1647,31 +1777,19 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     }),
     conditionRanges: asArray(stressRaw.conditionRanges ?? stressRaw.condition_ranges).map((entry) => {
       const c = asRec(entry);
+      const raw = asArray(c.edges);
+      const edges = raw.flatMap(value => {
+        const row = rangeEdge(value);
+        return row ? [row] : [];
+      });
+      const incomplete = c.evidenceIncomplete === true || !completeRuns(raw, true) || raw.length !== edges.length
+        || edges.some(e => e.seRatio !== e.seMpa / e.saMpa);
       return {
-        verified: c.verified === true && !asArray(c.edges).some(el => {
-          const edge = asRec(el);
-          return (edge.pressureChange ?? edge.pressure_change) != null;
-        }),
+        ...(incomplete ? {evidenceIncomplete:true} : {}),
+        verified: c.verified === true && !incomplete && !edges.some(e => e.pressureChange),
         fromCondition: asStr(c.fromCondition ?? c.from_condition, ""),
         toCondition: asStr(c.toCondition ?? c.to_condition, ""),
-        edges: asArray(c.edges).map((el) => {
-          const e = asRec(el);
-          const p = asRec(e.pressureChange ?? e.pressure_change);
-          const fromPa = asOptNum(p.fromPa ?? p.from_pa);
-          const toPa = asOptNum(p.toPa ?? p.to_pa);
-          const shared = p.sharedHydraulicPa ?? p.shared_hydraulic_pa;
-          const sharedHydraulicPa = asOptNum(shared);
-          return {
-            pressureChange: fromPa !== undefined && toPa !== undefined && fromPa !== toPa &&
-              (shared == null || sharedHydraulicPa !== undefined) ? { fromPa, toPa, sharedHydraulicPa } : undefined,
-            edgeId: pickNum(e, ["edgeId", "edge_id"]),
-            seMpa: pickNum(e, ["seMpa", "se_mpa"]),
-            saMpa: pickNum(e, ["saMpa", "sa_mpa"]),
-            seRatio: pickNum(e, ["seRatio", "se_ratio"]),
-            seSupportState: asSupportState(e.seSupportState ?? e.se_support_state),
-            saSustained: asAllowableSustained(e.saSustained ?? e.sa_sustained),
-          };
-        }),
+        edges,
       };
     }),
   };
@@ -1712,18 +1830,42 @@ export function normalizeBundle(raw: unknown): PipingBundle {
   const violations = asStrArray(evalRaw.violations);
   let issues = Array.isArray(evalRaw.issues)
     ? evalRaw.issues.flatMap((entry): Issue[] => {
-        const { severity, source, message, nodeId, edgeId } = asRec(entry);
+        const { severity, source, message, nodeId, edgeId, stressLimitCheck, edgeIds } = asRec(entry);
+        const { basis, limit } = asRec(stressLimitCheck);
         if ((severity !== "fail" && severity !== "warn" && severity !== "info") ||
             typeof message !== "string" || !message.trim()) return [];
         return [{
           severity,
           source: asStr(source, "Evaluation"),
+          ...(source === "stress" && (basis === "estimate" || basis === "upperBound") &&
+            typeof limit === "number" && Number.isFinite(limit) && limit >= 0 ? { stressLimitCheck: { basis, limit } } : {}),
+          ...(Array.isArray(edgeIds) && edgeIds.length && edgeIds.every(Number.isSafeInteger)
+            ? { edgeIds: [...edgeIds] } : {}),
           message,
           nodeId: asOptNum(nodeId) ?? null,
           edgeId: asOptNum(edgeId) ?? null,
         }];
       })
     : undefined;
+
+  // Older records did not say whether a margin was required. Use the project
+  // default unless the evaluation records an explicit waiver.
+  const requireNpshPositive = evalRaw.requireNpshPositive !== false;
+  const cavitation = requireNpshPositive && hydraulics.pumps.some(p => p.cavitating);
+  let missingPumpEvidence = false;
+  if (requireNpshPositive && curvePumps.length) {
+    const points = new Map<number, PumpOperatingPoint | undefined>();
+    for (const e of hydraulics.edges) points.set(e.edgeId, points.has(e.edgeId) ? undefined : e.pump);
+    for (const { id } of curvePumps) {
+      const point = points.get(id);
+      if (point && (point.closed || (point.npshMarginM !== undefined && point.npshRequiredM !== undefined && point.npshRequiredM >= 0))) continue;
+      if (issues?.some(i => i.edgeId === id && i.source === "npsh" && i.severity === "fail")) continue;
+      missingPumpEvidence = true;
+      const message = `E${id}: saved pump operating data do not establish the required NPSH margin. Recalculate before review.`;
+      violations.push(message);
+      (issues ??= []).push({ severity: "fail", source: "npsh", message, edgeId: id });
+    }
+  }
 
   const defaultFeasible =
     hydraulics.converged &&
@@ -1732,14 +1874,14 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     stress.pass &&
     clearance.collisionCount === 0 &&
     violations.length === 0 &&
-    hydraulics.pumps.every((p) => !p.cavitating);
+    !cavitation;
 
   const reportedFeasible = pickBool(evalRaw, ["feasible", "overallPass", "overall_pass"], defaultFeasible);
   // Older saves may have a PASS without any evidence for one or more condition pairs.
   const ranges = stress.conditionRanges ?? [];
   const order = new Map(network.conditions.map((condition, i) => [condition.id, i]));
   const seen = new Set<string>();
-  const needsReview = ranges.length !== network.conditions.length * (network.conditions.length - 1) / 2 ||
+  const needsReview = order.size !== network.conditions.length || ranges.length !== network.conditions.length * (network.conditions.length - 1) / 2 ||
     ranges.some(r => {
       const a = order.get(r.fromCondition), b = order.get(r.toCondition);
       const key = a + ":" + b;
@@ -1748,7 +1890,6 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       return false;
     });
   const legacyHold = reportedFeasible && needsReview;
-  const feasible = reportedFeasible && !legacyHold;
   if (legacyHold) {
     stress.pass = false;
     const message = "Operating range verification is missing or inconsistent. Recalculate this model before review.";
@@ -1756,15 +1897,51 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     (issues ??= []).push({ severity: "fail", source: "range", message });
   }
 
-  // Review holds block optimization. Only label the overall result incomplete
-  // when every blocking issue is a range hold and no numerical check failed.
+  // The linear round-off bound is separate from solver convergence. In
+  // particular, contact can converge without a linear certificate.
+  const perCondition = stress.conditionStresses ?? [];
+  const conditionGap = network.conditions.length > 1 && (perCondition.length !== order.size ||
+    new Set(perCondition.map(c => c.conditionId)).size !== order.size || perCondition.some(c => !order.has(c.conditionId)));
+  const incompleteRows = damagedSummary || conditionGap || ranges.some(r => r.evidenceIncomplete) ||
+    incompleteSpringReadings(network, stressRaw) || !completeRuns(stressElemsRaw) ||
+    asArray(stressRaw.conditionStresses ?? stressRaw.condition_stresses).some(c => !completeRuns(asArray(asRec(c).edges)));
+  const missing = evalRaw.evidenceIncomplete === true || hydConverged === undefined || hydCertified === undefined ||
+    stressConverged === undefined || stressPassed === undefined || incompleteRows;
   const blockers = issues?.filter(i => i.severity === "fail") ?? [];
-  const rangeReviewOnly = !feasible && stress.converged && stress.maxRatio <= 1 &&
-    stress.elements.every(e => e.pressureThicknessOk && e.temperatureWithinLimits !== false) &&
-    (stress.pumpChecks ?? []).every(p => p.passed === true) &&
-    blockers.length > 0 && blockers.length === violations.length &&
-    blockers.every((i, k) => i.source === "range" && i.message === violations[k]);
-  const report = !legacyHold && typeof root.report === "string" ? root.report : undefined;
+  // A stale envelope must never override a reported overload in a constituent case.
+  const caseOverload = perCondition.some(c => c.edges.some(e =>
+    Math.max(e.sustainedRatio, e.expansionRatio, e.governingRatio) > 1)) ||
+    ranges.some(r => r.edges.some(e => e.seRatio > 1 || e.seMpa > e.saMpa));
+  const stressFailure = caseOverload || stressConverged === false || stress.maxRatio > 1 ||
+    stress.elements.some(e => !e.pressureThicknessOk || e.temperatureWithinLimits === false ||
+      Math.max(e.sustainedRatio, e.expansionRatio, e.governingRatio) > 1) ||
+    (stress.pumpChecks ?? []).some(p => p.passed !== true);
+  if (stressFailure || incompleteRows) stress.pass = false;
+  const numericalFailure = hydConverged === false || hydCertified === false || stressFailure ||
+    clearance.collisionCount > 0 || cavitation;
+  const reviewOnly = !numericalFailure && blockers.length > 0 && blockers.length === violations.length &&
+    blockers.every((i, k) => (i.source === "range" || i.source === "npsh") && i.message === violations[k]);
+  const feasible = reportedFeasible && !missing && !numericalFailure && stress.pass &&
+    !violations.length && !blockers.length;
+  // Preserve independent failures when a legacy file is missing evidence.
+  // A normalized hold carries feasible=false and pass=false on re-opening.
+  const previousHold = evalRaw.evidenceIncomplete === true && evalRaw.designVerdict === "incomplete";
+  const missingOnly = missing && !numericalFailure && !blockers.length && !violations.length &&
+    (previousHold || (evalRaw.feasible !== false && stressPassed !== false));
+  if (missing) {
+    const message = "Saved results are incomplete. Recalculate before using stresses or reactions.";
+    if (!issues?.some(i => i.source === "evidence" && i.message === message)) {
+      (issues ??= []).push({ severity: "warn", source: "evidence", message });
+    }
+  }
+  const motions = stress.conditionDisplacements ?? [];
+  const missingMotion = (stressRaw.displacements != null && !stress.displacements) ||
+    motions.some(c => !c.displacements.length) || new Set(motions.map(c => c.conditionId)).size !== motions.length;
+  const sets = stress.conditionReactions ?? [];
+  const damagedReactions = supports.size > 0 && sets.length > 0 && (sets.length !== order.size ||
+    new Set(sets.map(c => c.conditionId)).size !== sets.length || sets.some(c => !c.reactions.length || !order.has(c.conditionId)));
+  const stale = damagedReactions || missingMotion || legacyHold || missingPumpEvidence || missing || (reportedFeasible && !feasible);
+  const report = !stale && typeof root.report === "string" ? root.report : undefined;
   const importFormat = typeof root.format === "string" ? root.format : undefined;
   const importWarnings = Array.isArray(root.warnings) ? asStrArray(root.warnings) : undefined;
 
@@ -1772,6 +1949,8 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     network,
     evaluation: {
       feasible,
+      requireNpshPositive,
+      ...(missing ? {evidenceIncomplete:true} : {}),
       temperatureMaps: asArray(evalRaw.temperatureMaps).flatMap(entry => {
         const c = asRec(entry);
         if (typeof c.conditionId !== "string") return [];
@@ -1782,7 +1961,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
         });
         return [{conditionId:c.conditionId, converged:c.converged===true, certified:c.certified===true, edges}];
       }),
-      designVerdict: !feasible ? (rangeReviewOnly ? "incomplete" : "fail") : stress.unverifiedSifNodes.length ? "incomplete" : "pass",
+      designVerdict: !feasible ? (reviewOnly || missingOnly ? "incomplete" : "fail") : stress.unverifiedSifNodes.length ? "incomplete" : "pass",
       overallPass: feasible && !stress.unverifiedSifNodes.length,
       hydraulics,
       stress,

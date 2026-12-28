@@ -1,8 +1,8 @@
 /* A temporary reading layout. Keep the user's panel sizes and dock tabs intact. */
 @media screen {
-  #app:has(#review-side:not([hidden])) #ribbon,
-  #workspace:has(#review-side:not([hidden])) :is(#project,#properties,#inspector-body,#inspector-resize) {display:none!important}
-  #app #workspace:has(#review-side:not([hidden])) .inspector {height:auto!important; min-height:0}
+  #app.review-side-open #ribbon,
+  #app.review-side-open #workspace :is(#project,#properties,#inspector-body,#inspector-resize) {display:none!important}
+  #app.review-side-open #workspace .inspector {height:auto!important; min-height:0}
 }
 @media (width < 1000px) { .open-review-side {display:none!important} }
 #review-side {

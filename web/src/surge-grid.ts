@@ -1,3 +1,4 @@
+import { supportHistories } from "./surge-support.ts";
 import { modalHistory } from "./surge-refinement.ts";
 
 // A smaller hydraulic step also changes the spatial mesh and the fitted wave speeds.
@@ -20,7 +21,9 @@ function readGrid(input: unknown, requested: number) {
   const { columnSeparation, cavities } = input as Record<string, Record<string, unknown> | null>;
   const edge = columnSeparation?.edgeId;
   const collapses = cavities?.collapses;
-  return { ...h, requested, timeStepS, durationS, maxWaveSpeedAdjustment,
+  const reactions = supportHistories((input as {structuralHistory:Record<string,unknown>}).structuralHistory,
+    h.timeline.probes.map(p=>p.nodeId));
+  return { ...h, reactions, requested, timeStepS, durationS, maxWaveSpeedAdjustment,
     separationEdge:h.separation && typeof edge === "number" && Number.isSafeInteger(edge) ? edge : null,
     collapses:typeof collapses === "number" && Number.isSafeInteger(collapses) && collapses >= 0 ? collapses : null,
     shortest:pipes.reduce((n,p)=>Math.min(n,p.reaches),Infinity),
@@ -34,6 +37,8 @@ function checkNext(a:Grid, b:Grid) {
     throw Error("The time step did not decrease. The event or solver work limit may control the grid.");
   if (a.durationS !== b.durationS || a.modes !== b.modes || a.frequencies.some((f,i)=>f !== b.frequencies[i]))
     throw Error("The duration or retained vibration modes changed.");
+  if (a.reactions.size !== b.reactions.size || [...a.reactions.keys()].some(id => !b.reactions.has(id)))
+    throw Error("The recorded support loads changed location or are missing on a finer grid.");
   const next = b.timeline.probes;
   if (a.timeline.probes.length !== next.length || a.timeline.probes.some(p =>
     !next.some(q => q.nodeId === p.nodeId && q.motion?.point === p.motion?.point)))
@@ -47,20 +52,21 @@ function summarize(grids:Grid[], includeCavities = false) {
   const durationS = grids[0].durationS;
   const onset = Math.min(...grids.map(g => g.separationTime ?? Infinity));
   const clipped = !includeCavities && onset <= durationS;
-  const runs = grids.map(({ timeline, frequencies: _frequencies, separation: _separation, ...run }) => {
+  const pastWindow = (t:number) => t > durationS*(1+1e-12) || (clipped && t >= onset);
+  const runs = grids.map(({ timeline, reactions:_reactions, frequencies: _frequencies, separation: _separation, ...run }) => {
     const { times } = timeline;
-    const end = times.findIndex(t => t > durationS*(1+1e-12) || (clipped && t >= onset));
+    const end = times.findIndex(pastWindow);
     const samples = end < 0 ? times.length : end;
     if (samples < 2) throw Error("Too few samples in the common window before column separation.");
     return { ...run, samples, lastTimeS:times[samples-1] };
   });
-  function series(label:string, unit:string, values:(g:Grid)=>(i:number)=>number) {
-    const peaks = grids.map((g,k) => {
-      const sample = values(g);
-      let value = sample(0), timeS = 0;
-      for (let i=1;i<runs[k].samples;i++) {
+  function series(label:string, unit:string, values:(g:Grid)=>(i:number)=>number, clock=(g:Grid)=>g.timeline.times) {
+    const peaks = grids.map(g => {
+      const sample = values(g), times = clock(g);
+      let value = sample(0), timeS = times[0];
+      for (let i=1;i<times.length && !pastWindow(times[i]);i++) {
         const v = sample(i);
-        if (v > value) { value = v; timeS = g.timeline.times[i]; }
+        if (v > value) { value = v; timeS = times[i]; }
       }
       return { value, timeS };
     });
@@ -81,6 +87,17 @@ function summarize(grids:Grid[], includeCavities = false) {
       const motion = g.timeline.probes.find(q=>q.nodeId === p.nodeId)!.motion!;
       return i => Math.hypot(...motion.translationM[i])*1000;
     }));
+  }
+  // Midpoints can precede onset even when the right edge of their interval does not.
+  for (const node of grids[0].reactions.keys()) {
+    const history = (g:Grid) => g.reactions.get(node)!;
+    for (const quantity of ["forceKn","momentKnm"] as const) {
+      const force = quantity === "forceKn";
+      metrics.push(series("N"+node+(force ? " · |F|" : " · |M|"),force ? "kN" : "kN·m",g => {
+        const vectors = history(g)[quantity];
+        return i => Math.hypot(...vectors[i]);
+      },g => history(g).timesS));
+    }
   }
   return { format:"piping-grid-review/v1", reviewOnly:true, durationS,
     beforeSeparationS:clipped ? onset : null, runs, metrics };

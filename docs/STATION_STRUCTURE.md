@@ -32,6 +32,14 @@ The search radius is 250 mm. The exporter's 5 mm default matches nothing. All 15
 
 No node is recorded as a foundation. The report lists the 40 steel nodes at base level as candidates only.
 
+## Check the destination before downloading
+
+In the support load report, check the condition count and the totals on nodes, members and unmatched seats. The counts include each condition separately. A nearby member can be ineligible for the load. An unmatched support remains a disconnected node in the merged file. Resolve its physical destination before using the model. For loads on members, use the merged file so the receiver can split the member and apply the offset moment.
+
+**Plant JSON** keeps the original plant coordinates and actions and omits the cached, unplaced Stabileo fragment. Without a destination, the Stabileo download provides a fragment requiring placement. An empty selected file, failed placement or pending export blocks the structural download. Clear the file to deliberately return to fragment export. Files for multiple conditions include a sequence number even when condition names would produce the same filename.
+
+A [separate receiver check](CORE_STATIC_RECEIVER.md) exercises real Stabileo web assembly and both engines on a synthetic rack with known destinations. The HX-201 seats above still need independent confirmation.
+
 ## Actions and equilibrium
 
 Forces are those of the pipe on its supports, in kN. Each case is a separate total.

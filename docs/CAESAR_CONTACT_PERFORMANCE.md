@@ -60,8 +60,9 @@ For an initial solve with more than one iteration available, the partitioned
 system first tries a full-load Newton solve per component. A contact change on one line can otherwise
 force short steps on the other lines. If the full step fails and a reduced step
 improves the residual by less than 10%, the local search can compare additional
-candidates. The reported count is the maximum local iteration count. Native builds
-can run up to three groups at once. WebAssembly uses the serial implementation.
+candidates. The reported count is the maximum local iteration count. The original native run below used up to three groups at once. Current native
+builds handle one group at a time and [parallelize independent LU rows](PLANT_SOLVE.md#parallel-contact-panels)
+within a group. WebAssembly remains serial.
 
 Any local failure or failed residual check on the reassembled system discards that
 attempt and restores the coupled solve. The full structural replay and acceptance

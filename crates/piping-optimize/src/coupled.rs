@@ -20,6 +20,8 @@ pub struct CoupledConstraints {
     pub max_velocity_m_s: f64,
     pub min_pressure_pa: f64,
     pub min_clearance_m: f64,
+    /// Require a nonnegative NPSH margin, including evidence at the operating
+    /// point of each running tabulated pump.
     pub require_npsh_positive: bool,
     /// Use per-edge mean hydraulic pressures `(P_from + P_to) / 2` as shared stress defaults.
     /// Explicit stress pressure overrides take precedence. When disabled, stress uses its
@@ -85,10 +87,17 @@ pub struct RunTemperature {
     pub stagnant: bool,
 }
 
+fn default_npsh_requirement() -> bool {
+    CoupledConstraints::default().require_npsh_positive
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CoupledEvaluation {
     pub feasible: bool,
+    /// Saved reviews need to distinguish a deliberate waiver from missing evidence.
+    #[serde(default = "default_npsh_requirement")]
+    pub require_npsh_positive: bool,
     pub hydraulics: HydraulicResult,
     /// Thermal profile of the condition with the highest outer surface temperature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,12 +132,21 @@ pub enum IssueSeverity {
     Info,
 }
 
+/// The project limit actually used by the coupled check. The upper bound
+/// applies to the whole stress envelope, never to a particular run.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "basis", content = "limit", rename_all = "camelCase")]
+pub enum StressLimitCheck {
+    Estimate(f64),
+    UpperBound(f64),
+}
+
 /// One structured finding of [`evaluate_coupled`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct EvaluationIssue {
     pub severity: IssueSeverity,
-    /// The check that raised it: `hydraulics`, `thermal`, `stress`, `range`, `api610`, `contact`,
+    /// The check that raised it: `hydraulics`, `npsh` (missing evidence), `thermal`, `stress`, `range`, `api610`, `contact`,
     /// `clearance` or `supports`.
     pub source: String,
     pub message: String,
@@ -136,6 +154,11 @@ pub struct EvaluationIssue {
     pub node_id: Option<NodeId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge_id: Option<EdgeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stress_limit_check: Option<StressLimitCheck>,
+    /// Runs in the order listed by a grouped check, without parsing display text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edge_ids: Vec<EdgeId>,
 }
 
 /// `E13, E14, E15` for an issue message.
@@ -218,22 +241,23 @@ pub fn evaluate_coupled(
             .min_by(|a, b| b.governing_ratio.total_cmp(&a.governing_ratio))
             .map(|e| e.edge_id);
         let at = governing.map_or(String::new(), |id| format!(" at E{id}"));
-        issues
-            .fail(
-                "stress",
-                format!(
-                    "Code stress utilization of {:.1}%{at} exceeds the {:.0}% design limit.",
-                    stress.max_ratio * 100.0,
-                    constraints.max_stress_ratio * 100.0
-                ),
-            )
-            .edge_id = governing;
+        let issue = issues.fail(
+            "stress",
+            format!(
+                "Code stress utilization of {:.1}%{at} exceeds the {:.0}% design limit.",
+                stress.max_ratio * 100.0,
+                constraints.max_stress_ratio * 100.0
+            ),
+        );
+        issue.edge_id = governing;
+        issue.stress_limit_check = Some(StressLimitCheck::Estimate(constraints.max_stress_ratio));
     }
     if let Some(ub) = stress.certificate.max_ratio_upper_bound {
         if let Some((severity, message)) =
             ratio_bound_issue(stress.max_ratio, ub, constraints.max_stress_ratio)
         {
-            issues.push(severity, "stress", message);
+            issues.push(severity, "stress", message).stress_limit_check =
+                Some(StressLimitCheck::UpperBound(constraints.max_stress_ratio));
         }
     }
     for edge_stress in &stress.edges {
@@ -399,6 +423,16 @@ pub fn evaluate_coupled(
                         )
                         .edge_id = Some(edge_hyd.edge_id);
                 }
+            } else if edge_hyd.pump.as_ref().is_some_and(|point| !point.closed) {
+                // Extrapolation and scaling can leave an operating pump without
+                // NPSHr. A closed pump has no operating point to check.
+                let id = edge_hyd.edge_id;
+                issues
+                    .fail(
+                        "npsh",
+                        format!("E{id}: the NPSH margin cannot be verified without NPSHr at the operating point."),
+                    )
+                    .edge_id = Some(id);
             }
         }
     }
@@ -428,6 +462,8 @@ pub fn evaluate_coupled(
         );
         if long_spans.len() == 1 {
             issue.edge_id = Some(long_spans[0]);
+        } else {
+            issue.edge_ids.clone_from(&long_spans);
         }
     }
 
@@ -441,6 +477,7 @@ pub fn evaluate_coupled(
 
     Ok(CoupledEvaluation {
         feasible,
+        require_npsh_positive: constraints.require_npsh_positive,
         hydraulics,
         thermal: thermal.hottest_profile,
         temperature_maps: thermal.maps,
@@ -609,7 +646,7 @@ fn evaluate_thermal(
         }
         // Without enforcement the thermal solver's own warning already reports the hazard.
         if constraints.enforce_touch_temperature && !th.burn_hazard_edges.is_empty() {
-            issues.fail(
+            let issue = issues.fail(
                 "thermal",
                 message(format!(
                     "{} {} the safe outer-surface touch temperature: {}.",
@@ -618,6 +655,9 @@ fn evaluate_thermal(
                     edge_list(&th.burn_hazard_edges)
                 )),
             );
+            if th.burn_hazard_edges.len() > 1 {
+                issue.edge_ids.clone_from(&th.burn_hazard_edges);
+            }
         }
         for warning in &th.warnings {
             issues.warn("thermal", message(warning.clone()));
@@ -669,6 +709,8 @@ impl Issues {
             message,
             node_id: None,
             edge_id: None,
+            stress_limit_check: None,
+            edge_ids: Vec::new(),
         });
         self.0.last_mut().expect("just pushed")
     }
@@ -789,6 +831,36 @@ mod tests {
 
         // A point estimate above the limit already fails on its own: no second issue.
         assert!(ratio_bound_issue(0.95, 0.950_001, 0.90).is_none());
+    }
+
+    #[test]
+    fn issue_metadata_tracks_the_evaluated_limit_and_runs() {
+        let net = anchored_hot_water_line(40.);
+        let constraints = CoupledConstraints {
+            max_stress_ratio: 0.012345,
+            ..Default::default()
+        };
+        let result = evaluate_coupled(&net, &constraints).unwrap();
+        let estimate = result
+            .issues
+            .iter()
+            .find(|i| i.stress_limit_check.is_some())
+            .unwrap();
+        assert_eq!(estimate.severity, IssueSeverity::Fail);
+        assert_eq!(
+            estimate.stress_limit_check,
+            Some(StressLimitCheck::Estimate(0.012345))
+        );
+        assert!(estimate.edge_id.is_some());
+        let spans = result
+            .issues
+            .iter()
+            .find(|i| i.source == "supports")
+            .unwrap();
+        assert_eq!(spans.edge_ids, result.long_span_edges);
+        assert_eq!(spans.edge_ids.len(), 2);
+        assert!(spans.stress_limit_check.is_none());
+        assert!(result.violations.contains(&spans.message));
     }
 
     #[test]
@@ -914,6 +986,105 @@ mod tests {
         });
         let fixed = evaluate_coupled(&net, &constraints).unwrap();
         assert!(fixed.feasible && fixed.stress.ranges_verified());
+    }
+
+    fn tabulated_pump_line() -> PipingNetwork {
+        let mut net = anchored_hot_water_line(2.0);
+        net.fluid = Fluid::water_20c();
+        net.install_temperature_c = 20.0;
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        let pump = &mut net.edges[1];
+        pump.kind = EdgeKind::Pump {
+            dn: 100,
+            schedule: "40".into(),
+            curve: Default::default(),
+            suction_dn: None,
+            discharge_dn: None,
+        };
+        let transfer = piping_ir::pumps::pump_catalog()
+            .into_iter()
+            .find(|entry| entry.id == "transfer")
+            .unwrap();
+        pump.hydraulic_data.pump_curve = Some(transfer.curve);
+        net
+    }
+
+    #[test]
+    fn active_pump_needs_npsh_at_its_operating_point() {
+        let constraints = CoupledConstraints::default();
+        let mut net = tabulated_pump_line();
+        let baseline = evaluate_coupled(&net, &constraints).unwrap();
+        assert!(baseline.feasible, "{:?}", baseline.violations);
+        assert!(baseline.hydraulics.edges[1].npsh_margin_m.unwrap() > 0.0);
+
+        net.edges[1].hydraulic_data.pump_curve.as_mut().unwrap().speed_ratio = 0.9;
+        let scaled = evaluate_coupled(&net, &constraints).unwrap();
+        assert_eq!(scaled.hydraulics.edges[1].npsh_margin_m, None);
+        assert!(!scaled.feasible);
+        let issue = scaled
+            .issues
+            .iter()
+            .find(|i| i.severity == IssueSeverity::Fail)
+            .unwrap();
+        assert_eq!(issue.source, "npsh");
+        assert_eq!(issue.edge_id, Some(2));
+        assert!(issue.message.contains("NPSH margin"));
+        assert_eq!(scaled.violations, std::slice::from_ref(&issue.message));
+
+        let relaxed = CoupledConstraints {
+            require_npsh_positive: false,
+            ..constraints.clone()
+        };
+        let unchecked = evaluate_coupled(&net, &relaxed).unwrap();
+        assert!(unchecked.feasible, "{:?}", unchecked.violations);
+        assert_eq!(unchecked.hydraulics.edges, scaled.hydraulics.edges);
+        assert!(!unchecked.require_npsh_positive);
+        assert!(scaled.require_npsh_positive);
+
+        net.edges[1].hydraulic_data.pump_curve.as_mut().unwrap().npsh_required_factor = Some(1.0);
+        let checked = evaluate_coupled(&net, &constraints).unwrap();
+        assert!(checked.feasible, "{:?}", checked.violations);
+        assert!(checked.hydraulics.edges[1].npsh_margin_m.unwrap() > 0.0);
+
+        net.edges[1].hydraulic_data.pump_curve.as_mut().unwrap().npsh_required_factor = Some(100.0);
+        let negative = evaluate_coupled(&net, &constraints).unwrap();
+        assert!(negative.hydraulics.edges[1].npsh_margin_m.unwrap() < 0.0);
+        assert!(!negative.feasible);
+        assert!(negative.violations[0].contains("NPSH margin is negative"));
+        let waived = evaluate_coupled(&net, &relaxed).unwrap();
+        assert!(waived.feasible, "{:?}", waived.violations);
+        assert_eq!(waived.hydraulics.edges, negative.hydraulics.edges);
+    }
+
+    #[test]
+    fn extrapolated_pump_cannot_pass_npsh_or_diameter_sizing() {
+        let constraints = CoupledConstraints::default();
+        let mut net = tabulated_pump_line();
+        // The transfer curve ends at 12 L/s. Fixed demand keeps all trials beyond it.
+        net.nodes[2].hydraulic = HydraulicNodeKind::Junction { demand_m3_s: 0.013 };
+        let result = evaluate_coupled(&net, &constraints).unwrap();
+        let point = result.hydraulics.edges[1].pump.as_ref().unwrap();
+        assert!(point.outside_rated_flow && !point.closed);
+        assert_eq!(point.npsh_margin_m, None);
+        assert!(!result.feasible);
+        assert_eq!(result.violations.len(), 1, "{:?}", result.violations);
+        assert!(result.violations[0].contains("NPSH margin"));
+
+        let sized = crate::optimize_diameters(&net, &constraints).unwrap();
+        assert!(!sized.evaluation.feasible);
+        assert!(sized.evaluation.violations.iter().any(|v| v.contains("NPSH margin")));
+    }
+
+    #[test]
+    fn closed_pump_does_not_require_an_operating_npsh_margin() {
+        let mut net = tabulated_pump_line();
+        // Back pressure exceeds the pump's shutoff head.
+        net.nodes[2].hydraulic = HydraulicNodeKind::Reservoir { total_head_m: 120.0 };
+        let result = evaluate_coupled(&net, &CoupledConstraints::default()).unwrap();
+        let point = result.hydraulics.edges[1].pump.as_ref().unwrap();
+        assert!(point.closed);
+        assert_eq!(point.npsh_margin_m, None);
+        assert!(result.feasible, "{:?}", result.violations);
     }
 
     #[test]

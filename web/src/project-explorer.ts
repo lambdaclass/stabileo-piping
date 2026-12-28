@@ -33,6 +33,7 @@ export class ProjectExplorer {
   private groups: [string, string, Entry[], string?][] = [];
   private collapsed = new Set<string>();
   private readonly expanded = new Set(["equipment", "pipe"]);
+  private modelRows?: string;
   private selected: SelectionTarget = null;
   private activeCase?: string;
   private group = new Set<number>();
@@ -56,7 +57,8 @@ export class ProjectExplorer {
     const ratio = this.ratios.get(Number(row.dataset.edge));
     const value = row.querySelector("small")!;
     value.hidden = ratio === undefined;
-    value.textContent = ratio === undefined ? "" : `${(ratio * 100).toFixed(1)}%`;
+    const label = ratio === undefined ? "" : `${(ratio * 100).toFixed(1)}%`;
+    if (value.textContent !== label) value.textContent = label;
     value.classList.toggle("over", ratio !== undefined && ratio > 1);
   }
 
@@ -135,15 +137,31 @@ export class ProjectExplorer {
       ["support", "Supports", supports], ["point", "Nodes", points],
       ["obstacle", "Obstacles", network.obstacles.map(o => ({target:{kind:"obstacle",id:o.id},code:o.id,name:o.name,extra:""}))],
     ];
-    this.draw();
+    // Solving withdraws cases, then publishes new ones. Keep unchanged model
+    // rows mounted, including the user’s expanded branches and scroll position.
+    const modelRows = network.edges.length >= 200 && !this.filter.value && !this.family.value
+      ? JSON.stringify(this.groups.slice(1)) : undefined;
+    const casesOnly = modelRows !== undefined && modelRows === this.modelRows;
+    this.draw(casesOnly);
+    this.modelRows = modelRows;
   }
 
-  private draw() {
+  private draw(casesOnly = false) {
     const query = this.filter.value.trim().toLowerCase();
-    const scroll = this.tree.scrollTop;
-    this.tree.replaceChildren();
-    this.revealers.clear();
-    this.rows.clear();
+    this.modelRows = undefined; // Includes direct redraws from filter controls.
+    const scroll = casesOnly ? 0 : this.tree.scrollTop;
+    if (casesOnly) {
+      this.tree.querySelector("[data-case-group]")?.remove();
+      for (const key of this.revealers.keys()) {
+        if (!key.startsWith("case:")) continue;
+        this.revealers.delete(key);
+        this.rows.delete(key);
+      }
+    } else {
+      this.tree.replaceChildren();
+      this.revealers.clear();
+      this.rows.clear();
+    }
     const systems = new Map<string, HTMLDetailsElement>();
     const filtering = !!this.family.value || !!query;
     const makeGroup = (key: string, label: string, icon: string, open: boolean) => {
@@ -160,6 +178,7 @@ export class ProjectExplorer {
       return details;
     };
     for (const [key, label, items, system] of this.groups) {
+      if (casesOnly && key !== "case") continue;
       const matches = items.filter(i => this.matches(i, label, query));
       if (!matches.length) continue;
       let parent = this.tree;
@@ -222,7 +241,8 @@ export class ProjectExplorer {
       }
       if (group.open) populate();
       group.ontoggle = () => {
-        if (!filtering && !system && group.isConnected) {
+        if (!group.isConnected) return;
+        if (!filtering && !system) {
           if (group.open) this.expanded.add(key);
           else this.expanded.delete(key);
         }
@@ -231,11 +251,14 @@ export class ProjectExplorer {
           this.sync(this.selected, this.activeCase);
         }
       };
-      parent.append(group);
+      if (key === "case") {
+        group.dataset.caseGroup = "";
+        parent.prepend(group);
+      } else parent.append(group);
     }
     if (!this.tree.childElementCount) this.tree.textContent = "No matching items";
     this.sync(this.selected, this.activeCase);
-    this.tree.scrollTop = query ? 0 : scroll;
+    if (!casesOnly && scroll) this.tree.scrollTop = query ? 0 : scroll;
   }
 
   sync(selection: SelectionTarget, activeCase?: string, reveal = false) {

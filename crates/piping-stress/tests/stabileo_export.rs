@@ -400,6 +400,24 @@ fn the_tolerance_is_the_attachment_boundary() {
 }
 
 #[test]
+fn an_ineligible_member_can_still_be_within_tolerance() {
+    let e = export(
+        &[[0.0; 3]],
+        [0.0, 0.0, -4.0, 0.0, 0.0, 0.0],
+        StabileoExportOptions {
+            structural_model: Some(
+                "stabileo-model 1\nnode 1 -1 0 0\nnode 2 1 0 0\nmember 1 truss 1 2".into(),
+            ),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(e.supports[0].target, StabileoTarget::Unmatched { nearest_m: Some(0.0) }));
+    for file in [&e.fragment, e.merged_model.as_ref().unwrap()] {
+        assert!(file.contains("no eligible node or member within 5.0 mm (nearest geometry 0.0 mm)"), "{file}");
+    }
+}
+
+#[test]
 fn structural_model_errors_are_reported() {
     let bad = |text: &str| {
         stabileo_export(
@@ -411,6 +429,8 @@ fn structural_model_errors_are_reported() {
         )
         .unwrap_err()
     };
+    assert!(bad("").contains("structural model is empty"));
+    assert!(bad(" \n\t").contains("structural model is empty"));
     assert!(bad("node 1 0 0 0\n").contains("stabileo-model 1"));
     assert!(bad("stabileo-model 1\nnode 1 0 0 0\nnode 1 1 0 0\n").contains("defined twice"));
     assert!(bad("stabileo-model 1\nnode 1 0 0 0\nmember 1 frame 1 2\n").contains("node 2"));

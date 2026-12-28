@@ -848,6 +848,7 @@
               <section class="card">
                 <div class="card-head">
                   <h2>Installed supports</h2>
+                  <button type="button" class="btn btn-xs" id="btn-node-sheet" title="Edit node coordinates and supports in bulk">Node &amp; support worksheet</button>
                   <span class="meta-label">Select a point to locate its support</span>
                 </div>
                 <div class="table-wrap">
@@ -956,7 +957,7 @@
                     </label>
                     <label class="field">
                       <span>P (bar g)</span>
-                      <input type="number" id="op-press" step="0.5" min="0" value="15" />
+                      <input type="number" id="op-press" step="0.5" title="Minimum −1.01325 bar g" value="15" />
                     </label>
                     <label class="field">
                       <span>T<sub>inst</sub> (°C)</span>
@@ -967,6 +968,7 @@
                       <input type="number" id="op-corrosion" step="0.5" min="0" value="0" />
                     </label>
                   </div>
+                  <p id="design-error" role="alert" hidden></p>
                 </section>
               </div>
             </div>
@@ -1051,10 +1053,11 @@
                         <button type="button" class="btn btn-xs" id="btn-report-csv" title="Download this report as CSV">CSV</button>
                         <button type="button" class="btn btn-xs" id="btn-report-csv-all" title="Download every report and case as one CSV">CSV (all)</button>
                         <button type="button" class="btn btn-xs" id="btn-report-stabileo" title="Download the support loads as Stabileo model code (stabileo-model 1), one file per operating condition, to paste in place into a Stabileo model; with a structural model loaded, also the merged model (that model's code with the loads appended) to apply in Stabileo's code panel" hidden>Stabileo</button>
-                        <button type="button" class="btn btn-xs" id="btn-report-sheet-json" title="Download the support load sheet as JSON (piping-support-loads/2)" hidden>JSON</button>
+                        <button type="button" class="btn btn-xs" id="btn-report-sheet-json" title="Download the support load sheet in plant axes (piping-support-loads/2). For placed loads use Stabileo." hidden>Plant JSON</button>
                         <button type="button" class="btn btn-xs btn-primary" id="btn-report-print" title="Printable report of every table (use the browser's Save as PDF)">Print / PDF</button>
                       </span>
                     </div>
+                    <section id="hanger-stroke" aria-label="Spring travel limits" hidden></section>
                     <form id="nozzle-assign" hidden>
                       <label class="field-inline">Vessel nozzle <select class="select-compact" id="nozzle-point" required></select></label>
                       <input class="input-compact" id="nozzle-tag" aria-label="Vessel tag" placeholder="Equipment tag" maxlength="64" pattern=".*\S.*" required>
@@ -1074,6 +1077,7 @@
                       <span class="field-inline" id="stabileo-model-name"></span>
                       <button type="button" class="btn btn-xs" id="btn-stabileo-model-clear" title="Forget the structural model" hidden>Clear</button>
                     </div>
+                    <div id="transfer-summary" role="status" hidden></div>
                     <div id="report-body" class="report-body"></div>
                   </section>
                   <section id="hydraulics-result-grid" hidden>
@@ -1391,6 +1395,14 @@
       </footer>
 
       <!-- MCP / AI Console Modal -->
+      <dialog class="modal-card" id="calculation-mismatch" aria-labelledby="mismatch-title" aria-describedby="mismatch-detail">
+        <div class="modal-head"><h2 id="mismatch-title">Saved calculation could not be verified</h2></div>
+        <form method="dialog" class="modal-body">
+          <strong id="mismatch-file"></strong>
+          <div id="mismatch-detail">The inputs, results or report may have changed since the calculation. Reopen this file with the calculation engine available to solve the inputs again.</div>
+          <div class="modal-foot"><span>Current project unchanged</span><button class="btn btn-primary" autofocus>Close</button></div>
+        </form>
+      </dialog>
       <dialog class="modal-card process-hydraulics-dialog" id="process-hydraulics-dialog" aria-labelledby="process-hydraulics-title">
         <form id="process-hydraulics-form">
           <div class="modal-head"><h2 id="process-hydraulics-title"></h2></div>

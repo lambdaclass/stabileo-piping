@@ -1,3 +1,4 @@
+import { lineDxf } from "./line-dxf.ts";
 import { spoolDetailSheets } from "./spool-detail.ts";
 import { engine } from "./engine.ts";
 import { lineSupports, type SupportReview } from "./line-supports.ts";
@@ -61,6 +62,7 @@ export function openLineDrawings(
     <button class="btn btn-xs" data-detail hidden>Spool detail</button>
     <button class="btn btn-xs" data-flip>Reverse view</button>
     <span class="ld-page"><button class="btn btn-xs" aria-label="Previous sheet">‹</button> <b></b> <button class="btn btn-xs" aria-label="Next sheet">›</button></span>
+    <button class="btn btn-sm" data-dxf aria-expanded="false" aria-controls="ld-dxf-panel">3D axes DXF</button>
     <button class="btn btn-sm btn-primary" data-export>Save SVG</button></div>
     <div class="ld-plan"><b></b><span></span><button class="btn btn-xs" data-reset>Reset plan</button><button class="btn btn-xs btn-primary" data-apply>Apply plan</button></div>
     <form class="ld-ends" hidden>
@@ -82,6 +84,13 @@ export function openLineDrawings(
       <button class="btn btn-xs" type="submit">Set weld</button><button type="button" data-weld-remove class="btn btn-xs">Remove weld</button>
       <button type="button" data-weld-cancel class="btn btn-xs">Cancel weld edit</button>
     </form>
+    <section id="ld-dxf-panel" aria-label="3D axes export" hidden>
+      <div><strong></strong>
+        <p>Full selection · 1:1 mm · global XYZ, Z up · centreline lengths. Bends use chords or axes.</p>
+        <p>Layout review only. Check the recorded warnings and resolve cutting dimensions separately.</p>
+      </div>
+      <button class="btn btn-sm btn-primary" data-save-dxf>Save DXF</button>
+    </section>
     <div class="ld-sheet"></div>
     <footer><span role="status"></span><code></code></footer>`;
   const [lines, spools] = d.querySelectorAll("select");
@@ -92,6 +101,14 @@ export function openLineDrawings(
   const [prev, next] = d.querySelectorAll<HTMLButtonElement>(".ld-page button");
   const tabs = d.querySelectorAll<HTMLButtonElement>(".sub-pill");
   const save = d.querySelector<HTMLButtonElement>("[data-export]")!;
+  const dxf = d.querySelector<HTMLButtonElement>("[data-dxf]")!;
+  const cad = get("#ld-dxf-panel");
+  const saveDxf = d.querySelector<HTMLButtonElement>("[data-save-dxf]")!;
+  function showDxf(open: boolean) {
+    cad.hidden = !open;
+    dxf.setAttribute("aria-expanded", String(open));
+  }
+  dxf.onclick = () => showDxf(cad.hidden);
   get("code").textContent = networkSha256.slice(0, 12);
   for (const [i, g] of scopes.entries()) lines.add(new Option(g.number || "Unassigned", String(i)));
   if (scopes.length > 1) lines.value = String(scopes.findIndex((s, i) => i > 0 && !!s.number));
@@ -270,7 +287,10 @@ export function openLineDrawings(
   };
   const render = (resetScope = false) => {
     pane.replaceChildren();
-    save.disabled = apply.disabled = pack.disabled = true;
+    showDxf(false);
+    dxf.hidden = tab !== 0;
+    dxf.disabled = saveDxf.disabled = save.disabled = apply.disabled = pack.disabled = true;
+    saveDxf.onclick = null;
     save.onclick = apply.onclick = pack.onclick = null;
     status.classList.remove("error");
     detail.hidden = true;
@@ -503,6 +523,26 @@ export function openLineDrawings(
         ][tab];
       }
       status.textContent += "   Operating · " + info.check + "   /   Design · " + info.designCheck;
+      if (tab === 0) {
+        const label = [info.title, info.spool, scope.rows.length + " runs", draft ? "Unsaved draft" : ""]
+          .filter(Boolean).join(" · ");
+        get("#ld-dxf-panel strong").textContent = label;
+        dxf.disabled = saveDxf.disabled = false;
+        saveDxf.onclick = () => {
+          if (!valid()) {
+            render();
+            return;
+          }
+          try {
+            const data = lineDxf(scope, info);
+            const name = ["axes", info.title, info.spool, draft ? "draft" : "", networkSha256.slice(0, 8)]
+              .filter(Boolean).join("-").replace(/[^a-zA-Z0-9_.-]+/g, "-");
+            download(name + ".dxf", data, "application/dxf");
+          } catch (e) {
+            error(e);
+          }
+        };
+      }
       save.disabled = false;
       save.textContent = tab ? "Export CSV" : "Save SVG";
       save.onclick = () => {
@@ -544,7 +584,7 @@ export function openLineDrawings(
     lines.disabled = spools.disabled = run.disabled = input.disabled = reset.disabled = pending;
     for (const b of tabs) b.disabled = pending;
     if (pending) {
-      remove.disabled = weldRemove.disabled = save.disabled = pack.disabled = apply.disabled = true;
+      remove.disabled = weldRemove.disabled = dxf.disabled = saveDxf.disabled = save.disabled = pack.disabled = apply.disabled = true;
       status.classList.remove("error");
       status.textContent =
         tab === 5

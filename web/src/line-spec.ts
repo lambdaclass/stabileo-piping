@@ -1,3 +1,4 @@
+import { restorePumpDeclarations } from "./pump-declaration.ts";
 import { readPlans } from "./line-plan.ts";
 import { pipingClassRules } from "./piping-class.ts";
 import type { PipingNetwork } from "./types.ts";
@@ -59,7 +60,9 @@ export function drawingRegisters(source: unknown) {
 export function restoreLineSpecs(source: unknown, target: PipingNetwork) {
   Object.assign(target, drawingRegisters(source));
   const input = (source as Partial<PipingNetwork> | null)?.edges;
-  if (!Array.isArray(input) || !input.some((e) => e?.lineSpec != null)) return;
+  if (!Array.isArray(input)) return;
+  restorePumpDeclarations(input, target);
+  if (!input.some((e) => e?.lineSpec != null)) return;
   const byId = new Map(input.map((e) => [e.id, e]));
   if (byId.size !== input.length) throw Error("Duplicate run IDs in the line list.");
   for (const edge of target.edges) {

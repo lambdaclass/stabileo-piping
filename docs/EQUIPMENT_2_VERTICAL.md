@@ -1,8 +1,32 @@
 # Equipment 2.0 | Vertical in-line pump loads
 
-Open **Results → Pump loads → Vertical in-line…** to review a single simultaneous pair of pipe-on-pump loads. Use **Load example** for a synthetic exercise. The dialog is independent of the selected pump and network. Edits clear the result and disable export until the next calculation. JSON export includes the input, the review with its provenance and an `exampleDerived` flag that stays true after editing an example.
+Open **Results → Pump loads → Vertical in-line…** to review a single simultaneous pair of pipe-on-pump loads. Use **Load example** for a synthetic exercise. This manual dialog is independent of the selected pump and network. Edits clear the result and disable export until the next calculation. JSON export includes the input, the review with its provenance and an `exampleDerived` flag that stays true after editing an example.
 
 The separate command is `reviewVerticalPump`. Its scope comes from API 610, 12th edition, §6.5, Table 5, Figure 21 and Annex F.2. Only use this review for a confirmed OH3 or OH6 steel or alloy-steel casing with two opposing horizontal side nozzles. Suspended pumps, offsets, other orientations and vendor-specific limits remain outside this tool. The existing horizontal check continues to leave explicitly vertical shafts unevaluated.
+
+## Edit a pump installation
+
+Select a pump in **Properties → Shaft and nozzles…**. The installation editor uses plant coordinates in metres even when the review tables display English units. Each face can use the pump DN or an explicit nozzle DN. The editor flags differences from connected sizes. Confirm these sizes from the equipment drawing. A deliberate mismatch can represent a real transition.
+
+Choose automatic geometry, an explicit horizontal direction (any finite nonzero XY vector) or a vertical shaft. The centre can be automatic or given as three coordinates. Existing tilted or invalid directions require a supported direction before committing an edit. Selecting vertical leaves the horizontal API 610 review unevaluated. Changing the shaft setting does not move or rotate the piping.
+
+For vertical equipment, **Store vertical in-line equipment details** keeps family, support arrangement and steel casing in the project. These declarations are optional. They do not change the modeled restraints or assign an equipment weight. **Apply and solve** commits the changes together. Undo restores the previous inputs. The project carries the declaration on the pump edge. The web app removes it from the calculation request and restores it by pump ID and oriented flange IDs. Structural geometry and nozzle sizes remain solver inputs.
+
+On reopening, the separate model review offers the saved values and asks for confirmation of the current faces. An incompatible saved support arrangement must be reviewed again. Editing the review dialog only changes that review. No previous face confirmation, result or authorization is part of the stored declaration.
+
+The [installation regression](../web/tests/pump-installation.test.mjs) covers a public cooling-water model, project and calculation inputs, undo, redo, a worker-based worksheet edit, save and reopen, and relocation along the line between the flanges.
+
+## Review simultaneous model pairs
+
+With a solved model, select an explicitly vertical pump in **Results → Pump loads** and open **Review model pairs…**. Check the node numbers, nozzle DNs and suction direction. Confirm the family, support arrangement, casing and flange assumptions, then choose **Review all pairs**. The review opens on the largest component ratio. Select another row with its condition button to inspect both signed vectors. A change in any declaration clears all ratios and disables export. The horizontal panel remains **NOT EVALUATED**. Its first case shows the loads of one case only.
+
+The model path requires two distinct flange nodes on one horizontal line, a declared vertical shaft and a single straight pipe pointing away from each flange. When a pump centre is supplied its projection must lie on the segment between the flanges. The axis and centre do not prove that the two nodes are physical nozzle faces. The operator must confirm that interpretation. Nozzle DN comes from the explicit nozzle value or the pump DN. A disagreement between the pipe and the fallback size requires an explicit nozzle DN.
+
+The current model workflow covers anchored or flexible casing connections. An anchor calls for confirmation of foundation anchoring. Two flexible connections also permit confirmation of unanchored supports. For a piping-only installation, use the manual review with independently established loads including the equipment weight, drive and eccentricity. A pipe-sized rigid element does not establish these data.
+
+The [schedule](NOZZLE_SCHEDULE.md) supplies simultaneous pipe-on-equipment vectors in plant XYZ. Both faces use the same pump, condition, OPE or SUS, support state and friction variant. The list must agree with the pump case inventory. Missing or ambiguous loads, a nonconverged solve and an initial-stiffness screen withhold the batch. Operating loads include reporting modulus and cold-spring scaling. The review does not use component envelopes, negate flange support reactions or add a transport moment.
+
+**Export all pairs · JSON** records the network SHA-256, pump and face identities, azimuth, units, force direction, selected row and every full-precision input and result. The network hash covers the serialized network only. The separate review file records the declarations used for this calculation. The result always has `reviewOnly: true` and `signOff: false`. It covers static operating and sustained pairs only.
 
 ## Input and axes
 
@@ -52,4 +76,15 @@ node --test tests/vertical-pump.test.mjs tests/pump-review.test.mjs
 
 The [independent traction calculation and randomized WASM tests](../web/tests/vertical-pump-validation.test.mjs) exercise F.4 examples 2A and 2B and 2,048 simultaneous pairs. Run `node --test tests/vertical-pump-validation.test.mjs` in `web` after the WASM build. See the [results and tolerances](CORE_11_VALIDATION.md#dynamics-and-equipment).
 
-The remaining work is to preserve simultaneous loads per network condition, record the equipment and support declarations with the model and compare a complete installation against independent vendor data.
+## Cross-checks on public and synthetic models
+
+The [browser regression](../web/tests/vertical-model-ui.test.mjs) adapts the public P-101 cooling water example. A declared OH3 steel pump with anchored connections has six simultaneous pairs at two temperatures. The only ratio above 1 is HOT sustained with the operating supports held (1.02928). The installed sustained state gives 0.27594. This is an invented test load.
+
+The [cut-pipe control](../web/tests/vertical-model-oracle.mjs) removes the pump, solves the suction and discharge runs separately for both conditions and compares all 72 signed components with the exported inputs. It reuses the coupled pressure, temperature and reporting modulus data and the same structural solver. The [free-flange tests](../web/tests/free-nozzles.test.mjs) exercise weight, leverage, torsion, hot compression, rotations and edge reversal against statics. They check the modeled element weight only.
+
+```sh
+cd web
+node --test --test-concurrency=1 tests/vertical-*.test.mjs tests/free-nozzles.test.mjs tests/nozzle-schedule.test.mjs tests/pump-review.test.mjs
+```
+
+Full installation validation still needs independent equipment data, actual supports, vendor limits and purchaser review where applicable.

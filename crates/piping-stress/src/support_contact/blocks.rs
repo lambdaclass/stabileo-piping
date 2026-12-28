@@ -147,42 +147,15 @@ impl Condensed {
         };
         let mut u = self.u0.clone();
         let mut iterations = 0;
-        // One global iteration corresponds to one step on every unfinished
-        // component. Limit concurrent work and use the serial path on WASM.
-        for batch in groups.chunks(3) {
-            #[cfg(not(target_arch = "wasm32"))]
-            let results = if batch.len() > 1 && batch.iter().filter(|v| v.len() >= 300).count() > 1
-            {
-                std::thread::scope(|s| {
-                    let workers: Vec<_> = batch
-                        .iter()
-                        .skip(1)
-                        .map(|g| {
-                            std::thread::Builder::new()
-                                .spawn_scoped(s, || solve(g))
-                                .ok()
-                        })
-                        .collect();
-                    let mut v = vec![solve(&batch[0])];
-                    for (worker, g) in workers.into_iter().zip(&batch[1..]) {
-                        v.push(match worker {
-                            Some(h) => h.join().expect("contact component"),
-                            None => solve(g),
-                        });
-                    }
-                    v
-                })
-            } else {
-                batch.iter().map(|g| solve(g)).collect::<Vec<_>>()
-            };
-            #[cfg(target_arch = "wasm32")]
-            let results: Vec<_> = batch.iter().map(|g| solve(g)).collect();
-            for (group, result) in batch.iter().zip(results) {
-                let (x, it) = result?;
-                iterations = iterations.max(it);
-                for (&i, value) in group.iter().zip(x) {
-                    u[i] = value;
-                }
+        // Parallelism belongs to the dense panel sweep. Finish each independent
+        // component before taking the next so the solves cannot spawn nested
+        // workers or retain several large local systems simultaneously.
+        // One global iteration advances every unfinished component.
+        for group in groups {
+            let (x, it) = solve(group)?;
+            iterations = iterations.max(it);
+            for (&i, value) in group.iter().zip(x) {
+                u[i] = value;
             }
         }
         let (r, _, _) = self.eval(gaps, &u, 1., offsets, held, false);
