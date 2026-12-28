@@ -20,7 +20,39 @@ export type Row = {
   reference: number[];
   calculated: number[];
 };
-export type ComparisonCase = { name: string; notes: string[]; unmatched: string[]; rows: Row[] };
+export type ReducerEnd = {
+  node: number;
+  toward: number;
+  side: "large" | "small";
+  wallRatio: number;
+  reportedSif: [number, number];
+  bendingSif: number;
+  torsionSif: number;
+  referenceMpa: number;
+  referenceActionsMpa: number;
+  trialActionsMpa: number;
+};
+export const reducerNotice =
+  "Inferred reducer · Wall ratio below 1. Extrapolation only, excluded from run results and design checks.";
+export const reducerBasis =
+  "The last two stresses use the same nominal section and extrapolated factors with different end loads. The far wall comes from the adjoining pipe. Confirm the fitting and both walls.";
+export function reducerTable(ends: ReducerEnd[]) {
+  const stress = (n: number) => n.toFixed(3);
+  const factor = (n: number) => n.toFixed(6);
+  return [
+    ["End → toward", "Wall ratio", "XML SIF in / out", "Trial SIF bend / twist", "XML MPa", "XML loads MPa", "Piping loads MPa"],
+    ...ends.map((e) => [
+      "N" + e.node + " → N" + e.toward + " · " + e.side,
+      factor(e.wallRatio),
+      e.reportedSif.map(factor).join(" / "),
+      [e.bendingSif, e.torsionSif].map(factor).join(" / "),
+      stress(e.referenceMpa),
+      stress(e.referenceActionsMpa),
+      stress(e.trialActionsMpa),
+    ]),
+  ];
+}
+export type ComparisonCase = { reducerEnds?: ReducerEnd[]; name: string; notes: string[]; unmatched: string[]; rows: Row[] };
 export type Report = {
   trial?: import("./commercial-trial.ts").ComparisonTrial;
   nodes: [number, [number, number, number]][];

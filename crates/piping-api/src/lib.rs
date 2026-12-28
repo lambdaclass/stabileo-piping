@@ -1109,6 +1109,24 @@ mod tests {
     }
 
     #[test]
+    fn mechanical_frame_rejects_extended_rotation_options() {
+        let network = parse_ok_response(&execute_json(r#"{"command":"loadExample","name":"pump-to-vessel"}"#));
+        for option in ["enableBourdon", "enableContact", "meshOnly", "enableRevolute",
+                       "curvedTrial", "rotationVectorStops", "bendK90degNote3", "pinMidpointToleranceMm"] {
+            let mut cmd = json!({"command":"reviewLargeRotation", "network":network,
+                                 "conditionId":"OPE1", "increments":8, "divisions":4});
+            cmd[option] = match option {
+                "pinMidpointToleranceMm" => json!(0.01),
+                "bilateralGuideNodes" => json!([1]),
+                "plainJunctionNode" => json!(1),
+                _ => json!(true),
+            };
+            let response = execute_json(&cmd.to_string());
+            assert!(response.contains("Extended large-rotation options are unavailable"), "{option}: {response}");
+        }
+    }
+
+    #[test]
     fn load_example_and_validate_both_built_in_networks() {
         for slug in ["pump-to-vessel", "loop-network"] {
             let load_cmd = json!({ "command": "loadExample", "name": slug }).to_string();

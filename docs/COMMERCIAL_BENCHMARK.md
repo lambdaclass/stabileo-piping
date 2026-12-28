@@ -29,7 +29,44 @@ The base run uses the initial stop stiffness. **Bilinear stops** tries a static 
 
 Missing required result components, invalid conversion factors, duplicate displacement nodes and conflicting case numbers stop the comparison. Repeated blocks for the same report type and case label retain the first block and raise a warning. Unsupported combinations remain visible. Counts cover matched quantities and explicitly unmatched records, not every field of a commercial output report. A skipped case contributes no rows. A case with motion results can still lack comparable stresses.
 
-## Replay with signed member actions on 24 December 2026
+## Signed expansion ranges and shared sustained cases
+
+A direct OPE minus SUS comparison now takes signed axial force, torsion and bending at each member end, subtracts the named **installed** sustained actions, computes the local expansion stress and only then selects the maximum. In particular, a sustained case can be shared by operating cases with different temperatures. The member lists, nominal sections and pressures must agree. Incompatible cases can still show motion and reaction comparisons. The design check continues to consider both installed and held states. OPE minus OPE retains the separate operating-range calculation.
+
+The 24 December replay added 572 expansion stress rows and their allowable and factor rows across the six base models. The count of cases with any data stays at 40 of 45. The total rises from 40,256 to 41,972 rows with 1,340 unmatched entries. Existing expansion stress comparisons in D, E and F can change because the design envelope previously included held-state ranges. Reactions, movements, support states and solver decisions are unchanged.
+
+| Newly paired range | Runs | Peak absolute difference, initial stiffness (MPa) | Bilinear (MPa) |
+| --- | ---: | ---: | ---: |
+| E L12 | 188 | 27.497 | 27.497 |
+| F L10 | 192 | 28.679 | 20.651 |
+| F L11 | 192 | 7.110 | 7.139 |
+
+For the [reducer end diagnostic](CAESAR_END_ACTIONS.md#inferred-reducer-end-sensitivity), choose **Infer B16.9 reducers** and a supported expansion case. Select **S_E** or **SIF**. The supplemental table stays separate from the run maxima, counts and tolerances in the interface, JSON and print report.
+
+## Alternate sustained stress
+
+The [CAESAR II user guide](https://docs.hexagonppm.com/r/ru-RU/CAESAR-II-Users-Guide/Version-12/733935) ties alternate sustained stresses to the preceding operating support state. The comparison uses the preceding **case number**, even when the XML lists stress tables out of order. It requires a primary OPE with compatible weight, pressure and hanger terms. An unsupported load or a missing predecessor leaves the case unpaired.
+
+Piping holds the vertical contact status from that operating solution and solves again for friction and lateral gaps. This approximation can differ from the support state used by the reference. Only sustained stress, allowable and sustained index are compared. Neither the installed value nor the design envelope can replace that operating-state stress. Alternate cases supply no reactions, displacements, member actions or operands for combinations.
+
+### Six paired exports on 24 December 2026
+
+The base replay returned rows for 40 of 45 cases, up from 34. All previously compared rows were identical. The 3,420 new rows include 1,140 sustained stress comparisons, plus matching allowable and index counts. Six additional run records in E could not be paired. Hydrotests in D, E and F and expansion cases L13 and L14 in E still lack a comparison. These numbers measure coverage only.
+
+| Model | Alt-SUS | Matched runs | Peak absolute stress difference, initial stiffness (MPa) | Bilinear trial (MPa) |
+| --- | --- | ---: | ---: | ---: |
+| E | L3 | 188 | 405.078 | 52.333 |
+| E | L5 | 188 | 31.948 | 31.948 |
+| E | L7 | 188 | 30.084 | 30.084 |
+| F | L3 | 192 | 27.620 | 28.771 |
+| F | L5 | 192 | 27.618 | 28.769 |
+| F | L7 | 192 | 27.372 | 28.523 |
+
+In E L3, 94 of 188 runs differ by more than 10 MPa in the base replay and 18 do in the bilinear trial. The 10 MPa count illustrates the distribution and carries no acceptance criterion. The bilinear trial reduces the largest discrepancy in E and increases all three peaks in F. E's first operating state has extreme rotations. Its dependent L3 remains outside validated use. Neither trial demonstrates parity. These are historical XML pairs. No new commercial solver runs were performed.
+
+With current WebAssembly, run `cd web && node --test tests/commercial-alternate.test.mjs tests/commercial-benchmark-ui.test.mjs`. The public fixture lifts off a rest. A separate cantilever calculation checks the hot sustained stress against 7.418329 MPa. The cold state is checked against the installed solution. Swapping the hot and cold operating cases must swap the corresponding alternate stresses.
+
+## Earlier replay with signed member actions on 24 December 2026
 
 The rebuilt WebAssembly replay produced rows for 8 of 14 cases in E and 8 of 12 in F. The totals of 15,128 and 14,566 comparison rows respectively include the new end vectors. These are coverage counts. No new commercial analyses were run.
 

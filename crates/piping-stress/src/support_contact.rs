@@ -523,7 +523,7 @@ fn state_model(
 /// refactors on the same sparsity pattern. The iteration only needs the pipe translations;
 /// the reported results always come from a full `solve_3d` of the final state.
 ///
-/// Built only for models it reproduces exactly: no constraints, no inclined supports, no
+/// Built only for models it reproduces exactly: disjoint free EqualDOF pairs, no inclined supports, no
 /// curved beams. Returns `None` from [`FastBase::solve`] when the factorization fails, and the
 /// caller then falls back to the full solve.
 struct FastBase {
@@ -544,8 +544,7 @@ type PipeSlots = ([usize; 3], [[Option<usize>; 3]; 3]);
 impl FastBase {
     fn build(prep: &Prepared, gaps: &[GapElement]) -> Option<FastBase> {
         let base = &prep.base;
-        if !base.constraints.is_empty()
-            || !base.curved_beams.is_empty()
+        if !base.curved_beams.is_empty()
             || base.supports.values().any(|s| s.is_inclined.unwrap_or(false))
         {
             return None;
@@ -581,26 +580,59 @@ impl FastBase {
         } else {
             vec![0.0; nf]
         };
-        let rhs0: Vec<f64> = (0..nf).map(|i| asm.f[i] - kfr_ur[i]).collect();
+        // Project the free system once for independent pair constraints. Each
+        // slave shares its master's unknown. Keep prescribed components in
+        // their original order after the reduced free block. More general
+        // constraints still use a full engine solve for each probe.
+        let mut master: Vec<usize> = (0..nf).collect();
+        let mut used = vec![false; nf];
+        for constraint in &base.constraints {
+            let dedaliano_engine::types::Constraint::EqualDOF(tie) = constraint else { return None };
+            if tie.dofs.is_empty() { return None; }
+            for &axis in &tie.dofs {
+                let i = *dof.map.get(&(tie.master_node, axis))?;
+                let j = *dof.map.get(&(tie.slave_node, axis))?;
+                if axis >= 6 || i == j || i >= nf || j >= nf || used[i] || used[j] {
+                    return None;
+                }
+                used[i] = true;
+                used[j] = true;
+                master[j] = i;
+            }
+        }
+        let mut independent = 0;
+        let slots: Vec<_> = master.iter().enumerate().map(|(i, &m)| {
+            let slot = independent;
+            independent += usize::from(i == m);
+            slot
+        }).collect();
+        let index = |i: usize| if i < nf { slots[master[i]] } else { independent + (i - nf) };
+        let mut rhs0 = vec![0.; independent];
+        for i in 0..nf {
+            rhs0[index(i)] += asm.f[i] - kfr_ur[i];
+        }
+        let nf = independent;
 
-        // The free stiffness plus explicit zeros on every gap pipe node's translational block,
-        // so all spring states share one sparsity pattern.
+        // Explicit zeros on the gap blocks keep the sparsity pattern fixed.
         let k = &asm.k_ff;
         let mut rows = Vec::with_capacity(k.values.len());
         let mut cols = Vec::with_capacity(k.values.len());
         let mut vals = Vec::with_capacity(k.values.len());
         for j in 0..k.n {
             for p in k.col_ptr[j]..k.col_ptr[j + 1] {
-                rows.push(k.row_idx[p]);
-                cols.push(j);
-                vals.push(k.values[p]);
+                let i = k.row_idx[p];
+                let (r, c) = (index(i), index(j));
+                rows.push(r);
+                cols.push(c);
+                // Both symmetric entries contribute to a collapsed diagonal.
+                vals.push(if i != j && r == c { 2. * k.values[p] } else { k.values[p] });
             }
         }
         let tdofs = |node: usize| -> Option<[usize; 3]> {
             Some([
-                *dof.map.get(&(node, 0))?,
-                *dof.map.get(&(node, 1))?,
-                *dof.map.get(&(node, 2))?,
+                index(*dof.map.get(&(node, 0))?),
+                index(*dof.map.get(&(node, 1))?),
+                index(*dof.map.get(&(node, 2))?),
             ])
         };
         let mut pipes: Vec<usize> = gaps.iter().map(|g| g.node_j).collect();
@@ -921,7 +953,7 @@ fn gap_force(g: &GapElement, du: [f64; 3], off: (f64, f64), held: Hold) -> ([f64
 
 /// Dense LU solve with partial pivoting of the `n×n` row-major `a` (destroyed). `None` when
 /// a pivot vanishes relative to the matrix scale.
-fn lu_solve(a: &mut [f64], b: &mut [f64], n: usize) -> Option<()> {
+pub(crate) fn lu_solve(a: &mut [f64], b: &mut [f64], n: usize) -> Option<()> {
     let scale = a.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
     if !(scale.is_finite() && scale > 0.0) {
         return None;
@@ -1435,7 +1467,14 @@ pub struct ContactResidual {
 
 /// Solve a piping model with one-way support gaps and Coulomb friction.
 pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, String> {
-    solve_with_holds(input, None, false, &|_| true)
+    solve_with_holds(input, None, false, &|_| true, f64::INFINITY)
+}
+
+/// [`solve_contact_3d`] with every gap's force error also bounded by `force_kn`. It can only
+/// tighten the usual limits: a solution that cannot meet the bound is reported unconverged.
+#[cfg(test)]
+pub(crate) fn solve_contact_within(input: &ContactInput3D, force_kn: f64) -> Result<ContactResult3D, String> {
+    solve_with_holds(input, None, false, &|_| true, force_kn)
 }
 
 /// With an explicit previous step, numerical retries must not introduce a
@@ -1455,7 +1494,7 @@ pub(crate) fn solve_contact_step_where(
     admissible: &dyn Fn(AnalysisResults3D) -> bool,
 ) -> Result<ContactResult3D, String> {
     // Stress and bilinear solves inherit only the normal contact pattern.
-    solve_with_holds(input, previous, true, admissible)
+    solve_with_holds(input, previous, true, admissible, f64::INFINITY)
 }
 
 fn solve_with_holds(
@@ -1463,6 +1502,7 @@ fn solve_with_holds(
     previous: Option<&HashMap<usize, [f64; 3]>>,
     settle_held_friction: bool,
     admissible: &dyn Fn(AnalysisResults3D) -> bool,
+    force_kn: f64,
 ) -> Result<ContactResult3D, String> {
     let gaps = &input.gap_elements;
     if gaps.is_empty() {
@@ -1897,7 +1937,7 @@ fn solve_with_holds(
             // A displacement tolerance alone can allow kN of spurious friction on
             // a stiff guide. Also bound the error relative to the contact reaction,
             // with a 1e-6 kN absolute tolerance close to lift-off.
-            let limit = (tol * g.stiffness).min(1e-6 * normal_force(gi, u).max(1.));
+            let limit = (tol * g.stiffness).min(1e-6 * normal_force(gi, u).max(1.)).min(force_kn);
             if !(normal_v <= limit && friction_v <= limit) {
                 unsettled[gi] = true;
                 residual.violating_gaps.push(g.id);
@@ -2857,6 +2897,101 @@ mod tests {
             "{:?}",
             res.diagnostics
         );
+    }
+
+    #[test]
+    fn joint_condensation_matches_full_probes() {
+        use dedaliano_engine::types::{Constraint, EqualDOFConstraint};
+        let pair = |master_node, slave_node, dofs| {
+            Constraint::EqualDOF(EqualDOFConstraint {
+                master_node,
+                slave_node,
+                dofs,
+            })
+        };
+        for (a, b) in [(2, 3), (3, 2), (4, 3), (3, 4)] {
+            let mut input = l_frame_input(0.003, 5., -2., 0.3);
+            input
+                .solver
+                .constraints
+                .push(pair(a, b, vec![0, 1, 2, 4, 5]));
+            let prep = prepare(&input).unwrap();
+            let gaps = &input.gap_elements;
+            let springs = [
+                Spring {
+                    gap_index: 0,
+                    pipe: 3,
+                    v: [0., 0.6, 0.8],
+                    k: K_GAP,
+                    offset: -0.001,
+                },
+                Spring {
+                    gap_index: 1,
+                    pipe: 4,
+                    v: [0., 0., 1.],
+                    k: K_GAP,
+                    offset: 0.,
+                },
+            ];
+            let mut fast = FastBase::build(&prep, gaps).unwrap();
+            let (u, c) = fast.condense(&prep, gaps, &springs, &[3, 4]).unwrap();
+            for col in 0..=6 {
+                let mut f = [0.; 3];
+                if col < 6 {
+                    f[col % 3] = 100.;
+                }
+                let idx = usize::from((3..6).contains(&col));
+                let load = SlideLoad {
+                    gap_index: idx,
+                    pipe: 3 + idx,
+                    f,
+                };
+                let (full, _) = solve_state(&prep, gaps, &springs, &[load]).unwrap();
+                for d in full
+                    .displacements
+                    .iter()
+                    .filter(|d| [3, 4].contains(&d.node_id))
+                {
+                    for (axis, value) in [d.ux, d.uy, d.uz].into_iter().enumerate() {
+                        let row = 3 * (d.node_id - 3) + axis;
+                        let predicted = u[row] + if col < 6 { 100. * c[row * 6 + col] } else { 0. };
+                        assert!(
+                            (predicted - value).abs() < 1e-10,
+                            "{a} {b} {row} {col}: {predicted} vs {value}"
+                        );
+                    }
+                }
+            }
+        }
+        for pairings in [vec![(1, 2)], vec![(2, 3), (3, 4)], vec![(2, 2)]] {
+            let mut input = l_frame_input(0., 5., -2., 0.3);
+            input.solver.constraints = pairings
+                .into_iter()
+                .map(|(a, b)| pair(a, b, vec![0, 1, 2]))
+                .collect();
+            let prep = prepare(&input).unwrap();
+            assert!(FastBase::build(&prep, &input.gap_elements).is_none());
+        }
+    }
+
+    #[test]
+    fn a_force_bound_only_tightens_the_contact_check() {
+        for dx in [0., 0.003, 0.02] {
+            let input = l_frame_input(dx, 5., -2., 0.3);
+            let plain = solve_contact_3d(&input).unwrap();
+            assert!(plain.converged);
+            for bound in [1e-3, 2.5e-7, 0.] {
+                let r = solve_contact_within(&input, bound).unwrap();
+                let error = r.residual.normal_kn.max(r.residual.friction_kn);
+                assert!(!r.converged || error <= bound, "{dx} {bound}: {error}");
+                if bound == 2.5e-7 {
+                    assert!(r.converged, "{dx}");
+                    for (a, b) in reaction(&plain, 103).iter().zip(reaction(&r, 103)) {
+                        assert!((a - b).abs() < 1e-5, "{dx}: {a} vs {b}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

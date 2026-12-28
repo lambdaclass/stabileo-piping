@@ -255,7 +255,7 @@ All six peaks occur at the start of rack member 1. In positive lateral OPE the a
 
 ## One-way reference study
 
-Stabileo at the pinned revision `a0907d2` can condense a linear rack to a full attachment stiffness matrix. The [reproducible Rust test](../crates/piping-stress/tests/rack_condensation.rs) drives the rack with actual operating loads from the piping support sheet. This separate test holds the pipe fixed while measuring rack response.
+Stabileo at the upstream revision `0ca9aff` can condense a linear rack to a full attachment stiffness matrix. The [reproducible Rust test](../crates/piping-stress/tests/rack_condensation.rs) drives the rack with actual operating loads from the piping support sheet. This separate test holds the pipe fixed while measuring rack response.
 
 ### Reproduce the study
 

@@ -61,10 +61,31 @@ The [commercial benchmark](COMMERCIAL_BENCHMARK.md) matched 420 oriented ends in
 
 At P the one comparable end under K1 gives a moment magnitude of 8.370 kN·m against 4.042 kN·m, with vector error 4.648 kN·m. The opposite end is unmatched. At Q the two moment errors under the bilinear trial are 0.235 and 0.228 kN·m. The stress attribution above still requires confirmation of the actual fitting. No wall-ratio guard was removed.
 
+## Inferred reducer end sensitivity
+
+The F input has a single matching concentric transition. The large end wall inferred from the adjoining rigid component divided by the small end wall gives 0.986301. This is below the formula limit of 1 in the design solver. The XML omits the fitting record. Neither the actual wall nor the original modeling choice is confirmed.
+
+In the explicit inferred trial, Piping additionally extrapolates the default reducer equation for this reversed wall ratio. Other geometry guards still apply. The factor computed from dimensions alone is 1.906941 in bending and 1 in torsion. The printed bending factors agree to six decimal places. They are never used as inputs. This calculation runs **only in the comparison after the solve**. Neither the guarded factor of 1 in the ordinary run table nor any design decision changes.
+
+The diagnostic requires a unique directed stress record and both signed force and moment vectors at both ends for OPE minus installed SUS. Each end uses its own nominal section. The recomputed stress in MPa uses the absolute axial force over area and resultant bending moment over section modulus, both multiplied by the bending factor, combined in quadrature with the factored twisting moment over section modulus. The two columns of reconstructed stresses differ only in which signed actions they use. An eccentric transition or a missing action withholds the pair.
+
+| Case | End | Printed MPa | XML actions MPa | Piping K1 MPa | Piping bilinear MPa |
+| --- | --- | ---: | ---: | ---: | ---: |
+| L9 | Small | 53.236 | 53.236 | 79.530 | 52.592 |
+| L9 | Large | 21.634 | 21.634 | 32.633 | 21.369 |
+| L10 | Small | 50.173 | 50.173 | 72.526 | 49.297 |
+| L10 | Large | 20.432 | 20.432 | 29.759 | 20.078 |
+| L11 | Small | 1.694 | 1.694 | 3.418 | 1.720 |
+| L11 | Large | 0.632 | 0.632 | 1.410 | 0.644 |
+
+Maximum absolute difference across these six ends is below 0.000004 MPa with XML actions, 26.294 MPa with K1 and 0.876 MPa with bilinear stops. This isolates a likely reporting convention. It cannot justify extrapolation for design. Even excluding this reducer, the other 191 matched L9 runs still differ by up to 9.404 MPa in the bilinear inferred trial.
+
+For the public synthetic case, change the first wall in `DEMO_REDUCER_INPUT.XML` from 8.18 to 7 mm in a copy. Pair it with `DEMO_OUTPUT.XML` using **Infer B16.9 reducers**. Select case 3 and **S_E**. The reference data are invented. Run `cd web && node --test tests/commercial-*.test.mjs` after rebuilding WebAssembly and the web application.
+
 ## Next checks
 
 1. Recover the missing reporting station at P and trace the signed moment differences to nearby stop reactions.
-2. Confirm the fitting and both walls at Q. Then compare its small-end moments separately from the factor.
+2. Obtain the original reducer report or neutral input at Q to verify both walls independently of the printed stresses.
 3. Compare moment ratios on R and the other long-standing bend errors. A common ratio in all components would favor a modulus or thermal strain difference. A changing ratio would favor flexibility or restraint.
 
 When pairing moments, compare forces and moments acting on the element. Reverse one side if Stabileo reports internal actions. Split bends at the near tangent and take the bend normal from the leg directions.

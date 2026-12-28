@@ -288,3 +288,8 @@
 #commercial-benchmark .cb-swap{font-size:12px;margin:4px 0 8px}
 
 #commercial-benchmark .cb-rotation-warning{border-left:3px solid #ce782b;background:#de892417;padding:9px 12px;font-weight:600}
+#commercial-benchmark .cb-reducer {
+  margin: 12px 0;
+  overflow-x: auto;
+  & table { white-space: nowrap; font-size: 12px; }
+}

@@ -955,7 +955,7 @@ fn solve_observed(
     net: &PipingNetwork,
     opts: &StressOptions,
     backbone: bool,
-    observe: &mut dyn FnMut(&check::ConditionSolution),
+    observe: &mut dyn FnMut(&[check::ConditionSolution]),
 ) -> Result<StressResult, String> {
     if net.conditions.is_empty() {
         let fallback = OperatingCondition {
@@ -975,7 +975,7 @@ fn solve_observed(
 
     if net.conditions.len() == 1 {
         let sol = check::solve_solution(net, &net.conditions[0], opts, backbone)?;
-        observe(&sol);
+        observe(std::slice::from_ref(&sol));
         return check::evaluate_solution(net, opts, &sol, None);
     }
 
@@ -988,9 +988,9 @@ fn solve_observed(
     let mut sols = Vec::with_capacity(net.conditions.len());
     for cond in &net.conditions {
         let sol = check::solve_solution(net, cond, opts, backbone)?;
-        observe(&sol);
         sols.push(sol);
     }
+    observe(&sols);
     // §302.3.5(d): S_L in the eq. (1b) S_A is the largest of every support condition.
     let mut floor_warnings = Vec::new();
     let floors = check::SustainedFloors::collect(net, opts, &sols, &mut floor_warnings)?;
@@ -2525,7 +2525,7 @@ mod tests {
             assert!((step.max_shift_m - step.factor * 0.1).abs() < 1e-4);
         }
         let err = rotation::review_large_rotation(&net, "OPE1", 8, 4).unwrap_err();
-        assert!(err.contains("thermal"), "{err}");
+        assert!(err.contains("pressure strain"), "{err}");
         let mut net = restrained_axis(3, None, 0., 2.);
         assert!(review_load_path(&net, "OPE1", 1, 1).is_err());
         net.conditions.push(net.conditions[0].clone());
@@ -2798,10 +2798,10 @@ mod tests {
         net.nodes
             .push(make_node(3, [4., 0., 0.], SupportKind::Anchor));
         net.nodes
-            .push(make_node(4, [2., 0.1, 0.], SupportKind::Free));
+            .push(make_node(4, [2., 0.06, 0.], SupportKind::Free));
         net.edges.push(pipe_edge(2, 2, 3, 100, None));
         net.edges.push(pipe_edge(3, 2, 4, 50, None));
-        reject(&net, "more than one run diameter");
+        reject(&net, "run surface");
     }
 
     /// A cold tee in the XY plane turned by `yaw`: run 1-2-3 along X, branch 2-4 to `branch`
@@ -2827,6 +2827,14 @@ mod tests {
 
     fn motion_at(r: &rotation::RotationReview, id: usize) -> [f64; 3] {
         r.nodes.iter().find(|n| n.node_id == Some(id)).unwrap().translation_m
+    }
+
+    #[test]
+    fn mechanical_rotation_review_rejects_heated_tee() {
+        let mut net = cantilevered_tee(0.5, [0., 1., 0.], 0.);
+        net.conditions[0].temperature_c = 180.;
+        let err = rotation::review_large_rotation(&net, "OPE1", 8, 4).unwrap_err();
+        assert!(err.contains("thermal or pressure strain"), "{err}");
     }
 
     #[test]

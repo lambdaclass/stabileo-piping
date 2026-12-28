@@ -12,7 +12,7 @@ use piping_stress::support_loads::{
 };
 
 /// A tiny structural model in Stabileo model code, written with the syntax read by `codeToModel`
-/// in the pinned Stabileo (`lambdaclass/stabileo` a0907d2, `web/src/lib/model/code/format.ts`):
+/// in the original Stabileo format reference (`lambdaclass/stabileo` a0907d2, `web/src/lib/model/code/format.ts`):
 /// header and `material` as in the example of format.ts:4-13; `node id x y z` (format.ts:300-306);
 /// `member id frame nodeI nodeJ field=...` (format.ts:308-318); `support id node type`
 /// (format.ts:330-336); `case id type "name"` (format.ts:338-344); `load type id field=...`

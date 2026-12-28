@@ -2,8 +2,8 @@
 //! placed in the structural model's coordinates and, when that model is given, attached to its
 //! nodes and members.
 //!
-//! Everything about the format here was read from the code of the Stabileo revision the engine
-//! is pinned to (`lambdaclass/stabileo` a0907d2, `web/src/lib/model/`); nothing was pasted into
+//! The original format review used Stabileo (`lambdaclass/stabileo` a0907d2,
+//! `web/src/lib/model/`). Nothing was pasted into
 //! a running Stabileo. What that code shows, and what this module does about it:
 //!
 //! - `code/format.ts` (`codeToModel`) reads `node id x y z`, `member id frame|truss nodeI nodeJ

@@ -89,3 +89,54 @@ test("Peaks only compare identical references at shared locations, with lost and
   assert.throws(() => changes(a, report([1, 1, 2], [1, 1, 3])), /Ambiguous/);
   assert.equal(changes(a, report())[0].changes[0].trial, null);
 });
+
+const thinLarge = input.replace('WALL_THICK="8.18"', 'WALL_THICK="7"');
+const sensitivity = (xml = output, source = thinLarge) =>
+  JSON.parse(compare_caesar_trial(source, xml, JSON.stringify({ inferReducers: true }))).data.cases[2];
+
+test("a reversed wall ratio leaves run SIF guarded and checks signed actions on the two nominal end sections", () => {
+  const c = sensitivity();
+  assert.equal(c.reducerEnds.length, 2);
+  const [large, small] = c.reducerEnds;
+  assert.deepEqual(c.reducerEnds.map(e => [e.node, e.toward, e.side]), [[10, 20, "large"], [20, 10, "small"]]);
+  assert.equal(c.rows.find(r => r.quantity === "SIF" && r.node === 10).calculated[0], 1);
+  assert.ok(Math.abs(large.wallRatio - 7 / 7.11) < 1e-9);
+  assert.ok(large.bendingSif > 1);
+  // In this public fixture both ends carry a 1.25 kN axial range and
+  // a 0.25 kN m bending range. Evaluate in N and mm independently.
+  for (const [end, d, t] of [[large, 219.1, 7], [small, 168.3, 7.11]]) {
+    const area = Math.PI * (d - t) * t;
+    const z = Math.PI * (d ** 4 - (d - 2*t) ** 4) / (32*d);
+    const stress = end.bendingSif * (1250 / area + 250000 / z);
+    assert.ok(Math.abs(stress - end.referenceActionsMpa) < 0.0001, String(end.referenceActionsMpa-stress));
+  }
+  assert.ok(small.referenceActionsMpa > large.referenceActionsMpa);
+  assert.ok(c.reducerEnds.every(e => e.trialActionsMpa > 0));
+  assert.equal(trial({}, thinLarge).data.cases[2].reducerEnds, undefined);
+  assert.equal(sensitivity(output, input).reducerEnds, undefined);
+});
+
+test("printed stresses and factors never calibrate the reducer reconstruction", () => {
+  const mutated = output.replaceAll('<SIF_IN_PLANE FROM="1"', '<SIF_IN_PLANE FROM="9"')
+    .replace(/<CODE_STRESS FROM="[0-9.]+"/g, '<CODE_STRESS FROM="456"');
+  const old = sensitivity().reducerEnds, changed = sensitivity(mutated).reducerEnds;
+  assert.notEqual(changed[0].referenceMpa, old[0].referenceMpa);
+  assert.notDeepEqual(changed[0].reportedSif, old[0].reportedSif);
+  const calculated = ({ reportedSif, referenceMpa, ...rest }) => rest;
+  assert.deepEqual(changed.map(calculated), old.map(calculated));
+  const twist = sensitivity(output.replace('<FROM MX="0.000" MY="-400.000"', '<FROM MX="500.000" MY="-400.000"')).reducerEnds;
+  assert.ok(twist[0].referenceActionsMpa > old[0].referenceActionsMpa);
+  assert.equal(twist[0].trialActionsMpa, old[0].trialActionsMpa);
+  assert.deepEqual(twist[1], old[1]);
+});
+
+test("missing or ambiguous end actions withhold the entire reducer pair", () => {
+  for (const xml of [
+    output.replace(/(<GLOBAL_FORCE_REPORT[^>]*>\s*)<ELEMENT [^\n]+/, "$1"),
+    output.replace(/(<GLOBAL_FORCE_REPORT[^>]*>\s*)(<ELEMENT [^\n]+)/, "$1$2\n$2"),
+  ]) {
+    const c = sensitivity(xml);
+    assert.equal(c.reducerEnds, undefined);
+    assert.match(c.notes.join(" "), /end sensitivity withheld/);
+  }
+});

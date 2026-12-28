@@ -26,7 +26,7 @@ The [welding tee comparison](CORE_4_TEE_COMPARISON.md) now computes the historic
 
 ## Six XML models
 
-**23 December 2026 update.** The [current paired replay](COMMERCIAL_BENCHMARK.md) converges for A–D and F. E is withheld because contact at gap 33 fails in both the base and bilinear trials. The all-pairs test reports that failure. See the separate [movement and friction study](CAESAR_MECHANICS.md) and [XML intersection review](CAESAR_IMPORT_REVIEW.md).
+**24 December 2026 update.** The [paired replay](COMMERCIAL_BENCHMARK.md#alternate-sustained-stress) now returns rows for 40 of 45 cases, including six alternate sustained cases. E clears the [contact check](CONTACT_REFINEMENT.md) but its extreme rotation keeps the first operating case and dependent alternate sustained stresses outside the validated scope. The peak L3 difference reaches 405 MPa. See the separate [movement and friction study](CAESAR_MECHANICS.md) and [XML intersection review](CAESAR_IMPORT_REVIEW.md).
 
 ### Historical comparison on 18 December 2026
 
@@ -164,39 +164,7 @@ With the imposed lift in F, two steps per leg left gap 144 unsettled on step 7. 
 
 ### Large rotations of mechanical frames
 
-**Try the [frame rotation example](examples/frame-rotation.json).** Open **Issues → Structural review** and compare at 16 increments and 16 divisions. The end moment is deliberately large to test geometry. It is unrelated to a permissible load. The linear tip translation in Y is 1 m. The corotational tip moves about −316.8 mm in X and +919.5 mm in Y. The distance between the two predicted tip positions is 326.84 mm. Repeat with 32 divisions. The warning about an end turning more than 0.02 rad relative to its chord (NL-3) clears in this example. The linear solver still flags its own small-displacement limit.
-
-Choose **Large rotations · Mechanical 3D** and **Compare rotations**. The command `reviewLargeRotation` requires `network`, `conditionId`, `increments` (1–64) and `divisions` (2–64). It ramps mechanical OPE loads from zero. The corotational and linear solvers use the same refined mesh and the same nodal weight distribution. The compiler projects gravity onto the local axes of each actual subdivision, including near-vertical members where the reference axis can change. Each element contributes half its weight at each end, preserving the total weight and first moment without freezing reference end couples. This quadrature is approximate. A coarse mesh can give poor results even when equilibrium converges.
-
-Increase the load increments and straight-member divisions independently. Generated bends use at least eight chords and round an odd target up to preserve the midpoint. Imported bend pieces retain all original stations. The review uses each piece's chord length, radius and oriented plane normal to reconstruct a minor circular arc. A positive turn follows the right-hand rule from the start toward the end about that normal. Each piece receives at least two subdivisions, scaled to its share of the full bend angle where available. Check source normals before use. Reversing the endpoints requires reversing the normal. Two endpoints and a radius alone cannot identify the intended side. For stations rounded to six decimal places in metres, the chord checks allow up to √3 μm of endpoint rounding plus a small relative tolerance. They compare distances in metres to avoid amplifying rounding on short pieces. The result states the actual numbers of bend elements and frame stations. Compare these counts before claiming a refinement changed the mesh. The 600-node limit bounds dense reference matrix storage.
-
-The result ranks every sampled station by the distance between the two predicted positions. Each row gives both translations in metres, the corotational rotation vector in radians and the original location. The trimmed corner maps to near, mid and far bend stations. Intermediate mesh points point to the parent edge. A 12 m DN25 Sch 40 pipe fixed at both ends under gravity provides a useful check. With 16 straight divisions the largest difference is about 153 mm at 6 m, although both ends have zero translation.
-
-For both commands, `geometry` describes the element with the largest swing. The independent `axial` record describes the greatest absolute change in element length and preserves the sign. The quantities refer to the indicated mesh element, whose reference length is included. The length minus its axial projection measures geometric shortening relative to the original axis. The corotational solution already includes this effect. None of these metrics measures stress error or the extension of a whole pipeline.
-
-This mode requires zero gauge pressure and excludes thermal strain, gap contact and node links. It supports prescribed translations on restrained axes and grounded bilinear stops. A rotational stop requires a single hinge axis with both other rotations fixed. See [mechanical rotation review](ROTATION_REVIEW.md) for endpoint checks and exclusions.
-
-Tees are included. In this mode one flexible member, one run diameter long and centred on the run surface, replaces the zero-length connector and the rigid length of the linear model. It carries the B31J in-plane, out-of-plane and torsional stiffness in axes that turn with the joint, including on branches skewed to the global axes. The first member of each branch must be longer than one run diameter. The B31J factors are linear, so a large rotation *across* the joint remains outside their basis. The review still reports motion only, not joint moments or stresses. Unsupported conditions and failed increments produce no comparison. **E and F still need simultaneous finite rotations, imposed motion, strain and contact history.** Both diagnostics leave the coupled evaluation unchanged.
-
-The synthetic tests exercise signed force and torque reversals with finite and initially fixed K1, residual slip, stop work, the elastic limit, frictional return, movement interpolation and refusal of invalid paths. A two-metre cantilever loaded by an end moment EI/L approaches a circular arc through one radian. Its in-plane tip error decreases over 4, 8, 16 and 32 divisions and is below 1 mm at 16. Gravity acts out of plane. This benchmark does not establish accuracy on a full swivel network.
-
-### Engine limits and integration tests
-
-The following observations apply to the [Stabileo revision pinned by Piping](https://github.com/lambdaclass/stabileo/tree/a0907d2684642a7da5ea5bd40df24c2465477d1c/engine/src). They describe the 3D corotational path only. Check the actual dependency revision when repeating this review.
-
-| Area | Behavior at the pinned revision | Piping behavior and next verification |
-|---|---|---|
-| [Zero-length connectors](https://github.com/lambdaclass/stabileo/blob/a0907d2684642a7da5ea5bd40df24c2465477d1c/engine/src/element/connector.rs#L508-L532) | The solver assembles stiffness in global axes and accumulates force terms separately. Large opposing penalty forces can lose precision. | Piping replaces tee connectors with a short member in this mode and excludes node links. Tests cover full load at 1–64 increments, independence from the global axes, agreement with the linear connector model and the joint law after a turn above 40°. |
-| [Support springs](https://github.com/lambdaclass/stabileo/blob/a0907d2684642a7da5ea5bd40df24c2465477d1c/engine/src/solver/corotational.rs#L2491-L2517) | Each spring contributes stiffness times a scalar DOF. | Piping excludes rotational springs in this mode. Define whether the axes follow equipment or stay fixed to ground. Verify the moments and tangent under successive rotations about different axes. |
-| [Mechanical loading](https://github.com/lambdaclass/stabileo/blob/a0907d2684642a7da5ea5bd40df24c2465477d1c/engine/src/solver/corotational.rs#L1690-L1720) | The solver rejects thermal loads and prescribed motion. It scales a reference load vector assembled once. | Piping distributes gravity to mesh nodes and verifies total force and first moment. Check mesh convergence separately from load increments. Test free thermal growth and imposed rigid motion independently before combining them. |
-| [Frame end moments](https://github.com/lambdaclass/stabileo/blob/a0907d2684642a7da5ea5bd40df24c2465477d1c/engine/src/known_issues.rs#L533-L539) | NL-3 flags end rotation relative to the element chord above 0.02 rad. | Piping displays the warning. Compare end moments as well as translations across meshes. The warning threshold concerns local deformation, so a large rigid rotation alone does not determine the outcome. |
-
-Two proposed checks for a future engine revision use public, synthetic geometry.
-
-1. Model a cold, unpressurized DN100 Sch 40 header with anchors 8 m apart and a free 2 m DN50 branch at midspan. Under gravity, compare 1, 16 and 64 load increments at a fixed mesh. Record residuals, reactions, branch motion and the final load factor. Repeat after a common translation of both connector ends to isolate cancellation.
-2. Apply the same rigid rotation to both sides of an unloaded tee and check for zero relative moment. Then turn the branch through 90° and apply torque about its deformed axis. Compare the response with an independently rotated reference model, transforming the loads, restraints and observations consistently. Test bending separately.
-
-After these checks, repeat the [load and unload cycles](#load-and-unload-cycles) with independent reference histories for E and F. Keep the case definitions, movement inputs and friction law explicit. The current XML comparisons cannot validate the unloading branch.
+Use the [mechanical review](ROTATION_REVIEW.md) for a cold frame at zero gauge pressure. The command rejects thermal or pressure strain and extended rotation options. Static stress and load comparisons remain available separately.
 
 ## Compatibility notes
 
