@@ -1,0 +1,32 @@
+# HX-201 synthetic alternative. Append after replacing the 15 seat and two corner beam sections.
+section 5 shape="I" b=0.14 h=0.16 tw=0.008 tf=0.012
+# N3 suction tee
+node 102 3 0 0
+node 103 4 0 0
+node 104 3 0 0.76
+node 105 4 0 0.76
+member 119 frame 102 104 sectionId=1
+member 120 frame 103 105 sectionId=1
+member 121 frame 104 105 sectionId=5
+# N10 bridge between existing discharge portals
+member 122 frame 51 54 sectionId=5
+# N14 expansion leg
+node 106 15.3 2.5 0
+node 107 16.7 2.5 0
+node 108 15.3 2.5 2.96
+node 109 16.7 2.5 2.96
+member 123 frame 106 108 sectionId=1
+member 124 frame 107 109 sectionId=1
+member 125 frame 108 109 sectionId=5
+# N40 and N41 suction legs on a common two-bay frame
+node 110 2.5 -1.95 0
+node 111 2.5 0 0
+node 112 2.5 1.95 0
+node 113 2.5 -1.95 0.76
+node 114 2.5 0 0.76
+node 115 2.5 1.95 0.76
+member 126 frame 110 113 sectionId=1
+member 127 frame 111 114 sectionId=1
+member 128 frame 112 115 sectionId=1
+member 129 frame 113 114 sectionId=5
+member 130 frame 114 115 sectionId=5

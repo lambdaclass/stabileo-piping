@@ -1,3 +1,4 @@
+import { totalsBasis, transferBasis } from "./support-transfer.ts";
 import { supportBasis, type SupportReview } from "./line-supports.ts";
 
 export function supportView(
@@ -5,6 +6,7 @@ export function supportView(
   review: SupportReview,
   table: (rows: string[][]) => void,
   locate: (id: number) => void,
+  exportTotals: () => void,
 ) {
   const { locations, rows, actions, warnings, pathRows } = review;
   const controls = document.createElement("div");
@@ -25,6 +27,8 @@ export function supportView(
     ["Forces and moments", actions],
     ["Locations", locations],
     ["Load paths", pathRows],
+    ["Path totals", review.totals],
+    ["Beam actions", review.beamRows],
     ["Warnings (" + (warnings.length - 1) + ")", warnings],
     ["Calculation notes", review.method],
   ] as const;
@@ -34,10 +38,21 @@ export function supportView(
     const data = options[index][1];
     const note = document.createElement("p");
     note.className = "ld-basis";
-    note.textContent =
-      data === pathRows
-        ? review.pathBasis.replace(/SHA-256 [0-9a-f]{64}/, "· geometry only.")
-        : supportBasis + (index === 0 ? " Select a node to locate it in 3D." : "");
+    const geometry = review.pathBasis.replace(/ · placed geometry SHA-256 [0-9a-f]{64}/, ".");
+    if (data === review.totals) note.textContent = totalsBasis + " " + geometry;
+    else if (data === review.beamRows) note.textContent = transferBasis + " " + geometry;
+    else if (data === pathRows) note.textContent = geometry;
+    else note.textContent = supportBasis + (index === 0 ? " Select a node to locate it in 3D." : "");
+    if (data === review.totals) {
+      const actions = document.createElement("div");
+      actions.className = "ld-tally";
+      const download = document.createElement("button");
+      download.className = "btn btn-xs";
+      download.textContent = "Export totals CSV";
+      download.onclick = exportTotals;
+      actions.append(download);
+      pane.append(actions);
+    }
     if (data === pathRows) {
       const tally = document.createElement("div");
       tally.className = "ld-tally";
@@ -62,9 +77,27 @@ export function supportView(
     pane.append(note);
     const visible = filter ? [data[0], ...data.slice(1).filter((row) => row[4] === filter)] : data;
     table(visible);
+    if (data === review.totals || data === review.beamRows)
+      pane.querySelector("table")?.classList.add(data === review.totals ? "ld-totals" : "ld-beam");
     if (data === warnings || data === review.method) return;
     for (const [i, tr] of pane.querySelectorAll<HTMLTableRowElement>("tbody tr").entries()) {
       const row = visible[i + 1];
+      if (data === review.totals) {
+        const role = row[2];
+        if (role === "All paths") tr.classList.add("ld-sum");
+        else {
+          const button = document.createElement("button");
+          button.className = "btn btn-xs";
+          button.title = "Show all supports in this group";
+          button.textContent = role;
+          button.onclick = () => select(options.findIndex(([, data]) => data === pathRows), role);
+          tr.cells[2].replaceChildren(button);
+          if (role === "Unassigned" || role === "Ambiguous") tr.cells[2].classList.add("ld-change");
+        }
+        continue;
+      }
+      if (data === review.beamRows && row.at(-1) !== "Confirm seat detail")
+        tr.cells[11].classList.add("ld-change");
       if (data === rows && ["Open both", "Lift-off", "Seats", "Unknown"].includes(row[6]))
         tr.cells[6].classList.add("ld-change");
       if (data === pathRows) {

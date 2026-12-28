@@ -24,6 +24,9 @@ import { modalControls } from "./modal-playback.ts";
 import { revisionPanel } from "./revisions.ts";
 import station from "../../docs/examples/industrial-station.json";
 import stationCatalog from "../../docs/examples/industrial-station.catalog.json";
+import stationBraces from "../../docs/examples/industrial-station.braces.txt?raw";
+import stationSeats from "../../docs/examples/industrial-station.seats.txt?raw";
+import { stationSeatOption } from "./station-seats.ts";
 import stationFrame from "../../docs/examples/industrial-station.frame.txt?raw";
 import { addPressureExamples, pressureExamples } from "./pressure-examples.ts";
 import { StructuralReview } from "./structural-review.ts";
@@ -2149,7 +2152,10 @@ class PipingWorkbenchApp {
     const revision = ++this.importRevision;
     try {
       const example = pressureExamples.find(sample=>sample.id===name);
-      const res = name === "industrial-station"
+      const braced = name === "industrial-station-braced";
+      const proposed = braced || name === "industrial-station-seats";
+      const isStation = proposed || name === "industrial-station";
+      const res = isStation
         ? await engine.evaluateWireNetwork(station.network, { hydraulicOptions: { includeLossDetails: true } })
         : example ? await engine.evaluateWireNetwork(example.network)
         : name==="pump-to-vessel" || name==="loop-network" ? await engine.loadExample(name) : undefined;
@@ -2159,9 +2165,10 @@ class PipingWorkbenchApp {
       this.renderedEditorKey = "";
       this.historyResetPending = true;
       this.loadBundle(res.bundle, false, res.solveMs);
-      if (name === "industrial-station") {
+      if (isStation) {
         this.applyCatalog(parseCatalog(JSON.stringify(stationCatalog), res.bundle.network));
-        this.showStructure(stationFrame, "HX-201 · reference steel", "file");
+        this.showStructure(proposed ? stationSeatOption(stationFrame, stationSeats) + (braced ? stationBraces : "") : stationFrame,
+          braced ? "HX-201 · braced platform · review only" : proposed ? "HX-201 · proposed seats · review only" : "HX-201 · reference steel", "file");
         this.viewer.setViewPreset("fit");
       }
       this.updateExampleSelection(name);

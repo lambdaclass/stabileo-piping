@@ -2502,6 +2502,12 @@ impl CompiledModel {
             out.connectors.insert(
                 s.connector.to_string(),
                 ConnectorElement {
+                    c_axial: 0.0,
+                    c_shear: 0.0,
+                    c_moment: 0.0,
+                    c_shear_z: 0.0,
+                    c_bend_y: 0.0,
+                    c_bend_z: 0.0,
                     id: s.connector,
                     node_i: s.ground,
                     node_j: s.pipe,
@@ -2869,6 +2875,12 @@ fn link_connector(id: usize, link: &piping_ir::NodeLink) -> ConnectorElement {
         }
     };
     ConnectorElement {
+        c_axial: 0.0,
+        c_shear: 0.0,
+        c_moment: 0.0,
+        c_shear_z: 0.0,
+        c_bend_y: 0.0,
+        c_bend_z: 0.0,
         id,
         node_i: link.a,
         node_j: link.b,
@@ -2887,6 +2899,12 @@ fn link_connector(id: usize, link: &piping_ir::NodeLink) -> ConnectorElement {
 fn fitting_connector(f: &FittingSpec, node_i: usize, node_j: usize) -> ConnectorElement {
     let [kx, ky, kz] = f.stiffness_knm_per_rad;
     ConnectorElement {
+        c_axial: 0.0,
+        c_shear: 0.0,
+        c_moment: 0.0,
+        c_shear_z: 0.0,
+        c_bend_y: 0.0,
+        c_bend_z: 0.0,
         id: 0,
         node_i,
         node_j,

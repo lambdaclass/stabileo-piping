@@ -1474,8 +1474,20 @@ SUPPORT
                 }
             }
         };
-        check(&sheet, "ok");
-        let mut legacy = sheet.clone();
+        let mut second = sheet.clone();
+        second["conditionId"] = json!("SECOND");
+        check(&second, "ok");
+        let duplicate = json!({"command":"supportLoadEnvelope", "sheets":[sheet, sheet]});
+        let reply: Value = serde_json::from_str(&execute_json(&duplicate.to_string())).unwrap();
+        assert_eq!(reply["status"], "error");
+        assert!(reply["message"].as_str().unwrap().contains("Duplicate"));
+        let mut edited = second.clone();
+        edited["cases"][0]["reference"] = json!(true);
+        check(&edited, "error");
+        edited = second.clone();
+        edited["supports"][0]["loads"] = json!([]);
+        check(&edited, "error");
+        let mut legacy = second;
         legacy["schema"] = json!("piping-support-loads/1");
         check(&legacy, "error");
         legacy.as_object_mut().unwrap().remove("initialStiffnessOnly");

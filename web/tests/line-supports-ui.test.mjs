@@ -41,7 +41,21 @@ test("The discharge seat change is traceable from the line sheet to the 3D suppo
   assert.match(tally, /Unassigned · 6/);
   assert.match(tally, /Equipment · 6/);
   assert.match(tally, /Beam candidate · 15/);
-  await click("Unassigned · 6");
+  await click("Path totals");
+  assert.equal(await d.locator(".ld-sum").count(), 2);
+  const ope = d.locator(".ld-sum").filter({ hasText: "OPE" });
+  assert.ok(Math.abs(Number(await ope.locator("td").nth(8).innerText()) + 51.329) < 0.001);
+  const totals = await download(p, () => click("Export totals CSV"));
+  assert.match(totals, /OPE,Unassigned,6,/);
+  assert.match(totals, /SUS,Beam candidate,15,/);
+  assert.match(totals, /plant origin/);
+  await shot("18-path-totals");
+  await click("Beam actions");
+  assert.equal(await d.locator("tbody tr").count(), 30);
+  assert.match(await d.innerText(), /offset twice/);
+  await shot("19-beam-actions");
+  await click("Path totals");
+  await d.getByRole("button", { name: "Unassigned", exact: true }).first().click();
   assert.equal(await d.locator("tbody tr").count(), 6);
   await shot("16-missing");
   assert.match(await download(p, () => d.locator("[data-export]").click()), /Beam candidate/);
@@ -55,6 +69,9 @@ test("The discharge seat change is traceable from the line sheet to the 3D suppo
   assert.match(await d.innerText(), /RACK-SEAT-13/);
   const html = await download(p, () => d.locator("[data-package]").click());
   assert.match(html, /Pipe on support/);
+  assert.match(html, /Beam actions · Candidate beam axes/);
+  assert.match(html, /Path totals · Raw pipe actions/);
+  assert.match(csv, /Beam MX kN·m/);
   for (const content of [html, csv]) {
     assert.match(content, /Raw reactions/);
     assert.match(content, /operatingReactionFactor/);

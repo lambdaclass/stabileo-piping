@@ -211,3 +211,14 @@
   border-color:var(--accent);
   box-shadow: inset 0 -2px var(--accent);
 }
+#line-drawings .ld-sum td {
+  font-weight: 700;
+  border-block: var(--rule);
+  background: var(--accent-soft);
+}
+
+#line-drawings .ld-totals :is(th, td):nth-child(n+4),
+#line-drawings .ld-beam :is(th, td):nth-child(n+5):not(:last-child) {
+  text-align: right;
+  white-space: nowrap;
+}

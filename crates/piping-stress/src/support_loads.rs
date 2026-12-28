@@ -15,7 +15,7 @@
 //! Reactions are the raw solver reactions; ASME B31.3 §319.5.1 (`(1 − 2C/3)·Em/Ea`) is not
 //! applied, and each support carries that factor separately.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use dedaliano_engine::solver::linear::solve_3d;
 use dedaliano_engine::types::{SolverInput3D, SolverLoad3D};
@@ -37,6 +37,9 @@ pub use crate::stabileo_export::stabileo_fragment;
 
 /// Schema tag of the serialized sheet (the JSON exchange form).
 pub const SUPPORT_LOAD_SHEET_SCHEMA: &str = "piping-support-loads/2";
+
+/// Direction of the actions in the serialized support load sheet.
+pub const SUPPORT_LOAD_SIGN: &str = "Forces and moments exerted by the pipe on the support (load on the structure), the opposite of the restraint reaction on the pipe.";
 
 /// What a load case of the sheet is.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -271,6 +274,33 @@ pub struct SupportLoadSheet {
     pub warnings: Vec<String>,
 }
 
+// The exporter writes categories and deliberately omits solved totals.
+// Validate all three labels together before indexing a user-supplied sheet.
+impl SheetLoadCase {
+    fn consistent_column(&self) -> bool {
+        use SheetCategory::*;
+        let indexed = |prefix: &str| {
+            self.id.strip_prefix(prefix).is_some_and(|suffix| {
+                !suffix.is_empty() && !suffix.starts_with('0') && suffix.bytes().all(|b| b.is_ascii_digit())
+            })
+        };
+        let (matches_id, action) = match self.category {
+            OperatingDead => (self.id == "Do", Some("permanent")),
+            EmptyDead => (self.id == "De", Some("permanent")),
+            TestDead => (self.id == "Dt", Some("other")),
+            OtherSustained => (self.id == "So", Some("other")),
+            ThermalAnchor => (self.id == "Af", Some("thermal")),
+            Friction => (self.id == "Ff", Some("other")),
+            Wind => (indexed("W"), Some("wind")),
+            Seismic => (indexed("E"), Some("seismic")),
+            OtherOccasional => (indexed("Occ"), Some("other")),
+            OperatingTotal => (self.id == "OPE", None),
+            SustainedTotal => (self.id == "SUS", None),
+        };
+        matches_id && self.reference == action.is_none() && self.action_category.as_deref() == action
+    }
+}
+
 impl SupportLoadSheet {
     /// An envelope or a structural load file cannot retain the diagnostic state.
     pub fn transfer_issue(&self) -> Option<&'static str> {
@@ -280,7 +310,31 @@ impl SupportLoadSheet {
             Some("Support contact did not converge. Recalculate before transferring loads.")
         } else if self.initial_stiffness_only {
             Some(crate::BILINEAR_LIMITATION)
+        } else if self.axes.vertical_axis != "Z" || self.axes.up != [0.0, 0.0, 1.0]
+            || self.sign_convention != SUPPORT_LOAD_SIGN
+        {
+            Some("Inconsistent support axes or load sign convention. Recalculate the sheet.")
+        } else if [("force", "kN"), ("moment", "kN·m"), ("length", "m")]
+            .iter().any(|(k, unit)| self.units.get(*k).map(String::as_str) != Some(*unit))
+        {
+            Some("Inconsistent support units. Expected kN, kN·m and m.")
         } else {
+            let mut columns = HashSet::new();
+            if self.cases.is_empty() || self.cases.iter().any(|c| !columns.insert(&c.id) || !c.consistent_column()) {
+                return Some("Missing, duplicate or inconsistent load case or reference total.");
+            }
+            let mut nodes = HashSet::new();
+            for row in &self.supports {
+                if !nodes.insert(row.node_id) {
+                    return Some("Duplicate support node in load sheet.");
+                }
+                if row.loads.len() != self.cases.len() {
+                    return Some("Incorrect number of loads for the support sheet cases.");
+                }
+                if !row.position_m.iter().chain(row.loads.iter().flatten()).all(|v| v.is_finite()) {
+                    return Some("Non-finite support position or load.");
+                }
+            }
             None
         }
     }
@@ -742,6 +796,12 @@ pub fn support_load_sheet(
                 )
             }
             (None, Some(result)) => {
+                if !result.signed_reactions {
+                    return Err(format!(
+                        "Support transfer requires signed reactions for '{}'. Recalculate older cases. Spectrum amplitudes cannot be transferred as simultaneous loads.",
+                        result.case_name
+                    ));
+                }
                 match &result.network_fingerprint {
                     Some(fp) if *fp != crate::occasional::network_fingerprint(net) => {
                         return Err(format!(
@@ -1058,7 +1118,7 @@ pub fn support_load_sheet(
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect(),
-        sign_convention: "Forces and moments exerted by the pipe on the support (load on the structure), the opposite of the restraint reaction on the pipe.".into(),
+        sign_convention: SUPPORT_LOAD_SIGN.into(),
         cases,
         supports,
         nonlinear_supports: nonlinear,
@@ -1127,24 +1187,23 @@ pub fn support_load_envelope(sheets: &[SupportLoadSheet]) -> Result<SupportLoadE
     let first = sheets
         .first()
         .ok_or("the envelope needs at least one support load sheet")?;
+    let mut ids = HashSet::new();
     for s in sheets {
         if let Some(issue) = s.transfer_issue() {
             return Err(format!("Cannot envelope {}. {issue}", s.condition_id));
         }
-        let nodes = |x: &SupportLoadSheet| x.supports.iter().map(|r| r.node_id).collect::<Vec<_>>();
-        if s.network_name != first.network_name || nodes(s) != nodes(first) {
+        if !ids.insert(&s.condition_id) {
+            return Err(format!("Duplicate support sheet condition {}.", s.condition_id));
+        }
+        if s.network_name != first.network_name || s.supports.len() != first.supports.len()
+            || s.supports.iter().zip(&first.supports).any(|(a, b)| {
+                a.node_id != b.node_id || a.position_m != b.position_m || a.support_type != b.support_type
+                    || a.line_stop_stiffness_kn_m != b.line_stop_stiffness_kn_m
+            })
+        {
             return Err(format!(
                 "sheet of condition {} is not of the same network and supports as condition {}",
                 s.condition_id, first.condition_id
-            ));
-        }
-        if let Some(r) = s.supports.iter().find(|r| r.loads.len() != s.cases.len()) {
-            return Err(format!(
-                "sheet of condition {} has {} loads for {} cases at support node {}",
-                s.condition_id,
-                r.loads.len(),
-                s.cases.len(),
-                r.node_id
             ));
         }
     }

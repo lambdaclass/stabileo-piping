@@ -161,6 +161,10 @@ pub struct OccasionalStressResult {
     /// Maximum nodal displacement magnitude under pure `OCC` loading (m).
     pub max_occ_displacement_m: f64,
     pub edges: Vec<OccasionalEdgeResult>,
+    /// Only a signed load case can supply a simultaneous structural load.
+    /// Spectrum envelopes and older records without this evidence are excluded.
+    #[serde(default)]
+    pub signed_reactions: bool,
     pub reactions: Vec<OccasionalReactionResult>,
     /// Displacements of every network node (bend corners at their near, mid and far points).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1479,6 +1483,11 @@ pub fn solve_hydrotest(
         .any(|n| matches!(n.support, piping_ir::SupportKind::Spring { .. }));
     let mut hydro_net = crate::springs::with_springs_locked(net.clone());
     hydro_net.fluid = Fluid::water_20c();
+    // Imported sections override the network fluid. Fill them just as the
+    // support sheet does for Dt. The compiler still excludes weightless rigids.
+    for section in hydro_net.stress_data.sections.values_mut() {
+        section.fluid_density_kg_m3 = hydro_net.fluid.density_kg_m3;
+    }
 
     let hydro_cond = OperatingCondition {
         id: "HYDRO".into(),
@@ -2373,6 +2382,7 @@ pub(crate) fn evaluate_occasional_results(
     let passed = edge_results.iter().all(|e| e.passed);
 
     let mut result = OccasionalStressResult {
+        signed_reactions: !unsigned_occ,
         case_name,
         k_factor,
         passed,
@@ -2837,6 +2847,32 @@ mod tests {
             res.edges[0].s_occ_mpa,
             expected_s_occ_mpa
         );
+    }
+
+    #[test]
+    fn hydrotest_replaces_imported_gas_density_without_changing_the_process_case() {
+        let mut net = cantilever_network(10.0, 200, Fluid::water_20c());
+        net.nodes[1].support = SupportKind::Anchor;
+        let dims = lookup_pipe(200, "40").unwrap();
+        let id = net.edges[0].id;
+        net.stress_data.sections.insert(id, piping_ir::StressSection {
+            od_m: dims.od_m,
+            wall_m: dims.wall_m,
+            corrosion_allowance_m: None,
+            fluid_density_kg_m3: 1.2,
+            rigid_mass_kg: None,
+            insulation_thickness_m: 0.0,
+            insulation_density_kg_m3: 0.0,
+            bend_arc: None,
+            bend_flanged_ends: 0,
+            bend_flexibility_factor: None,
+        });
+        let res = solve_hydrotest(&net, 4_500_000.0, &StressOptions::default()).unwrap();
+        let expected = (dims.area_metal_m2 * MaterialSpec::a106_gr_b().density_kg_m3
+            + dims.area_bore_m2 * WATER_DENSITY_20C) * GRAVITY * 10.0 / 1000.0;
+        let weight: f64 = res.reactions.iter().map(|r| r.force_kn[2]).sum();
+        assert!((weight - expected).abs() < 1e-5 * expected, "{weight} vs {expected} kN");
+        assert_eq!(net.stress_data.sections[&id].fluid_density_kg_m3, 1.2);
     }
 
     #[test]

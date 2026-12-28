@@ -77,6 +77,9 @@ test('rejects ambiguous or incomplete mappings and preserves measured zero', asy
   zero.cases[0].rows.find(r=>r.node===91).xyz=[0,0,0];
   assert.deepEqual(readReturn(exchange,JSON.stringify(zero)).get(exchange.entries[0].caseKey).rows.get(91),[0,0,0]);
   for (const edit of [s=>s.sheets[0].converged=false,s=>s.sheets[0].initialStiffnessOnly=true,
+      s=>s.sheets[0].axes.up=[0,1,0], s=>s.sheets[0].units.force="N",
+      s=>s.sheets[0].signConvention="support on pipe",
+      s=>s.sheets[0].cases.find(c=>c.id==="SUS").category="operatingTotal",
       s=>s.cases.push(s.cases[0]),s=>s.sheets[0].supports[0].positionM[0]++]) {
     const invalid=structuredClone(source);
     edit(invalid);
