@@ -20,7 +20,8 @@ function command(command, opts) {
   return r.data;
 }
 test("Printed bending changes the diagnostic only, retaining the actual axial and torsional indices", () => {
-  const [, sus, exp] = JSON.parse(compare_caesar_exports(typed(11), output, false)).data.cases;
+  const data = JSON.parse(compare_caesar_exports(typed(11), output, false)).data;
+  const [, sus, exp] = data.cases;
   const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, JSON.stringify({ a, b }));
   const at = (c, n) => c.endFactors.find((f) => f.node === n && f.toward === (n === 10 ? 20 : 10));
   near(at(sus, 20).bending[0], 1.725);
@@ -39,6 +40,16 @@ test("Printed bending changes the diagnostic only, retaining the actual axial an
   const stress = (i) =>
     Math.hypot((2.3 * Math.abs(fx) * 1e3) / area + (i * Math.hypot(my, mz) * 1e6) / z, (2.3 * mx * 1e6) / z);
   near(f.withReportedBendingMpa, stress(1));
+  near(f.withUnitFactorsMpa, stress(2.3) / 2.3);
+  assert.equal(at(sus, 20).withUnitFactorsMpa, undefined);
+  const changed = output.replaceAll(/<SIF_(IN|OUT)_PLANE FROM="1" TO="1"/g, '<SIF_$1_PLANE FROM="4" TO="4"')
+    .replaceAll(/<CODE_STRESS FROM="[^"]+" TO="[^"]+"/g, '<CODE_STRESS FROM="42" TO="42"');
+  const alternative = JSON.parse(compare_caesar_exports(typed(11), changed, false)).data.cases[2];
+  assert.notEqual(at(alternative, 20).withReportedBendingMpa, f.withReportedBendingMpa);
+  assert.equal(at(alternative, 20).withUnitFactorsMpa, f.withUnitFactorsMpa);
+  const csv = endCsv({ ...data, inputSha256: "demo", outputSha256: "demo" }, exp, {}).split(/\r?\n/);
+  assert.ok(csv[0].endsWith("Unit factors at fixed actions (MPa)"));
+  near(Number(csv.find(line => line.includes(',20,10,"End S_E"')).split(",").at(-1)), f.withUnitFactorsMpa);
   near(end.get("End S_E").calculated[0], stress(2.3));
 });
 test("An unresolved two-leg branch survives JSON, blocks sign-off, and is disclosed in exports", () => {

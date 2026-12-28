@@ -2099,6 +2099,7 @@ pub(crate) fn import_records(
     // element shorter than `NEGLIGIBLE_LENGTH_OD` of its diameter is joined the same way
     // (see the constant).
     let mut coincident = 0;
+    let mut short_pairs = HashSet::new();
     let mut negligible: Vec<String> = Vec::new();
     for e in &raw.elements {
         if e.from == e.to || e.aux.expansion_joint != 0 || e.aux.offset != 0 {
@@ -2110,6 +2111,9 @@ pub(crate) fn import_records(
             let plain = e.aux.bend == 0 && e.aux.reducer == 0 && e.aux.rigid == 0;
             if !(plain && od > 0.0 && length < NEGLIGIBLE_LENGTH_OD * od) {
                 continue;
+            }
+            if review.is_some() && length > 0.0 {
+                short_pairs.insert((e.from, e.to));
             }
             negligible.push(format!("{}-{} ({:.2} mm)", e.from, e.to, length * 1000.0));
         }
@@ -3995,6 +3999,52 @@ pub(crate) fn import_records(
         .stress_data
         .joints
         .retain(|id, _| live_nodes.contains(id));
+    // Only a direct, positive-length plain join can identify the original
+    // reaction. Never guess from proximity, zero-length links or bend aliases.
+    if let Some(loads) = review.as_deref_mut().filter(|_| !short_pairs.is_empty()) {
+        let mut excluded = HashSet::new();
+        for e in &raw.elements {
+            if e.delta == [0.0; 3] {
+                excluded.extend([ids[&e.from], ids[&e.to]]);
+            }
+        }
+        for r in raw
+            .restraints
+            .iter()
+            .flatten()
+            .filter(|r| r.connecting_node != 0)
+        {
+            excluded.extend(
+                [r.node, r.connecting_node]
+                    .into_iter()
+                    .filter_map(resolve_support_node),
+            );
+        }
+        let mut seen = HashSet::new();
+        for &(_, target, _, _) in &restraint_targets {
+            if !seen.insert(target) {
+                excluded.insert(target);
+            }
+        }
+        let rests: HashSet<_> = network
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.support, SupportKind::Rest { .. }))
+            .map(|n| n.id)
+            .collect();
+        for &(source, target, code, _) in &restraint_targets {
+            if matches!(code, Some(14 | 15))
+                && short_pairs.contains(&(target, source))
+                && ids.get(&source) == Some(&target)
+                && !station_ids.contains_key(&source)
+                && !live_nodes.contains(&source)
+                && !excluded.contains(&target)
+                && rests.contains(&target)
+            {
+                loads.short_rest_sources.insert(target, source);
+            }
+        }
+    }
     for (source, target, code, line) in restraint_targets {
         if !live_nodes.contains(&target) {
             let kind = code.map_or_else(|| "HANGER".to_owned(), restraint_type_name);

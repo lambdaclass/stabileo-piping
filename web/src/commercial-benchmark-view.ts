@@ -210,7 +210,7 @@ function render(root: HTMLElement, r: Report, limits: Limits, saveCsv: (csv: str
       );
       const max = Math.max(metric.original ?? 0, metric.trial ?? 0);
       for (const [name, value, point] of [
-        [(r.plainSingleJunction ? "Original" : r.trial?.baselineSettings ? "Intact" : "Base"), metric.original, metric.originalAt],
+        [(r.plainSingleJunction || r.trial?.settings.plainJunctions ? "Original" : r.trial?.baselineSettings ? "Intact" : "Base"), metric.original, metric.originalAt],
         ["Trial", metric.trial, metric.trialAt],
       ] as const) {
         const bar = el(pane, "div");

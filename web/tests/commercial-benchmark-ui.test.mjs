@@ -762,3 +762,36 @@ test("the report distinguishes a surviving motion from a withheld tangent stress
   assert.equal(r.verdict,null);
   assert((await download(p,()=>d.locator("[data-html]").click())).includes(note));
 });
+
+test("Plain tees isolate the junction change and show the unit-factor diagnostic separately", async t => {
+  const p = await open(t), d = await start(p);
+  const { input, output, blank, typed } = await import("./commercial-junction-fixture.mjs");
+  const linear = xml => xml.replaceAll('FROM_NODE="50" TO_NODE="70"', 'FROM_NODE="60" TO_NODE="70"');
+  const source = linear(input).replace(blank, "").replace(typed, "").replace('NUMISECT="2"', 'NUMISECT="0"');
+  for (const [file, text] of [["input", source], ["output", linear(output)]]) {
+    await d.locator("[data-" + file + "]").setInputFiles({
+      name: "SYNTHETIC_" + file + ".XML", mimeType: "application/xml", buffer: Buffer.from(text),
+    });
+  }
+  await d.locator("[data-frictionless]").check();
+  await d.locator("[data-confirm] input").check();
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-current").waitFor();
+  await d.locator("[data-case]").selectOption("2");
+  await d.locator("[data-display]").selectOption("stress");
+  assert.match(await d.innerText(), /Unit factors · MPa/);
+  assert.match(await download(p, () => d.locator("[data-html]").click()), /Unit factors · expansion stress/);
+  await d.locator("[data-mode]").selectOption("plain");
+  await d.locator("[data-confirm] input").check();
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-expansion").waitFor();
+  const report = JSON.parse(await download(p, () => d.locator("[data-json]").click()));
+  assert.equal(report.trial.settings.frictionless, true);
+  assert.equal(report.trial.settings.plainJunctions, true);
+  assert.deepEqual(report.trial.baselineSettings, { ...report.trial.settings, plainJunctions: false });
+  assert.equal(report.trial.expansion.baseline.ends, report.trial.expansion.trial.ends);
+  assert.equal(report.trial.expansion.verdict, null);
+  const html = await download(p, () => d.locator("[data-html]").click());
+  assert.match(html, /Baseline retains the original junctions/);
+  assert.doesNotMatch(html, /off-table bodies intact/);
+});

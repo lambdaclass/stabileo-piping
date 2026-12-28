@@ -271,6 +271,8 @@ impl Source {
 }
 
 struct CasePlan {
+    /// Original XML rest -> imported support, never a displacement alias.
+    short_rests: BTreeMap<usize, usize>,
     /// SUS as printed for an explicitly heated primary case, never the installed envelope.
     primary_sustained: BTreeSet<u32>,
     /// CAESAR case number -> source.
@@ -429,6 +431,11 @@ fn plan_cases(
 ) -> CasePlan {
     let install = net.install_temperature_c;
     let mut plan = CasePlan {
+        short_rests: loads
+            .short_rest_sources
+            .iter()
+            .map(|(&to, &from)| (from, to))
+            .collect(),
         primary_sustained: BTreeSet::new(),
         sources: BTreeMap::new(),
         alternate: BTreeMap::new(),
@@ -452,7 +459,7 @@ fn plan_cases(
         .filter(
             |n| matches!(n.support, piping_ir::SupportKind::Rest { friction } if friction > 0.0),
         )
-        .map(|n| n.id)
+        .map(|n| loads.rest_source(n.id))
         .collect();
     type TermsKey = (
         Option<usize>,
@@ -527,7 +534,19 @@ fn plan_cases(
         // one solved without friction is a condition of its own (see `frictionless_case`).
         // Keep the original case keys for matching OPE and SUS even in a
         // sensitivity. An explicit zero override is applied later by Trial.
-        let evidence = frictionless_case(case, &rough_rests, vertical);
+        let evidence = if let Some(r) = case
+            .restraints
+            .iter()
+            .find(|r| loads.short_rest_sources.contains_key(&r.node))
+        {
+            Err(format!("unexpected reaction on merged node N{}", r.node))
+        } else if let Some(r) = case.restraints.iter().find(|r| {
+            plan.short_rests.contains_key(&r.node) && r.moment_nm != [0.; 3]
+        }) {
+            Err(format!("unexpected moment at merged rest N{}", r.node))
+        } else {
+            frictionless_case(case, &rough_rests, vertical)
+        };
         let frictionless = matches!(evidence, Ok(true));
         let note = match evidence {
             Err(reason) => {
@@ -2017,7 +2036,13 @@ fn compare_text(
         };
         report.withheld_stress = withheld.contains(&number);
         let (count, motion) = compare_motion_and_reactions(
-            case, &name, source, &ours, &points, &mut report,
+            case,
+            &name,
+            source,
+            &ours,
+            &points,
+            &plan.short_rests,
+            &mut report,
         );
         compared += count;
         matched_motion |= motion;
@@ -2103,6 +2128,7 @@ fn compare_motion_and_reactions(
     source: &Source,
     ours: &Ours,
     points: &HashMap<usize, (usize, Option<BendPoint>)>,
+    short_rests: &BTreeMap<usize, usize>,
     report: &mut CaseReport,
 ) -> (usize, bool) {
     let mut translation = Stat::default();
@@ -2169,14 +2195,23 @@ fn compare_motion_and_reactions(
         }
         e.2.push(&r.restraint_type);
     }
+    let merged: BTreeSet<_> = short_rests.values().copied().collect();
+    let rest_label = if ours.y_up { "Rigid +Y" } else { "Rigid +Z" };
     let mut restraints_unmatched = Vec::new();
     for (&node, (f, m, types)) in &by_node {
-        // A node joined into a neighbour on import (a negligible element) has no reaction.
-        if !ours.has_node(node) {
+        let target = short_rests.get(&node).copied().unwrap_or(node);
+        if merged.contains(&node)
+            || (target != node
+                && (types.len() != 1
+                    || by_node.contains_key(&target)
+                    || *m != [0.; 3]
+                    || types[0] != rest_label))
+            || !ours.has_node(target)
+        {
             restraints_unmatched.push(node.to_string());
             continue;
         }
-        let Some((of, om)) = ours.restraint_load(source, node) else {
+        let Some((of, om)) = ours.restraint_load(source, target) else {
             restraints_unmatched.push(format!("{node} (missing reaction)"));
             continue;
         };

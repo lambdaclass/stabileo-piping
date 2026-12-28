@@ -49,6 +49,7 @@ self.onmessage = async ({ data }: { data: Request }) => {
     // when isolating the junction, along with the stop law and gaps.
     const baselineSettings = settings.plainSingleJunction
       ? { ...settings, plainSingleJunction: false }
+      : settings.plainJunctions ? { ...settings, plainJunctions: false }
       : settings.splitShortTransitions ? { ...settings, splitShortTransitions: false } : undefined;
     const base = JSON.parse(baselineSettings
       ? compare_caesar_trial(input.text, output.text, JSON.stringify(baselineSettings))
@@ -77,7 +78,7 @@ self.onmessage = async ({ data }: { data: Request }) => {
       report.trial = {
         settings,
         baselineSettings,
-        expansion: expansionReview(report, base.data),
+        expansion: expansionReview(report, base.data, settings.plainJunctions),
         reportSha256: table?.hash,
         cases: base.data ? changes(base.data, report) : [],
         baselineError: base.data ? undefined : base.message,

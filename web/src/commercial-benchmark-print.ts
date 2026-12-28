@@ -1,5 +1,5 @@
 import { expansionTable, expansionNote } from "./commercial-expansion.ts";
-import { bendingDifference, stressReview, members, endCoverage } from "./commercial-ends.ts";
+import { unitNote, bendingDifference, stressReview, members, endCoverage } from "./commercial-ends.ts";
 import { guideTable, guideBasis, guideNotice, locationLabel, reducerTable, reducerNotice, reducerBasis } from "./commercial-benchmark.ts";
 import { describeTrial } from "./commercial-trial.ts";
 import { replayEvidence, allowableDetails, basis, exportReport, scope, units, type Limits, type Report } from "./commercial-benchmark.ts";
@@ -77,6 +77,10 @@ export function printable(r: Report, limits: Limits) {
         const factors = reviewed.filter(x=>bendingDifference(x.factor)!==null);
         const mismatched=factors.filter(x=>bendingDifference(x.factor));
         factorNote = "<p>Bending pairs differing at three decimals · " + mismatched.length + " of " + factors.length + " comparable ends. See the end CSV for the bending-only trial.</p>";
+        const unit = reviewed.flatMap(({node, to, factor}) =>
+          factor?.withUnitFactorsMpa !== undefined && [...factor.bending, factor.axial, factor.torsion].some(v => v !== 1)
+            ? ["N" + node + " → N" + to + " · " + format(factor.withUnitFactorsMpa) + " MPa"] : []);
+        if (unit.length) factorNote += "<p>" + esc(unitNote) + " Ends with non-unit factors</p>" + list(unit);
         const checked = reviewed.filter(x => x.fitting);
         if (checked.length)
           factorNote += "<p>Check fittings · " + checked.length + " ends</p>" +
@@ -103,7 +107,7 @@ export function printable(r: Report, limits: Limits) {
  @page{size:A4 landscape;margin:14mm}@media print{body{font-size:10pt;padding:0;margin:0}table{font-size:9pt}section{break-inside:avoid}}
  </style><body><header><b>STABILEO PIPING &nbsp; / &nbsp; CAESAR II</b>
  <h1>Load case comparison</h1><strong class="warn">ON HOLD · ${r.synthetic ? "Synthetic example · Invented reference values" : "Local XML exports"}</strong> · ${r.trial ? "Trial · " + esc(describeTrial(r.trial.settings)) : "Base model"} · ${r.vertical} up
- <p>${scope}</p>${r.plainSingleJunction ? `<p class="warn">Single junction trial · N${r.plainSingleJunction}. Baseline retains the original junction and all other trial settings. Short transitions split in both models · ${r.splitTransitions?.length ?? 0}.</p>` : r.trial?.baselineSettings ? `<p class="warn">Unconfirmed short transitions · ${r.splitTransitions?.length ?? 0} split and re-solved. Baseline with the same settings and off-table bodies intact · ${esc(describeTrial(r.trial.baselineSettings))}</p>` : ""}<div class="warn">${list(r.notes.filter((n) => n.startsWith("Large rotation ·")))}</div>${r.trial?.baselineError ? list(["Base withheld · " + r.trial.baselineError]) : ""}</header><aside>Comparisons ${coverage.rows} &nbsp; · &nbsp; Skipped cases ${coverage.skipped} &nbsp; · &nbsp; Unmatched entries ${coverage.unmatched}</aside>
+ <p>${scope}</p>${r.plainSingleJunction ? `<p class="warn">Single junction trial · N${r.plainSingleJunction}. Baseline retains the original junction and all other trial settings. Short transitions split in both models · ${r.splitTransitions?.length ?? 0}.</p>` : r.trial?.settings.plainJunctions ? `<p class="warn">Baseline retains the original junctions and all other trial settings.</p>` : r.trial?.baselineSettings ? `<p class="warn">Unconfirmed short transitions · ${r.splitTransitions?.length ?? 0} split and re-solved. Baseline with the same settings and off-table bodies intact · ${esc(describeTrial(r.trial.baselineSettings))}</p>` : ""}<div class="warn">${list(r.notes.filter((n) => n.startsWith("Large rotation ·")))}</div>${r.trial?.baselineError ? list(["Base withheld · " + r.trial.baselineError]) : ""}</header><aside>Comparisons ${coverage.rows} &nbsp; · &nbsp; Skipped cases ${coverage.skipped} &nbsp; · &nbsp; Unmatched entries ${coverage.unmatched}</aside>
  ${evidence ? `<h2>${esc(evidence.title)}</h2>${list(evidence.lines)}` : ""}
  <p>${basis} Each row identifies the largest error in that quantity. See the JSON export for individual locations.</p>
  ${t.ends?`<aside>SUS / EXP · ${t.complete} of ${t.ends} recorded ends matched · ${t.flagged} above screen · ${t.rigid} rigid without stress · ${t.otherMissing} other incomplete</aside><p>${endScreen.rule}</p>`:""}
