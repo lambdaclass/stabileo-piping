@@ -36,7 +36,7 @@ const HANGER_LINES: usize = 4;
 /// Neutral-file marker of a free component in a displacement vector.
 pub(crate) const FREE_DOF: f64 = 9999.99;
 
-fn displacement_specified(value: f64) -> bool {
+pub(crate) fn displacement_specified(value: f64) -> bool {
     (value - FREE_DOF).abs() > 1e-6
 }
 const M_PER_IN: f64 = 0.0254;
@@ -1745,16 +1745,21 @@ fn expand_bend(
 
 /// Parse a CAESAR II neutral file (`.cii`) and convert it into a validated [`PipingNetwork`].
 pub fn import_cii(input: &str) -> Result<ImportResult, String> {
-    import_records(parse_cii_raw(input), Some(input))
+    import_records(parse_cii_raw(input), Some(input), None)
 }
 
 /// Convert parsed neutral-file records into a [`PipingNetwork`]. Also used for the CAESAR II
 /// XML input export, which carries the same records ([`crate::caesar_xml`]).
 pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
-    import_records(raw, None)
+    import_records(raw, None, None)
 }
 
-fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, String> {
+pub(crate) fn import_records(
+    raw: CiiRaw,
+    input: Option<&str>,
+    mut review: Option<&mut crate::caesar_xml::ReviewLoads>,
+) -> Result<ImportResult, String> {
+    use crate::caesar_xml::Coverage;
     let mut warnings = raw.format_warnings.clone();
 
     if raw.elements.is_empty() {
@@ -2111,7 +2116,8 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
         std::array::from_fn(|slot| raw.elements.iter().any(|e| e.pressures[slot] != 0.0));
     let used_slots: Vec<usize> = (0..9)
         .filter(|&slot| {
-            raw.elements.iter().any(|e| e.temperatures[slot] != 0.0)
+            review.as_ref().is_some_and(|r| r.uses(slot))
+                || raw.elements.iter().any(|e| e.temperatures[slot] != 0.0)
                 || pressure_present[slot]
                 || raw.displacements.iter().any(|d| {
                     d.node != 0
@@ -2125,13 +2131,19 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
                     .any(|f| f.node != 0 && f.vectors[slot].iter().any(|&v| v != 0.0))
         })
         .collect();
+    let allow_pressure_fallback = review.is_none();
     let pressure_raw = |e: &CiiElement, slot: usize, has_pressure: bool| {
-        if !has_pressure && e.temperatures[slot] != 0.0 {
+        if allow_pressure_fallback && !has_pressure && e.temperatures[slot] != 0.0 {
             e.pressures[0]
         } else {
             e.pressures[slot]
         }
     };
+    // A complete XML vector starts with an explicit value. A literal zero
+    // (including an inherited zero) must pass through the job unit conversion.
+    let zero_temperature = review.as_ref().map_or([false; 9], |r| {
+        r.temperatures.map(|c| c == Coverage::Available)
+    });
     let mut stress_data = StressModelData::default();
 
     let mut borrowed_p1_slots: Vec<String> = Vec::new();
@@ -2160,7 +2172,7 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
                     .iter()
                     .filter(|e| {
                         let t = e.temperatures[slot];
-                        t != 0.0 && t.abs() >= THERMAL_STRAIN_THRESHOLD
+                        t.abs() >= THERMAL_STRAIN_THRESHOLD || (t == 0.0 && zero_temperature[slot])
                     })
                     .map(|e| celsius(e.temperatures[slot]))
                     .fold(f64::NEG_INFINITY, f64::max);
@@ -3142,6 +3154,9 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
         warnings.push(ImportWarning::new("ciiDisplacementUnits",
             "DISPLMNT translations use the UNITS length factor and rotations are interpreted as degrees", None));
     }
+    // Keep each explicit destination until degenerate edges and orphan
+    // nodes have been removed. Held zeros from other slots are not records.
+    let mut movement_targets = Vec::new();
     let mut seen_displacement_blocks = HashSet::new();
     for e in &raw.elements {
         if e.aux.displacement == 0 || !seen_displacement_blocks.insert(e.aux.displacement) {
@@ -3201,6 +3216,15 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
                 ));
                 None
             };
+            if node_id.is_none() || (!on_pipe && anchored_via.is_none()) {
+                if let Some(r) = review.as_deref_mut() {
+                    for (state, vector) in r.movements.iter_mut().zip(&d.vectors) {
+                        if vector.iter().copied().any(displacement_specified) {
+                            *state = Coverage::Incomplete;
+                        }
+                    }
+                }
+            }
             let Some(node_id) = node_id else {
                 continue;
             };
@@ -3265,6 +3289,9 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
                 for (existing, next) in entry.iter_mut().zip(movement) {
                     if let Some(v) = next {
                         if existing.is_some_and(|old| old != v) {
+                            if let Some(r) = review.as_deref_mut() {
+                                r.movements[slot] = Coverage::Incomplete;
+                            }
                             warnings.push(ImportWarning::new(
                                 "ciiMovementConflict",
                                 format!(
@@ -3279,13 +3306,12 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
                     }
                 }
                 let moved = std::array::from_fn(|i| movement[i].unwrap_or(0.0));
-                if movement.iter().flatten().any(|&x| x != 0.0) {
+                let nonzero = movement.iter().flatten().any(|&x| x != 0.0);
+                if nonzero {
                     imposed_disp.entry(node_id).or_insert(moved);
-                    warnings.push(ImportWarning::new(
-                        "ciiMovement",
-                        format!("Displacement at node {} applied in {}", d.node, cond.id),
-                        Some(e.line),
-                    ));
+                }
+                if v.iter().copied().any(displacement_specified) {
+                    movement_targets.push((slot, d.node, node_id, e.line, nonzero));
                 }
             }
         }
@@ -3307,6 +3333,13 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
             .filter(|fc| fc.node != 0 && fc.vectors.iter().flatten().any(|&v| v != 0.0))
         {
             let Some(node_id) = resolve_support_node(fc.node) else {
+                if let Some(r) = review.as_deref_mut() {
+                    for (state, vector) in r.forces.iter_mut().zip(&fc.vectors) {
+                        if vector.iter().any(|&v| v != 0.0) {
+                            *state = Coverage::Incomplete;
+                        }
+                    }
+                }
                 warnings.push(ImportWarning::new(
                     "ciiForceSkipped",
                     format!("Force node {} could not be placed", fc.node),
@@ -3703,7 +3736,7 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
                 .insert(
                     i + 1,
                     StressEdgeCase {
-                        temperature_c: if t == 0.0 || direct_strain {
+                        temperature_c: if (t == 0.0 && !zero_temperature[slot]) || direct_strain {
                             install_temp_c
                         } else {
                             celsius(t)
@@ -3773,10 +3806,45 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
         .stress_data
         .joints
         .retain(|id, _| live_nodes.contains(id));
-    for case in network.stress_data.cases.values_mut() {
+    for (slot, source, target, line, nonzero) in movement_targets {
+        if !live_nodes.contains(&target) {
+            if let Some(r) = review.as_deref_mut() {
+                r.movements[slot] = Coverage::Incomplete;
+            }
+            warnings.push(ImportWarning::new(
+                "ciiDisplacementOff",
+                format!("D{} at node {source} lost its target during geometry cleanup", slot + 1),
+                Some(line),
+            ));
+        } else if nonzero {
+            warnings.push(ImportWarning::new(
+                "ciiMovement",
+                format!("Displacement at node {source} applied in OPE{}", slot + 1),
+                Some(line),
+            ));
+        }
+    }
+    if let Some(r) = review {
+        for &(slot, source) in &r.force_targets {
+            if !resolve_support_node(source).is_some_and(|id| live_nodes.contains(&id)) {
+                r.forces[slot] = Coverage::Incomplete;
+            }
+        }
+    }
+    for (condition, case) in &mut network.stress_data.cases {
         case.edges.retain(|id, _| live_edges.contains(id));
         case.movements.retain(|id, _| live_nodes.contains(id));
-        case.loads.retain(|id, _| live_nodes.contains(id));
+        case.loads.retain(|id, _| {
+            if live_nodes.contains(id) {
+                return true;
+            }
+            warnings.push(ImportWarning::new(
+                "ciiForceSkipped",
+                format!("Nodal load in {condition} lost target N{id} during geometry cleanup"),
+                None,
+            ));
+            false
+        });
     }
 
     if network.nodes.is_empty() || network.edges.is_empty() {

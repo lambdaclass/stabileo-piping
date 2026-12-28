@@ -82,6 +82,8 @@ export function previewGroupTransform(net: PipingNetwork, ids: ReadonlySet<numbe
   if (!ids.size || selected.length !== ids.size || selected.some(e => e.kind.kind !== "pipe")) {
     throw Error("Select existing pipes only.");
   }
+  if ((op.kind === "rotate" || op.kind === "mirror") && selected.some(e => e.strainer))
+    throw Error("Remove the strainer before rotating or mirroring its extraction direction.");
   const points = new Set(selected.flatMap(e => [e.from, e.to]));
   const byId = new Map(net.nodes.map(n => [n.id, n]));
   for (const id of points) {

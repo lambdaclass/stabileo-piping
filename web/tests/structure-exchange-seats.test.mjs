@@ -15,7 +15,7 @@ const cmd = (request) => {
   assert.equal(result.status, "ok", result.message);
   return result.data;
 };
-async function prepare(code) {
+async function prepare(code, placementGeometry = code) {
   const sheets = network.conditions.map((_, conditionIndex) =>
     cmd({
       command: "supportLoadSheet",
@@ -25,7 +25,7 @@ async function prepare(code) {
     }),
   );
   const transfers = sheets.map((sheet) =>
-    cmd({ command: "exportStabileoLoads", sheet, options: { structuralModel: code, toleranceM: 0.16 } }),
+    cmd({ command: "exportStabileoLoads", sheet, options: { structuralModel: placementGeometry, toleranceM: 0.16 } }),
   );
   return prepareExchange({
     network,
@@ -87,7 +87,11 @@ test("Offset, point location, ambiguous beam and generated node loads require a 
   for (const e of changed.entries) e.supports[0].target.aM += 1;
   await assert.rejects(solveCoupled(text, changed, network, undefined, [], true), /placement/);
   const dup = text + "member 15 frame 12 11 materialId=1 sectionId=1\n";
-  await assert.rejects(solveCoupled(dup, await prepare(dup), network, undefined, [], true), /placement/);
+  await assert.rejects(prepare(dup), /ambiguous destination.*members/);
+  // A legacy placement could have chosen one of the two beams. Exercise the
+  // independent coupling guard by reusing the targets from the original frame.
+  const legacy = await prepare(dup, text);
+  await assert.rejects(solveCoupled(dup, legacy, network, undefined, [], true), /placement/);
   await assert.rejects(
     solveCoupled(
       text,

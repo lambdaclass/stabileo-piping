@@ -56,6 +56,12 @@ export class ViewReview {
     for (const mode of ["hide","only","fade","all"] as const) {
       document.querySelector<HTMLButtonElement>(`[data-vis="${mode}"]`)!.onclick = () => this.setVisibility(mode);
     }
+    el("view-walk").onclick = () => {
+      const reason=viewer.startWalk();
+      if(reason) return status(reason);
+      (el("view-tools") as HTMLDetailsElement).open=false;
+      status("");
+    };
     el("view-pivot").onclick = () => status(viewer.pivotSelection() ? "Orbit centred on selection." : "Select an object first.");
     el("view-back").onclick = () => {
       status(viewer.previousCamera() ? "Previous camera." : "No earlier camera.");

@@ -24,6 +24,8 @@ export function importNotes(source: ImportNotes): ImportNotes {
 /** Accepted inputs only. Geometry has been validated by the importer but has no coupled results. */
 type State = "solved" | "geometry" | "preview";
 export interface HistoryEntry {
+  /** Crossing this revision detaches references to the other network. */
+  replacesNetwork?: true;
   snapshot: string;
   label: string;
   notes: ImportNotes;
@@ -33,7 +35,7 @@ export interface HistoryEntry {
 
 interface Change {
   at: string;
-  action: "Open" | "Edit" | "Undo" | "Redo";
+  action: "Open" | "Edit" | "Undo" | "Redo" | "Recalculate";
   from: number | null;
   to: number;
   label: string;
@@ -99,12 +101,21 @@ export class ModelHistory {
     return { modelId: this.id, revision: this.current?.revision, events: this.events.map(e => ({ ...e })) };
   }
 
-  /** Records a new state. An identical solve does not discard redo. */
-  record(snapshot: string, label: string, notes: ImportNotes, state: State = "solved"): boolean {
-    if (this.current?.snapshot === snapshot) return false;
-    const from = this.current?.revision ?? null;
+  /** Only changed inputs start a new revision and discard redo. */
+  record(snapshot: string, label: string, notes: ImportNotes, state: State = "solved", replacesNetwork = false): boolean {
+    const current = this.current;
+    if (current?.snapshot === snapshot) {
+      if (current.state === state) return false;
+      // Replaying these inputs would reproduce the new state, so the old
+      // state belongs in the log but cannot be an undo target.
+      current.state = state;
+      current.notes = notes;
+      this.log("Recalculate", current.revision, current.label);
+      return true;
+    }
+    const from = current?.revision ?? null;
     this.entries.splice(this.index + 1);
-    this.entries.push({ snapshot, label: label.slice(0, 240), notes, revision: ++this.lastRevision, state });
+    this.entries.push({ ...(replacesNetwork && { replacesNetwork: true as const }), snapshot, label: label.slice(0, 240), notes, revision: ++this.lastRevision, state });
     if (this.entries.length > this.limit) this.entries.shift();
     this.index = this.entries.length - 1;
     this.log("Edit", from, this.current!.label);
@@ -162,13 +173,14 @@ export class ModelHistory {
       if (selected.state !== current.state || selected.snapshot !== "" || data.events.at(-1)?.to !== selected.revision) return false;
       for (const [i, e] of data.events.entries()) {
         if (!valid(e.to) || !accepted(e.state) || typeof e.label !== "string" ||
-            !["Open", "Edit", "Undo", "Redo"].includes(e.action) || !Number.isFinite(Date.parse(e.at)) ||
+            !["Open", "Edit", "Undo", "Redo", "Recalculate"].includes(e.action) || !Number.isFinite(Date.parse(e.at)) ||
             (i > 0 && e.from !== data.events[i - 1].to)) return false;
       }
       const entries = data.entries.map((entry, i) => {
         if (!valid(entry.revision) || (i && entry.revision <= data.entries[i - 1].revision) ||
             !accepted(entry.state) || typeof entry.label !== "string") throw new Error("Invalid revision");
-        if (i === data.index) return { ...current, label: entry.label, revision: entry.revision };
+        if (entry.replacesNetwork !== undefined && entry.replacesNetwork !== true) throw Error("Invalid replacement marker");
+        if (i === data.index) return { ...current, ...(entry.replacesNetwork && { replacesNetwork: true as const }), label: entry.label, revision: entry.revision };
         const network = JSON.parse(entry.snapshot);
         if (!Array.isArray(network.nodes) || !Array.isArray(network.edges) ||
             !Array.isArray(network.conditions) || !Array.isArray(network.obstacles)) throw new Error("Invalid inputs");
@@ -268,6 +280,8 @@ export function describeChange(before: PipingNetwork, after: PipingNetwork): str
       if (a.pressurePa !== b.pressurePa) details.push(`${a.pressurePa / 1e5} → ${b.pressurePa / 1e5} bar`);
       if (details.length) return `${a.id} · ${details.join(", ")}`;
     }
+    const renamed = after.conditions.filter((c,i) => c.id === before.conditions[i]?.id && c.name !== before.conditions[i].name);
+    if (renamed.length === 1) return "Rename condition " + renamed[0].id;
     return "Edit operating conditions";
   }
   if (before.installTemperatureC !== after.installTemperatureC) {

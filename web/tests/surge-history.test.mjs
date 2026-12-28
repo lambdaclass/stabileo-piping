@@ -1,3 +1,4 @@
+import { checkSupportComparison } from "../src/surge-support.ts";
 // The structural time history of a surge event through the wasm module the page loads.
 // Needs web/src/wasm (npm run build:wasm).
 import assert from "node:assert/strict";
@@ -28,6 +29,7 @@ function solve(modes, minReaches, dampers = [damper], net = network) {
   assert.ok(Array.isArray(h.verificationIssues));
   assert.equal(h.verified, h.verificationIssues.length === 0);
   const expected = checks => !checks.length ? "notCompared" : checks.some(Boolean) ? "review" : "withinThreshold";
+  checkSupportComparison(h,new Map());
   assert.equal(h.supportModeCheck, expected(h.supportSensitivity.map(row =>
     row.forceSensitive || row.momentSensitive || row.forceDifference.sensitive || row.momentDifference.sensitive)));
   assert.equal(h.damperModeCheck, expected(h.damperSummaries.filter(row => row.reduced).map(row =>

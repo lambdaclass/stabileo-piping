@@ -71,7 +71,7 @@ pub struct HydraulicOptions {
     pub pressure_abs_pa: Option<f64>,
     /// Bulk temperatures from a thermal solution, keyed by edge ID.
     /// An explicit edge hydraulic temperature takes precedence.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "piping_ir::model::deserialize_id_map")]
     pub edge_temperatures_c: BTreeMap<EdgeId, f64>,
     /// Return the minor-loss breakdown even for models using only a numeric K.
     pub include_loss_details: bool,
@@ -113,7 +113,16 @@ pub struct EdgeHydraulicResult {
     pub velocity_m_s: f64,
     pub reynolds: f64,
     pub friction_factor: f64,
+    /// Signed head drop on the nodal reference basis, including the elevation
+    /// correction for edges with a different liquid density.
     pub head_loss_m: f64,
+    /// From-to differential excluding hydrostatic lift. Control valves carry
+    /// the same quantity in ValveEdgeResult instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation_dp_pa: Option<f64>,
+    /// Parabolic pump head before fitting losses and density conversion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parabolic_pump: Option<ParabolicPumpPoint>,
     pub npsh_available_m: Option<f64>,
     pub npsh_margin_m: Option<f64>,
     /// Status and control quantities of a valve edge with `control`; absent for
@@ -130,6 +139,14 @@ pub struct EdgeHydraulicResult {
     pub fluid_state: Option<EdgeFluidState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pump: Option<PumpOperatingPoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ParabolicPumpPoint {
+    pub closed: bool,
+    /// No delivered head for a shut pump. Signed for operation beyond runout.
+    pub head_m: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -165,8 +182,8 @@ pub enum ValveStatus {
 pub struct ValveEdgeResult {
     pub valve_type: ValveType,
     pub status: ValveStatus,
-    /// Pressure drop from `from` to `to` caused by the valve: ρ·g·(H_from − H_to). It
-    /// equals p_from − p_to when both ends are at the same elevation.
+    /// Signed from-to pressure drop after subtracting the hydrostatic
+    /// contribution of the local liquid. Equals p_from − p_to at equal elevations.
     pub dp_pa: f64,
     /// PRV/PSV pressure setpoint (Pa gauge).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -203,6 +220,10 @@ pub struct ValveEdgeResult {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct HydraulicResult {
+    /// State used for nodal pressure conversions when modelling fluid properties.
+    /// Local overrides, including thermal temperatures, remain on the edges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_fluid: Option<EdgeFluidState>,
     pub converged: bool,
     pub iterations: usize,
     pub nodes: Vec<NodeHydraulicResult>,
@@ -676,6 +697,15 @@ fn active_valve_flow_steps(
     }
 }
 
+fn valve_drop_pa(head_drop_m: f64, rho: f64, process: EdgeProcess) -> f64 {
+    let loss_on_reference_basis = if process.scale == 1.0 {
+        head_drop_m
+    } else {
+        head_drop_m - process.elevation_head_m
+    };
+    rho * GRAVITY * loss_on_reference_basis
+}
+
 fn valve_edge_result(
     cv: &ControlValveState,
     q: f64,
@@ -686,12 +716,7 @@ fn valve_edge_result(
     process: EdgeProcess,
 ) -> ValveEdgeResult {
     let ctrl = &cv.control;
-    let loss_on_reference_basis = if process.scale == 1.0 {
-        head_drop_m
-    } else {
-        head_drop_m - process.elevation_head_m
-    };
-    let dp_pa = rho * GRAVITY * loss_on_reference_basis;
+    let dp_pa = valve_drop_pa(head_drop_m, rho, process);
     let controlled_pressure_pa = match ctrl.valve_type {
         ValveType::Prv => Some(to.pressure_pa),
         ValveType::Psv => Some(from.pressure_pa),
@@ -1575,8 +1600,29 @@ pub fn solve_hydraulics(
             _ => (ev.head_loss_m, None),
         };
 
+        // Keep the original constant-property response byte-for-byte when
+        // loss details are off. There is no density conversion in that case.
+        let isolation_dp_pa = match edge.kind {
+            CompiledEdgeKind::Valve { open, .. } if show_minor => {
+                // A shut link has a numerical resistance, not a physical loss law.
+                let drop = if open { head_loss_m } else { heads[edge.from_idx] - heads[edge.to_idx] };
+                Some(valve_drop_pa(drop, rho, edge.process))
+            }
+            _ => None,
+        };
+        let parabolic_pump = match edge.kind {
+            CompiledEdgeKind::Pump { curve, table: None, closed, .. } if show_minor || closed => {
+                Some(ParabolicPumpPoint {
+                    closed,
+                    head_m: (!closed && q >= 0.0).then(|| curve.head_gain_m(q)),
+                })
+            }
+            _ => None,
+        };
         edge_results.push(EdgeHydraulicResult {
             edge_id: edge.id,
+            isolation_dp_pa,
+            parabolic_pump,
             flow_m3_s: q,
             velocity_m_s: ev.velocity_m_s,
             reynolds: ev.reynolds,
@@ -1596,6 +1642,7 @@ pub fn solve_hydraulics(
         verify_hydraulics(net, &node_results, &edge_results, fluid.reference, converged, solver_backend);
 
     Ok(HydraulicResult {
+        reference_fluid: fluid.reference_state,
         converged,
         iterations,
         nodes: node_results,

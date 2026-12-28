@@ -215,3 +215,14 @@ test("Two nozzles on one exchanger keep separate loads, limits and export rows b
   assert.equal(csv.match(/^HX-201,N2,N1,/gm).length, 2);
   assert.equal(csv.match(/,Outlet,/g).length, 2);
 });
+
+test("a compressor compares only explicitly entered plant components",()=>{
+  const bundle=edited(), {network}=bundle;
+  const port=network.plantEquipment.find(row=>row.nodeId===18);
+  const before=equipmentLoads(bundle).filter(r=>r.port.nodeId===18);
+  network.plantEquipment=[{...port,kind:"compressor",compressor:{axisDeg:0,direction:"axial-",stationM:0}}];
+  const rows=equipmentLoads(bundle);
+  assert.ok(rows.length>0 && rows.every(r=>r.load));
+  assert.deepEqual(rows.map(r=>r.load),before.map(r=>r.load));
+  assert.match(equipmentLoadsCsv(bundle),/Machine axes and interaction unchecked/);
+});

@@ -96,6 +96,7 @@ function inspectPipe(e:PipingEdge,row:string[],net:PipingNetwork,area:Area){
     else if(!((area(dn,schedule)??0)>0)) pair(1,"Unknown DN / schedule combination.");
   }
   if(!Object.hasOwn(net.materials,material)) errors.set(3,"Use an existing material ID.");
+  if (e.strainer && dn !== e.kind.dn) errors.set(1,"Remove the strainer before changing DN.");
   const roughness=numeric(4,"Roughness"), loss=numeric(5,"Loss K");
   const thickness=numeric(6,"Insulation"), density=numeric(7,"Density");
   if((row[6]!==original[6] || row[7]!==original[7]) && !errors.has(6) && !errors.has(7) && (thickness>0)!==(density>0))

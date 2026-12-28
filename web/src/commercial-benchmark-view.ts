@@ -1,3 +1,4 @@
+import { onFileReselection } from "./file-selection.ts";
 import { expansionTable, expansionNote } from "./commercial-expansion.ts";
 import { showScreen } from "./commercial-screen-view.ts";
 import { stressQuantity } from "./commercial-ends.ts";
@@ -9,6 +10,8 @@ import demoInput from "../../docs/examples/commercial-review/DEMO_INPUT.XML?raw"
 import demoOutput from "../../docs/examples/commercial-review/DEMO_OUTPUT.XML?raw";
 import { printable } from "./commercial-benchmark-print.ts";
 import {
+  allowableDetails,
+  coverageNotes,
   basis,
   guideTable,
   guideNotice,
@@ -87,6 +90,34 @@ function render(root: HTMLElement, r: Report, limits: Limits, saveCsv: (csv: str
     el(card, "span", title);
     el(card, "b", String(value));
   }
+  function caseNotices(title: string, read: (c: Report["cases"][number]) => string[], hint?: string) {
+    const affected = r.cases.map((c, index) => ({ index, c, lines: read(c) })).filter(x => x.lines.length);
+    if (!affected.length) return;
+    const review = document.createElement("details");
+    review.className = hint ? "cb-load-gaps" : "cb-coverage";
+    review.open = affected.length <= 2;
+    el(review, "summary", title + " · " + affected.length + (affected.length === 1 ? " case" : " cases"));
+    if (hint) el(review, "p", hint);
+    for (const { c, index, lines } of affected) {
+      const row = el(review, "div");
+      const button = el(row, "button", c.name);
+      button.type = "button";
+      button.onclick = () => {
+        cases.selectedIndex = index;
+        changeCase();
+        cases.focus();
+      };
+      if (hint) el(row, "span", lines.join(" · "));
+      else {
+        const list = el(review, "ul");
+        for (const line of lines) el(list, "li", line);
+      }
+    }
+    get(".cb-summary").after(review);
+  }
+  caseNotices("Review report coverage", coverageNotes);
+  caseNotices("Missing or incomplete load vectors", c => c.loadGaps ?? [],
+    "Check the input export and the load combinations. Dependent differences are also skipped.");
   const expansion = r.trial?.expansion;
   if (expansion) {
     const panel = document.createElement("div");
@@ -109,6 +140,17 @@ function render(root: HTMLElement, r: Report, limits: Limits, saveCsv: (csv: str
     out.replaceChildren();
     const current = r.cases[cases.selectedIndex],
       q = qty.value as Quantity;
+    const detailsForCase = allowableDetails(current);
+    if (detailsForCase.length) {
+      const notice = el(out, "details");
+      notice.className = "cb-allowables";
+      const partial = detailsForCase.length - (current.missingAllowables?.length ?? 0);
+      el(notice, "summary", "Reference allowables · " + partial + " partial · " +
+        (detailsForCase.length - partial) + " without a positive value");
+      el(notice, "p", "Only runs with a positive value at every printed end enter peak and tolerance checks.");
+      const list = el(notice, "ul");
+      for (const line of detailsForCase) el(list, "li", line);
+    }
     if (!q) {
       el(out, "p", "No comparison · " + current.notes.join(" "));
       return;
@@ -198,6 +240,8 @@ function render(root: HTMLElement, r: Report, limits: Limits, saveCsv: (csv: str
         (!search || String(row.node) === search || (row.to !== null && String(row.to) === search)),
     );
     const over = all.filter((x) => x.above).length;
+    const peak = all.find(x => !x.row.partialEnds);
+    const partial = all.filter(x => x.row.partialEnds).length;
     const status = el(
       out,
       "div",
@@ -205,13 +249,11 @@ function render(root: HTMLElement, r: Report, limits: Limits, saveCsv: (csv: str
         " of " +
         all.length +
         " locations · " +
-        (limits[q] === undefined ? "No tolerance set" : over + " above tolerance") +
-        " · Peak difference " +
-        fmt(all[0].error) +
-        " " +
-        units[q] +
-        " at " +
-        where(all[0].row),
+        (partial ? partial + " partial · " : "") +
+        (peak
+          ? (limits[q] === undefined ? "No tolerance set" : over + " above tolerance") +
+            " · Peak difference " + fmt(peak.error) + " " + units[q] + " at " + where(peak.row)
+          : "No complete reference minimum"),
     );
     status.className = "cb-status";
     if (!matches.length) {
@@ -268,6 +310,10 @@ function render(root: HTMLElement, r: Report, limits: Limits, saveCsv: (csv: str
       details.replaceChildren();
       el(details, "h4", where(rw) + " · " + q + " (" + units[q] + ") · Export axes, " + r.vertical + " up");
       active = rw;
+      if (rw.partialEnds) {
+        const [positive, total] = rw.partialEnds;
+        el(details, "p", "Partial minimum · " + positive + " of " + total + " positive reference ends. Tolerance withheld.");
+      }
       if (isEndpoint(rw)) {
         const opposite = all.find(({ row }) => row.node === rw.to && row.to === rw.node)?.row;
         if (opposite) {
@@ -305,6 +351,9 @@ function render(root: HTMLElement, r: Report, limits: Limits, saveCsv: (csv: str
       const cell = el(tr, "td");
       const bar = el(cell, "i");
       bar.style.width = (100 * error) / (all[0].error || 1) + "%";
+      if (row.partialEnds) {
+        el(cell, "span", "Partial " + row.partialEnds.join("/"));
+      }
       if (above) {
         tr.className = "cb-over";
         el(cell, "span", "Above");
@@ -418,6 +467,7 @@ export function openCommercialBenchmark(download: (name: string, content: string
     error = get("[role=alert]"),
     result = get("section");
   let worker: Worker | undefined;
+  const pickers = [input, output, fittings];
   function reset() {
     worker?.terminate();
     worker = undefined;
@@ -438,22 +488,32 @@ export function openCommercialBenchmark(download: (name: string, content: string
       !confirm.checked;
     get("[data-confirm]").hidden = !input.files?.length && !output.files?.length;
   }
-  input.onchange =
-    output.onchange =
-    fittings.onchange =
-      () => {
-        confirm.checked = false;
-        reset();
-      };
+  const [clearInput, clearOutput, clearFittings] = pickers.map(picker => {
+    const invalidate = () => {
+      const prior = confirm.checked || !!worker || !save.hidden;
+      confirm.checked = false;
+      reset();
+      if (prior) {
+        const source = picker === input ? "Input XML" : picker === output ? "Output XML" : "Fitting report";
+        status.textContent = source + " selection changed. Check the files and confirm the pair again.";
+      }
+    };
+    picker.onchange = invalidate;
+    return onFileReselection(picker, invalidate);
+  });
   mode.onchange = () => {
-    if (!["report", "outlets"].includes(mode.value)) fittings.value = "";
+    if (!["report", "outlets"].includes(mode.value)) {
+      clearFittings();
+    }
     confirm.checked = false;
     reset();
   };
   single.onchange = confirm.onchange = bilinear.onchange = guideTrial.onchange = frictionless.onchange = reset;
   function start(synthetic: boolean) {
     if (synthetic) {
-      input.value = output.value = fittings.value = "";
+      clearInput();
+      clearOutput();
+      clearFittings();
       mode.value = "base";
       single.checked = bilinear.checked = guideTrial.checked = frictionless.checked = false;
       confirm.checked = false;

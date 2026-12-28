@@ -1,3 +1,4 @@
+import { onFileReselection } from "./file-selection.ts";
 import type { WallFocus } from "./pressure-examples.ts";
 import type { PipingViewer3D } from "./viewer3d.ts";
 import { showPressureCycle, type PressureCycle } from "./pressure-cycle.ts";
@@ -71,6 +72,10 @@ export class StructuralReview {
   private hold = document.createElement("input");
   private rackSecondOrder = document.createElement("input");
   private rackFile = document.createElement("input");
+  private clearRackFile = onFileReselection(this.rackFile, () => {
+    this.clear();
+    this.status.textContent = "Rack study changed. Solve again to review the new file.";
+  });
   private movementAvailable = false;
   private frictionless = document.createElement("input");
   private jumps = document.createElement("span");
@@ -195,7 +200,7 @@ export class StructuralReview {
     if (conditionId && network?.conditions.some(c => c.id === conditionId)) this.condition.value = conditionId;
     this.stiffness.options[1].disabled = !Object.values(network?.stressData?.bilinearStops ?? {}).some(s => s.length);
     for (const option of Array.from(this.stiffness.options).slice(2)) option.disabled = !this.condition.length;
-    this.rackFile.value = "";
+    this.clearRackFile();
     this.rackSecondOrder.checked=false;
     this.bends.reset(network);
     const origins = new Set<number>();

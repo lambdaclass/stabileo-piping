@@ -533,3 +533,90 @@ fn edited_sheets_cannot_change_load_basis_or_count_reference_totals_twice() {
     other.supports[0].position_m[1] += 0.1;
     assert!(support_load_envelope(&[original, other]).is_err());
 }
+
+#[test]
+fn a_support_needs_one_destination_at_the_selected_priority() {
+    let loads = sheet(&[[3.0, 0.0, 5.0]], [0.0, 0.0, -1.0, 0.0, 0.0, 0.0]);
+    let place = |extra: &str, tol| {
+        stabileo_export(
+            &loads,
+            &StabileoExportOptions {
+                structural_model: Some(format!("{RACK}\n{extra}")),
+                tolerance_m: Some(tol),
+                ..Default::default()
+            },
+        )
+    };
+
+    for (extra, tol, expected) in [
+        ("node 91 3 0 5\nnode 92 3 0 5", 0.0, "nodes 91, 92"),
+        (
+            "node 92 3 0.001 5\nnode 91 3 -0.001 5",
+            0.005,
+            "nodes 91, 92",
+        ),
+        ("node 91 3 0 5\nnode 92 3 0.005 5", 0.005, "nodes 91, 92"),
+        (
+            "node 91 3 1 5\nnode 92 3 -1 5\nmember 22 frame 91 92",
+            0.0,
+            "members 20, 22",
+        ),
+        (
+            "node 91 3 1 5.001\nnode 92 3 -1 5.001\nmember 22 frame 91 92",
+            0.005,
+            "members 20, 22",
+        ),
+    ] {
+        let err = place(extra, tol).unwrap_err();
+        assert!(
+            err.contains("N10") && err.contains("S1") && err.contains(expected),
+            "{err}"
+        );
+    }
+
+    // A unique node still takes priority over a beam. A truss cannot take a point load.
+    let ok = place(
+        "node 91 3 0 5\nnode 92 3 0.0051 5\nmember 22 frame 91 92",
+        0.005,
+    )
+    .unwrap();
+    assert!(matches!(
+        ok.supports[0].target,
+        StabileoTarget::Node {
+            model_node_id: 91,
+            ..
+        }
+    ));
+    let beam = place(
+        "node 91 3 1 5\nnode 92 3 -1 5\nmember 22 truss 91 92",
+        0.005,
+    )
+    .unwrap();
+    assert!(matches!(
+        beam.supports[0].target,
+        StabileoTarget::Member { member_id: 20, .. }
+    ));
+}
+
+#[test]
+fn an_isolated_existing_node_requires_a_load_path_check() {
+    let e = export(
+        &[[3.0, 0.0, 5.0]],
+        [0.0, 0.0, -1.0, 0.0, 0.0, 0.0],
+        StabileoExportOptions {
+            structural_model: Some(format!("{RACK}\nnode 91 3 0 5\n")),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(
+        e.supports[0].target,
+        StabileoTarget::Node {
+            model_node_id: 91,
+            ..
+        }
+    ));
+    assert!(e
+        .warnings
+        .iter()
+        .any(|w| w.contains("S1") && w.contains("node 91 has no connected member")));
+}

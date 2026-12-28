@@ -1,3 +1,4 @@
+import {motionCase,measured} from "../src/coupled-motion.ts";
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -53,7 +54,7 @@ test('coupled SUS and OPE solve the bare frame with gravity once and no sheet lo
       assert.ok(c.maxRotationResidualRad<1e-12 && c.maxTranslationResidualM<1e-12);
       for (const p of c.connections) {
         close(p.pipeMm,1000*Math.hypot(...p.pipeMotion.slice(0,3)));
-        close(p.seatMm,1000*Math.hypot(...p.rackMotion.slice(0,3)));
+        close(p.seatMm,1000*Math.hypot(...p.seatMotion.slice(0,3)));
         close(p.relativeMm,1000*Math.hypot(...p.pipeMotion.slice(0,3).map((v,i)=>v-p.seatMotion[i])));
       }
     }
@@ -278,4 +279,43 @@ test('permanent actions stay in rack axes while pipe placement rotates',async()=
   }
   const zero={nodeId:103,fx:0,fy:0,fz:0,mx:0,my:0,mz:0};
   await assert.rejects(solveCoupled(text,exchange,network,undefined,[zero]),/nonzero action/);
+});
+
+test('support motion pairs the same case and revision, independent of row order',async()=>{
+  const result=await solveCoupled(text,exchange,network);
+  const entry=exchange.entries.find(c=>c.caseKey==='ope:HOT');
+  const study=result.conditions[0];
+  study.cases.reverse();
+  study.cases[0].connections.reverse();
+  const pairs=motionCase(exchange,entry,result).pairs;
+  const row=pairs.find(r=>r.link.pipeNode===4);
+  close(row.gap,7.4197527432);
+  assert.ok(row.magnitude>21 && row.limit>=Math.max(...row.pipe.map(Math.abs)));
+  for(const alter of [
+    r=>r.format='piping-rack-return/1',
+    r=>r.rackSha256='changed',r=>r.pipingSha256='changed',
+    r=>r.conditions[0].cases[1].revision='stale',
+    r=>r.conditions[0].cases[0].connections[0].rackNode=3,
+    r=>r.conditions[0].cases[0].connections[0].clearanceM=0,
+    r=>r.conditions[0].cases[1].connections.pop(),
+    r=>r.conditions[0].cases[1].connections[0].pipeMotion[0]=null,
+    r=>r.conditions[0].cases[1].caseKey='ope:HOT',
+    r=>r.conditions.push(r.conditions[0])
+  ]) {
+    const copy=structuredClone(result);
+    alter(copy);
+    assert.throws(()=>motionCase(exchange,entry,copy));
+  }
+});
+
+test('signed restraint travel is distinct from the rest gap and rack translation',()=>{
+  const row={state:'guided',pipeNode:9,clearanceM:0,pipeMotion:[.002,0,.005,0,0,0],
+    seatMotion:[0,0,.001,0,0,0],rackMotion:[.02,0,0,0,0,0],
+    restraints:[{kind:'guide',axis:[-1,0,0],relativeM:-.002,clearanceM:.003}]};
+  const result=measured(row);
+  assert.equal(result.gap,undefined);
+  assert.deepEqual(result.delta,[2,0,4]);
+  assert.equal(measured({...row,state:'spring'}).gap,undefined);
+  for(const patch of [{relativeM:.002},{axis:[1,0,0]},{axis:[-1,0]},{relativeM:undefined}])
+    assert.throws(()=>measured({...row,restraints:[{...row.restraints[0],...patch}]}),/restraint travel/);
 });

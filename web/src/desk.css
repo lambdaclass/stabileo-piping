@@ -161,3 +161,23 @@
 #reducer-review footer { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:16px; }
 #reducer-review output { margin-right:auto; color:var(--text-muted); }
 #reducer-review button { padding:6px 10px; cursor:pointer; }
+
+/* Workspace commands stay in reach with the main ribbon collapsed. */
+#pinned-tools:not([hidden]) {
+  display:flex; align-items:center; min-width:0; margin-left:auto; padding-left:6px;
+  border-left:1px solid #567080;
+}
+#pinned-tools:not([hidden]) + #workspace-hint { display:none; }
+#pin-strip { display:flex; min-width:0; gap:2px; overflow-x:auto; scrollbar-width:thin; }
+#pinned-tools button { flex:none; padding:4px 9px; border:1px solid transparent; border-radius:4px; font-size:11px; white-space:nowrap; }
+#pin-strip button:not([aria-pressed=true]) { background:#304f60; color:#f2f8fc; }
+#pin-strip button:enabled:hover { border-color:#7bd3cf; }
+#pin-strip button:disabled { opacity:.55; cursor:default; }
+#pinned-tools button:focus-visible { outline:2px solid #68e9e5; outline-offset:-2px; }
+#pinned-tools #edit-pins { font-weight:700; letter-spacing:1px; }
+#commands .pin-controls { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }
+#commands .pin-controls button { width:auto; padding:6px 10px; border:var(--rule); font-size:12px; }
+#commands .pin-controls button[hidden] { display:none; }
+#commands #pin-command { background:var(--accent-soft); color:var(--active); font-weight:650; }
+#pin-status:not(:empty) { padding-bottom:6px; color:var(--text); font-weight:600; }
+#command-list small { white-space:nowrap; }

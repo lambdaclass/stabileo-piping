@@ -36,6 +36,7 @@ export function commandInputs(
   form: HTMLFormElement,
   selectedEdgeId?: number,
   selectedNodeId?: number,
+  template = false,
 ): () => CommandRequest {
   const fields = document.createElement("div");
   fields.className = "command-input-fields";
@@ -466,12 +467,46 @@ export function commandInputs(
       const pipe = pipeSelect();
       const kind = select("Joint type", [["singleBellows", "Single bellows"], ["tiedUniversal", "Tied universal"],
         ["hinged", "Hinged"], ["gimbal", "Gimbal"], ["pressureBalanced", "Pressure balanced"]]);
-      const area = number("Effective bellows area (cm²)", 200, 0.01);
-      note("Pressure thrust screening at the first operating pressure. Movement and tie-rod load checks require solved displacements and element forces via MCP.");
+      const condition = select("Nominal pressure (bar g)", network.conditions.map((c, i) =>
+        [String(i), c.id + " · " + c.pressurePa / 100_000]));
+      const area = number("Effective bellows area (cm²)", template ? 200 : undefined, 0.01);
+      area.placeholder = "From supplier";
+      note("Pressure thrust only. Uses the nominal condition pressure. Local hydraulic pressures and pipe overrides are excluded.");
+      const preview = document.createElement("button");
+      preview.className = "btn";
+      preview.type = "button";
+      preview.textContent = "View joint in 3D…";
+      const hint = document.createElement("span");
+      hint.className = "empty-hint";
+      hint.setAttribute("role", "status");
+      form.append(preview, hint);
+      const update = () => {
+        preview.disabled = !["singleBellows", "tiedUniversal"].includes(kind.value);
+        hint.textContent = preview.disabled ? "3D drawings are available for single bellows and tied universal joints." : "";
+        hint.hidden = !preview.disabled;
+      };
+      kind.onchange = update;
+      update();
+      preview.onclick = async () => {
+        try {
+          const { viewJoint } = await import("./joint-view.ts");
+          if (form.isConnected) viewJoint(network, pipe(), kind.value);
+          update();
+        } catch (error) {
+          hint.hidden = false;
+          hint.textContent = error instanceof Error ? error.message : String(error);
+        }
+      };
       return () => {
         const edge = pipe();
-        return { command, specs: [{ id: edge.id, nodeI: edge.from, nodeJ: edge.to, kind: kind.value,
-          effectiveAreaM2: area.valueAsNumber / 10_000, kAxialKnM: 0, kLateralKnM: 0, kAngularKnmRad: 0 }] };
+        const c = network.conditions[condition.selectedIndex];
+        if (!c || !Number.isFinite(c.pressurePa) || c.pressurePa < 0)
+          throw Error("Select a condition with a nonnegative nominal pressure.");
+        const effectiveAreaM2 = area.valueAsNumber / 10_000;
+        if (!Number.isFinite(effectiveAreaM2) || effectiveAreaM2 <= 0 || !Number.isFinite(effectiveAreaM2 * c.pressurePa))
+          throw Error("Enter a positive effective area within the calculation range.");
+        return { command, caseId: c.id, pressurePa: c.pressurePa, specs: [{ id: edge.id, nodeI: edge.from, nodeJ: edge.to, kind: kind.value,
+          effectiveAreaM2, kAxialKnM: 0, kLateralKnM: 0, kAngularKnmRad: 0 }] };
       };
     }
   }

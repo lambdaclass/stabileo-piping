@@ -1,14 +1,16 @@
 import { checkSheetBounds, parseSheetPaste, pipeRange, type EditMap } from "./pipe-sheet.ts";
 import {
-  equipmentPorts, inspectEquipment, loadAxes,
+  compressorDirections, equipmentPorts, inspectEquipment, loadAxes, type CompressorLayout,
   type EquipmentPort, type EquipmentSpec, type LoadLimits,
 } from "./plant-equipment.ts";
 import type { PipingNetwork } from "./types.ts";
 
 export const equipmentColumns = [
   "Tag", "Nozzle", "Type", "Diameter", "Length", "Projection", "Source", ...loadAxes.map(k => k.toUpperCase()),
+  "Axis", "Station", "Direction",
 ];
 export const sourceColumn = 6;
+export const axisColumn = sourceColumn + 1 + loadAxes.length;
 
 function cells(spec?: EquipmentSpec) {
   if (!spec) return equipmentColumns.map(() => "");
@@ -16,6 +18,8 @@ function cells(spec?: EquipmentSpec) {
     spec.tag, spec.nozzle, spec.kind,
     ...[spec.diameterM, spec.lengthM, spec.projectionM].map(m => String(m * 1000)),
     spec.limits?.source ?? "", ...loadAxes.map(k => String(spec.limits?.[k] ?? "")),
+    ...(spec.compressor ? [String(spec.compressor.axisDeg), String(spec.compressor.stationM*1000),
+      spec.compressor.direction] : ["","",""]),
   ];
 }
 
@@ -41,7 +45,24 @@ function readRow(slot: Slot, row: string[], errors: Errors) {
     if (!row[j].trim() || row[j].trim().length > 48 || /[\u0000-\u001f\u007f]/.test(row[j]))
       errors.set(j, equipmentColumns[j] + " needs 1–48 characters.");
   }
-  if (kind !== "exchanger" && kind !== "vessel") errors.set(2, "Type must be exchanger or vessel.");
+  let compressor: CompressorLayout | undefined;
+  if (kind === "compressor") {
+    const [angle,station,direction]=row.slice(axisColumn).map(v=>v.trim());
+    const numeric=(s:string)=>/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(s) && Number.isFinite(Number(s));
+    if (!numeric(angle) || Number(angle)<0 || Number(angle)>=360)
+      errors.set(axisColumn,"Enter the casing axis in degrees from 0 to less than 360.");
+    if (!numeric(station)) errors.set(axisColumn+1,"Enter the signed station in mm. Use 0 on axial ends.");
+    if (!compressorDirections.some(d=>d===direction))
+      errors.set(axisColumn+2,"Choose "+compressorDirections.join(", ")+".");
+    const prior=original?.compressor?.stationM;
+    compressor={axisDeg:Number(angle), direction:direction as CompressorLayout["direction"],
+      stationM:prior!==undefined && Number(station)===prior*1000 ? prior : Number(station)/1000};
+  } else {
+    if (kind !== "exchanger" && kind !== "vessel") errors.set(2, "Type must be exchanger, vessel or compressor.");
+    row.slice(axisColumn).forEach((v,i)=>{
+      if(v!=="") errors.set(axisColumn+i,"Clear compressor fields for this equipment type.");
+    });
+  }
   const limits: LoadLimits = { source: row[sourceColumn] };
   loadAxes.forEach((axis, i) => {
     const j = sourceColumn + 1 + i;
@@ -55,6 +76,7 @@ function readRow(slot: Slot, row: string[], errors: Errors) {
     diameterM: dimension(3, original?.diameterM),
     lengthM: dimension(4, original?.lengthM),
     projectionM: dimension(5, original?.projectionM),
+    ...(compressor ? {compressor} : {}),
     ...(hasLimits || limits.source ? { limits } : {}),
   };
 }
@@ -128,6 +150,7 @@ export function equipmentWorksheet(network: PipingNetwork, register: unknown[]) 
         // A shared shell mismatch can be caused by another row. Show the
         // diagnostic even if this terminal has no local edits.
         const columns = error.startsWith("Duplicate nozzle") ? [1] :
+          error.includes("compressor") ? [axisColumn+2,axisColumn+1,axisColumn,5,4,3,2] :
           error.includes("does not meet") ? [5, 4, 3, 2] : [0, 1, 2, 3, 4, 5, sourceColumn];
         const col = columns.find(j => values[j] !== initial[j]) ?? columns[0];
         failures.set(nodeId, new Map([[col, error]]));
@@ -135,7 +158,10 @@ export function equipmentWorksheet(network: PipingNetwork, register: unknown[]) 
       const normalized = failures.has(nodeId) ? values : cells(after);
       if (normalized.some((v, j) => v !== initial[j])) changes.set(nodeId, normalized);
       if (original?.limits && after?.limits &&
-          (original.kind !== after.kind || original.tag !== after.tag || original.nozzle !== after.nozzle))
+          (original.kind !== after.kind || original.tag !== after.tag || original.nozzle !== after.nozzle ||
+            original.compressor?.direction !== after.compressor?.direction ||
+            original.compressor?.stationM !== after.compressor?.stationM ||
+            original.compressor?.axisDeg !== after.compressor?.axisDeg))
         confirmLimits.push(nodeId);
     });
     return { failures, changes, confirmLimits, placed: result.placed,

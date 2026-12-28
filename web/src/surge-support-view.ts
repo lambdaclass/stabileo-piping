@@ -75,7 +75,7 @@ export function offerSupportHistory(parent:HTMLElement,payload:unknown,trace:Sur
   const panel=document.createElement("section");
   panel.className="surge-support";
   panel.setAttribute("aria-label","Support load history");
-  const summary=parent.querySelector(".audit-summary");
+  const summary=parent.querySelector(".surge-liquid") ?? parent.querySelector(".audit-summary");
   if (summary) summary.after(panel);
   else parent.append(panel);
   const data=payload as Data;

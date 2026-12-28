@@ -120,3 +120,27 @@ test('Moving a pump carries the two line numbers through their own new elbows',(
   for(const {source,ids} of routes)for(const id of ids)
     assert.deepEqual(network.edges.find(e=>e.id===id).lineSpec,net.edges.find(e=>e.id===source).lineSpec);
 });
+
+test('standard elbows stay on their own legs even if the connecting pipes shared overrides',()=>{
+  const net=plant();
+  net.edges[0].hydraulicData=net.edges[2].hydraulicData={temperatureC:91,pressureAbsPa:830000};
+  const pattern={angle:45,inletFraction:.5,outletFraction:.5};
+  const result=relocate(net,2,[0,1,0],.15,pattern);
+  for(const {ids} of result.routes) {
+    const data=ids.map(id=>result.network.edges.find(e=>e.id===id).hydraulicData);
+    assert.deepEqual(data.map(d=>d.fittings?.map(f=>f.kind)??[]),[['elbow45'],['elbow45'],[]]);
+    assert.ok(data.every(d=>d.temperatureC===91 && d.pressureAbsPa===830000));
+    assert.equal(new Set(data).size,3);
+  }
+  assert.equal(net.edges[0].hydraulicData.fittings,undefined);
+  net.edges[0].hydraulicData.fittings=[{kind:'elbow90'}];
+  assert.throws(()=>relocate(net,2,[0,1,0],.15,pattern),/existing hydraulic fittings/);
+});
+
+test('axial equipment moves retain strainers only with enough straight length',()=>{
+  const net=plant();
+  const filter=net.edges[2].strainer={kind:'y',flow:'forward',lengthMm:600,bodyDiaMm:250,
+    branchDiaMm:150,projectionMm:350,pullMm:500,rollDeg:0};
+  assert.deepEqual(relocate(net,2,[1,0,0],.15).network.edges[2].strainer,filter);
+  assert.throws(()=>relocate(net,2,[3.6,0,0],.15),/strainer.*does not fit/);
+});

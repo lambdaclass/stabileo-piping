@@ -962,6 +962,34 @@ fn surge_with_stress(
     hydraulic_options: &HydraulicOptions,
     stress: Option<&SurgeStressCheck>,
 ) -> Result<Value, String> {
+    let frozen = if options.freeze_liquid {
+        if let Some(check) = stress {
+            let condition = select_condition(network, check.condition_index)?;
+            let initial = hydraulic_options.condition_id.as_deref()
+                .or_else(|| network.conditions.first().map(|c| c.id.as_str()))
+                .unwrap_or("DEFAULT");
+            if initial != condition.id {
+                return Err("Select the same operating condition for the frozen liquid and structural loads.".into());
+            }
+        }
+        Some(piping_hydraulics::freeze_surge_liquid(network, hydraulic_options)?)
+    } else {
+        if network.fluid.property_model.is_some() {
+            return Err("Water hammer requires a uniform liquid. Review the operating state and enable options.freezeLiquid and hydraulicOptions.useFluidProperties.".into());
+        }
+        None
+    };
+    // All downstream solves must see exactly the same density.
+    let network = frozen.as_ref().map_or(network, |(copy, _)| copy);
+    if stress.is_some() && frozen.is_some() {
+        for edge in &network.edges {
+            if network.stress_data.sections.get(&edge.id).is_some_and(|section|
+                section.fluid_density_kg_m3 != network.fluid.density_kg_m3)
+            {
+                return Err(format!("E{} has a different section fluid density. Review the section before requesting structural loads.", edge.id));
+            }
+        }
+    }
     let steady = solve_hydraulics(network, hydraulic_options)?;
     let compute_dlf = stress.is_some_and(|c| c.compute_dlf);
     let mut run_options = options.clone();
@@ -1056,7 +1084,21 @@ fn surge_with_stress(
             leg.end_thrusts_n.clear();
         }
     }
+    if frozen.is_some() {
+        surge.assumptions.push("Liquid properties stay fixed at the uniform initial state. The bulk modulus or wave speed is an independent input.".into());
+    }
     let mut data = serde_json::to_value(&surge).map_err(|e| e.to_string())?;
+    data["liquidBasis"] = json!({
+        "source": if frozen.is_some() { "uniformOperatingState" } else { "projectConstants" },
+        "densityKgM3": network.fluid.density_kg_m3,
+        "dynamicViscosityPaS": network.fluid.dynamic_viscosity_pa_s,
+        "vaporPressurePa": network.fluid.vapor_pressure_pa,
+        "waveSpeedMS": options.wave_speed_m_s,
+        "fluidBulkModulusPa": options.wave_speed_m_s.is_none().then_some(options.fluid_bulk_modulus_pa),
+    });
+    if let Some((_, state)) = &frozen {
+        data["frozenLiquid"] = serde_json::to_value(state).map_err(|e| e.to_string())?;
+    }
     if let Some(result) = history {
         data["structuralHistory"] = serde_json::to_value(result).map_err(|e| e.to_string())?;
     }
@@ -1743,7 +1785,7 @@ pub fn describe_tools() -> Value {
                         },
                         "options": {
                             "type": "object",
-                            "description": "Optional SurgeOptions: durationS, fluidBulkModulusPa (2.19e9), restraint (anchoredUpstream | anchoredThroughout | expansionJoints), cavityModel (none | dvcm, default dvcm), cavityWeight (0.5 to 1, default 0.5), waveSpeedMS override, minReaches (4), maxReachSteps (3e7), temperatureC, corrosionAllowanceM, millTolerance (0.125), weldJointFactor (1), occasionalPressureFactor (1.33), historyNodes, maxHistoryPoints, recordWaveProfile (default false, returns per-pipe deltaHeadM at historyTimesS, spatial subsampling or omission above one million samples), surgeTanks ([{nodeId, areaM2, heightM?, orificeAreaM2?, orificeLossK? (2.6)}], open standpipes at junctions, optionally throttled), airValves ([nodeId], vacuum breakers at junctions with free air flow; need dvcm), sizedAirValves ([{nodeId, inflowDiameterM, outflowDiameterM, dischargeCoefficient? (0.6), airTemperatureC? (20)}], air valves with finite orifices: isothermal pocket and subsonic/sonic orifice mass flow, Wylie & Streeter §3.6; a small outflow orifice cushions the slam), airVessels ([{nodeId, gasVolumeM3, totalVolumeM3?, polytropicExponent? (1.2), orificeAreaM2?, orificeLossK?}], hydropneumatic vessels), recordLegForces (false; adds legForceTimesS and per-leg forceHistoryN and endThrustsN). Protections go on junctions without valves or pumps; next to a pump, add a short pipe."
+                            "description": "For a property model, set freezeLiquid and hydraulicOptions.useFluidProperties to true. One uniform state without property warnings is required. The response includes frozenLiquid. Optional SurgeOptions: durationS, fluidBulkModulusPa (2.19e9), restraint (anchoredUpstream | anchoredThroughout | expansionJoints), cavityModel (none | dvcm, default dvcm), cavityWeight (0.5 to 1, default 0.5), waveSpeedMS override, minReaches (4), maxReachSteps (3e7), temperatureC, corrosionAllowanceM, millTolerance (0.125), weldJointFactor (1), occasionalPressureFactor (1.33), historyNodes, maxHistoryPoints, recordWaveProfile (default false, returns per-pipe deltaHeadM at historyTimesS, spatial subsampling or omission above one million samples), surgeTanks ([{nodeId, areaM2, heightM?, orificeAreaM2?, orificeLossK? (2.6)}], open standpipes at junctions, optionally throttled), airValves ([nodeId], vacuum breakers at junctions with free air flow; need dvcm), sizedAirValves ([{nodeId, inflowDiameterM, outflowDiameterM, dischargeCoefficient? (0.6), airTemperatureC? (20)}], air valves with finite orifices: isothermal pocket and subsonic/sonic orifice mass flow, Wylie & Streeter §3.6; a small outflow orifice cushions the slam), airVessels ([{nodeId, gasVolumeM3, totalVolumeM3?, polytropicExponent? (1.2), orificeAreaM2?, orificeLossK?}], hydropneumatic vessels), recordLegForces (false; adds legForceTimesS and per-leg forceHistoryN and endThrustsN). Protections go on junctions without valves or pumps; next to a pump, add a short pipe."
                         },
                         "hydraulicOptions": {
                             "type": "object",

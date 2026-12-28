@@ -67,11 +67,12 @@ export function equipmentLoads(bundle: PipingBundle): EquipmentLoadRow[] {
 function comparison(r: EquipmentLoadRow) {
   if (r.note) return r.note + " · no check";
   if (!r.port.limits) return "No limits";
+  const compressor=r.port.kind==="compressor";
   return (
     (r.exceeded.length ? "Over " + r.exceeded.join(", ").toUpperCase() : "Within entered limits") +
     " · " +
     Object.keys(r.ratios).length +
-    "/6"
+    "/6" + (compressor ? " · Plant components only. Machine axes and interaction unchecked." : "")
   );
 }
 

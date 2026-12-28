@@ -66,41 +66,93 @@ export function signedReaction(row:Reaction,index:number,side:LoadSide) {
   return [...row.forceKn[index], ...row.momentKnm[index]].map(x=>sign*x || 0);
 }
 
-// The receipt retains only a peak ratio and an aggregate modal verdict. Check
-// their source series here, before the receiver loses access to those rows.
-function checkReceipt(h:Data,histories:Map<number,Reaction>) {
-  const {timesS,governingRatio,frequenciesHz,reducedModes,supportSensitivity} = h;
-  if (!Array.isArray(timesS) || !Array.isArray(governingRatio) || governingRatio.length!==timesS.length ||
-      !governingRatio.every(r=>Number.isFinite(r) && r>=0) ||
+// The signed time series is available only at selected probes. Both modal
+// peak rows and the worst simultaneous differences cover all supports.
+type Peak = {nodeId:number;timeS:number;forceKn:Vector;momentKnm:Vector};
+type Difference = {timeS:number;full:Vector;reduced:Vector;magnitude:number;sensitive:boolean};
+function onMidpoint(clock:number[], t:number) {
+  let lo=0, hi=clock.length-2;
+  while (lo<=hi) {
+    const i=Math.floor((lo+hi)/2);
+    const mid=(clock[i]+clock[i+1])/2;
+    if (mid===t) return true;
+    if (mid<t) lo=i+1;
+    else hi=i-1;
+  }
+  return false;
+}
+
+function validateQuantity(peak:Peak, small:Peak, delta:Difference, sensitive:boolean, key:"forceKn"|"momentKnm",
+                          clock:number[], series?:Reaction) {
+  if (!delta || !onMidpoint(clock,delta.timeS) || !vector(delta.full) || !vector(delta.reduced))
+    throw Error("Missing or invalid support difference.");
+  // Match dot(v,v).sqrt() and strict > from transient.rs, even on threshold ties.
+  const full=Math.sqrt(norm2(peak[key])), reduced=Math.sqrt(norm2(small[key]));
+  const diff:Vector=[delta.full[0]-delta.reduced[0],delta.full[1]-delta.reduced[1],delta.full[2]-delta.reduced[2]];
+  const magnitude=Math.sqrt(norm2(diff));
+  const threshold=Math.max(0.05*full,1e-6);
+  if (!Number.isFinite(magnitude) || delta.magnitude!==magnitude ||
+      delta.sensitive!==(magnitude>threshold) || sensitive!==(Math.abs(full-reduced)>threshold) ||
+      norm2(delta.full)>norm2(peak[key]) || norm2(delta.reduced)>norm2(small[key]) ||
+      (delta.timeS===peak.timeS && !matches(delta.full,peak[key])) ||
+      (delta.timeS===small.timeS && !matches(delta.reduced,small[key])))
+    throw Error("Inconsistent support sensitivity at N"+peak.nodeId+". Repeat the event.");
+  if (series) {
+    const i=series.timesS.indexOf(delta.timeS);
+    if (i<0 || !matches(delta.full,series[key][i]))
+      throw Error("History and modal comparison disagree.");
+  }
+}
+
+function checkPair(force:Peak, moment:Peak) {
+  if (norm2(force.forceKn)<norm2(moment.forceKn) || norm2(moment.momentKnm)<norm2(force.momentKnm) ||
+      (force.timeS===moment.timeS && (!matches(force.forceKn,moment.forceKn) ||
+        !matches(force.momentKnm,moment.momentKnm))))
+    throw Error("Peak force and moment rows disagree at N"+force.nodeId+". Repeat the event.");
+}
+
+// Check before showing the verdict and again before reducing the vectors to a
+// single load_mode_check in the receipt. The CSV reader lacks those vectors.
+export function checkSupportComparison(h:Data,histories:Map<number,Reaction>) {
+  const {timesS,frequenciesHz,reducedModes,supportSensitivity} = h;
+  if (!Array.isArray(timesS) || timesS.length<2 || !timesS.every((t,i)=>Number.isFinite(t) && (!i||t>timesS[i-1])) ||
       !Array.isArray(frequenciesHz) || !frequenciesHz.every(f=>Number.isFinite(f) && f>0) ||
       typeof reducedModes!=="number" || !Number.isSafeInteger(reducedModes) || reducedModes<0 ||
       reducedModes>=frequenciesHz.length || !Array.isArray(supportSensitivity))
-    throw Error("Incomplete stress history or modal basis.");
+    throw Error("Incomplete support comparison or modal basis.");
+  const validPeak=(p:Peak,id:number) => p?.nodeId===id && Number.isFinite(p.timeS) && onMidpoint(timesS,p.timeS) &&
+    [p.forceKn,p.momentKnm].every(v=>vector(v) && Number.isFinite(norm2(v)));
+  const index=(rows:unknown)=>{
+    const map=new Map<number,Peak>();
+    if (!Array.isArray(rows)) throw Error("Missing support peaks.");
+    for (const p of rows) {
+      if (!Number.isSafeInteger(p?.nodeId) || p.nodeId<0 || map.has(p.nodeId) || !validPeak(p,p.nodeId))
+        throw Error("Invalid support peak.");
+      map.set(p.nodeId,p);
+    }
+    return map;
+  };
+  const forces=index(h.supportPeaks), moments=index(h.supportMomentPeaks);
+  if (forces.size!==moments.size || Array.from(forces.keys()).some(id=>!moments.has(id)) ||
+      supportSensitivity.length!==(reducedModes ? forces.size : 0))
+    throw Error("Missing support comparison.");
+  for (const [id,p] of forces) checkPair(p,moments.get(id)!);
   const compared=new Set<number>();
   let review=false;
   for (const s of supportSensitivity) {
-    const flags=[s.forceSensitive,s.momentSensitive,s.forceDifference?.sensitive,s.momentDifference?.sensitive];
-    if (!Number.isSafeInteger(s.nodeId) || s.nodeId<0 || compared.has(s.nodeId) || flags.some(v=>typeof v!=="boolean"))
+    const id=s?.nodeId;
+    const force=forces.get(id), moment=moments.get(id);
+    if (!force || !moment || compared.has(id) || !validPeak(s.reducedForcePeak,id) || !validPeak(s.reducedMomentPeak,id))
       throw Error("Invalid support comparison.");
-    compared.add(s.nodeId);
-    review ||= flags.some(Boolean);
-    const row=histories.get(s.nodeId);
-    if (!row) continue; // Comparisons cover all supports, histories only selected probes.
-    for (const [delta,values] of [[s.forceDifference,row.forceKn],[s.momentDifference,row.momentKnm]] as const) {
-      const i=row.timesS.indexOf(delta.timeS);
-      if (i<0 || !matches(delta.full,values[i]))
-        throw Error("History and modal comparison disagree.");
-    }
+    checkPair(s.reducedForcePeak,s.reducedMomentPeak);
+    compared.add(id);
+    const series=histories.get(id);
+    validateQuantity(force,s.reducedForcePeak,s.forceDifference,s.forceSensitive,"forceKn",timesS,series);
+    validateQuantity(moment,s.reducedMomentPeak,s.momentDifference,s.momentSensitive,"momentKnm",timesS,series);
+    review ||= s.forceSensitive || s.momentSensitive || s.forceDifference.sensitive || s.momentDifference.sensitive;
   }
-  const status=compared.size===0?"notCompared":review?"review":"withinThreshold";
-  if (h.supportModeCheck!==status || (reducedModes===0)!==(compared.size===0))
-    throw Error("Inconsistent modal verdict.");
-  if (!compared.size) return;
-  for (const peaks of [h.supportPeaks,h.supportMomentPeaks]) {
-    if (!Array.isArray(peaks) || peaks.length!==compared.size ||
-        new Set(peaks.map(p=>p.nodeId)).size!==compared.size || peaks.some(p=>!compared.has(p.nodeId)))
-      throw Error("Missing support comparison.");
-  }
+  const status=!compared.size?"notCompared":review?"review":"withinThreshold";
+  if (h.supportModeCheck!==status) throw Error("Inconsistent modal verdict.");
 }
 
 // Hash numerical samples at run-record export, independent of CSV formatting and
@@ -113,7 +165,11 @@ export function supportRecords(data:Data,h:Data,requested?:number[]) {
     histories=supportHistories(h,ids);
     if (requested && (histories.size!==requested.length || new Set(requested).size!==requested.length ||
         requested.some(id=>!histories.has(id)))) throw Error("Incomplete support request.");
-    checkReceipt(h,histories);
+    const {timesS,governingRatio}=h;
+    if (!Array.isArray(timesS) || !Array.isArray(governingRatio) || governingRatio.length!==timesS.length ||
+        !governingRatio.every(r=>Number.isFinite(r) && r>=0))
+      throw Error("Incomplete stress history.");
+    checkSupportComparison(h,histories);
   } catch { return { support_histories:[], support_history_error:true }; }
   return {support_histories:Array.from(histories.values(), row=>{
     const bytes=new Uint8Array(row.timesS.length*7*8);
@@ -149,7 +205,12 @@ export function supportHistoryCsv(row:Reaction,side:LoadSide,data:Data,trace:Sur
   const issues=Array.isArray(h.verificationIssues) ? h.verificationIssues : undefined;
   const verified=h.verified===true && issues?.length===0;
   const codes=issues?.map(v=>typeof v==="string" && /^[a-z0-9]+$/i.test(v)?v:"unknownIssue").join("|");
-  const check=h.supportModeCheck;
+  let check=h.supportModeCheck;
+  // Older standalone CSV writers have no comparison fields and can only report notCompared.
+  if (check!=="notCompared" || h.reducedModes!==undefined || h.supportSensitivity!==undefined) {
+    try { checkSupportComparison(h,new Map([[row.nodeId,row]])); }
+    catch { check="unknown"; }
+  }
   const sep=data.columnSeparation as Data | undefined;
   const n=row.timesS.length;
   const count=index===undefined ? n : 1;

@@ -237,3 +237,20 @@
 }
 #line-drawings #ld-dxf-panel p { margin: 0; color: var(--text-muted); }
 #line-drawings [data-dxf][aria-expanded=true] { color: var(--active); background: var(--accent-soft); }
+
+#line-drawings [data-ifc][aria-expanded=true] {color:var(--active);background:var(--accent-soft);}
+#ld-ifc-panel:not([hidden]) {
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px 20px;
+  padding:12px 16px; border-block:var(--rule); font-size:12px; line-height:1.45;
+  overflow:auto; flex-shrink:0; max-height:40vh;
+}
+#ld-ifc-panel > div:first-child { flex:1 1 390px; overflow-wrap:anywhere; }
+#ld-ifc-panel p { margin:2px 0; color:var(--text-muted); }
+#ld-ifc-panel form {display:flex; flex-wrap:wrap; gap:8px; align-items:center;}
+#line-drawings #ld-ifc-panel input { width:148px; }
+#ld-ifc-panel .ifc-coverage:not(:empty) {
+  display:grid; gap:3px; flex:1 0 100%; background:var(--accent-soft); color:var(--text);
+  padding:8px; max-height:118px; overflow:auto; overflow-wrap:anywhere;
+}
+#ld-ifc-panel .ifc-coverage strong {color:var(--active);}
+#ld-ifc-panel .ifc-coverage span { font-family:var(--font-mono); white-space:pre-wrap; }

@@ -29,12 +29,33 @@ export function readLimits(value: unknown): LoadLimits {
   return result;
 }
 
+export const compressorDirections = ["axial+", "axial-", "left", "right", "top", "bottom"] as const;
+export interface CompressorLayout {
+  /** Horizontal casing axis, measured from +X toward +Y in the plant. */
+  axisDeg: number;
+  /** Signed radial nozzle station relative to the casing centre. Zero for either end. */
+  stationM: number;
+  /** Outward from the casing. Left is global +Z crossed with the casing axis. */
+  direction: typeof compressorDirections[number];
+}
+
+function readCompressor(c?: CompressorLayout): CompressorLayout {
+  if (!c || !Number.isFinite(c.axisDeg) || c.axisDeg < 0 || c.axisDeg >= 360 ||
+      !Number.isFinite(c.stationM) || !compressorDirections.includes(c.direction) ||
+      Object.keys(c).some(k => !["axisDeg", "stationM", "direction"].includes(k)))
+    throw Error("Declare the compressor axis (0 to less than 360°), station and nozzle direction.");
+  if (c.direction.startsWith("axial") && c.stationM !== 0)
+    throw Error("Axial compressor nozzles are centred on a flat end. Use station 0.");
+  return { axisDeg: c.axisDeg, stationM: c.stationM, direction: c.direction };
+}
+
 export interface EquipmentSpec {
   limits?: LoadLimits;
   nodeId: number;
   tag: string;
   nozzle: string;
-  kind: "exchanger" | "vessel";
+  kind: "exchanger" | "vessel" | "compressor";
+  compressor?: CompressorLayout;
   diameterM: number;
   lengthM: number;
   projectionM: number;
@@ -110,10 +131,12 @@ export function equipmentSpec(raw: unknown): EquipmentSpec {
     !Number.isSafeInteger(s.nodeId) ||
     !Number.isSafeInteger(s.dn) ||
     s.dn <= 0 ||
-    (s.kind !== "vessel" && s.kind !== "exchanger")
+    (s.kind !== "vessel" && s.kind !== "exchanger" && s.kind !== "compressor")
   )
     throw Error("Invalid equipment entry. Remove it or choose a valid terminal.");
   const { nodeId, kind, dn, diameterM, lengthM, projectionM } = s;
+  if (kind !== "compressor" && s.compressor !== undefined)
+    throw Error("Compressor settings require the compressor equipment type.");
   if (
     ![diameterM, lengthM, projectionM].every(Number.isFinite) ||
     diameterM < 0.1 ||
@@ -133,6 +156,7 @@ export function equipmentSpec(raw: unknown): EquipmentSpec {
     projectionM,
     tag: label(s.tag, "Equipment tag"),
     nozzle: label(s.nozzle, "Nozzle ID"),
+    ...(kind === "compressor" ? { compressor: readCompressor(s.compressor) } : {}),
     ...(s.limits !== undefined ? { limits: readLimits(s.limits) } : {}),
   };
 }
@@ -156,6 +180,24 @@ function place(spec: EquipmentSpec, p?: EquipmentPort): PlacedEquipment {
     );
   if (spec.diameterM <= p.odM || spec.lengthM <= p.odM)
     throw Error("Shell diameter and length must exceed the nozzle OD.");
+  if (spec.kind === "compressor") {
+    const { axisDeg, stationM, direction } = spec.compressor!;
+    const a = axisDeg * Math.PI / 180;
+    const axis: Vec3 = [Math.cos(a), Math.sin(a), 0];
+    const directions: Record<CompressorLayout["direction"], Vec3> = {
+      "axial+": axis, "axial-": [-axis[0], -axis[1], 0],
+      left: [-axis[1], axis[0], 0], right: [axis[1], -axis[0], 0],
+      top: [0, 0, 1], bottom: [0, 0, -1],
+    };
+    if (distance(p.outward, directions[direction]) > 1e-6)
+      throw Error("N" + spec.nodeId + " pipe direction does not match compressor nozzle " + direction + ".");
+    const axial = direction.startsWith("axial");
+    if (!axial && Math.abs(stationM) + p.odM / 2 > spec.lengthM / 2)
+      throw Error("N" + spec.nodeId + " nozzle station must fit within the compressor casing length.");
+    const reach = spec.projectionM + (axial ? spec.lengthM : spec.diameterM) / 2;
+    const centre = offset(offset(p.face, p.outward, -reach), axis, -stationM);
+    return { ...spec, ...p, centre, axis, axial, shellNodeId: spec.nodeId };
+  }
   const vertical = Math.abs(p.outward[2]) > 0.5;
   const axial = isAxial(spec.kind, p);
   const axis: Vec3 = spec.kind === "vessel" ? [0, 0, 1] : vertical ? [1, 0, 0] : [...p.outward];
@@ -165,6 +207,15 @@ function place(spec: EquipmentSpec, p?: EquipmentPort): PlacedEquipment {
 
 /** Attach a further nozzle to a located shell. The pipe never moves to fit. */
 function attach(own: PlacedEquipment, shell: PlacedEquipment): PlacedEquipment {
+  if (own.kind === "compressor") {
+    if (own.compressor!.axisDeg !== shell.compressor!.axisDeg)
+      throw Error("Nozzles on " + own.tag + " must use the same compressor axis.");
+    const gap = distance(own.centre, shell.centre);
+    if (gap > shellToleranceM)
+      throw Error("N" + own.nodeId + " locates the compressor centre " + mm(gap) +
+        " from the centre given by N" + shell.nodeId + ". Review the station, projection and pipe face.");
+    return { ...own, centre: [...shell.centre], shellNodeId: shell.nodeId };
+  }
   const id = "N" + own.nodeId,
     along = dot(own.outward, shell.axis);
   const axial = Math.abs(along) > 1 - 1e-6;
@@ -273,7 +324,11 @@ export function inspectEquipment(network: PipingNetwork, rows: unknown[], ports 
         port = ports.get(s.nodeId);
       return !port || isAxial(s.kind, port);
     });
-    const shell = [...good.values()].find((e) => e.axial) ?? (unknown ? undefined : good.get(group[0]));
+    // Every compressor face locates the body. Use a stable datum independent of row order.
+    const compressor = specs[group[0]]!.kind === "compressor";
+    const shell = compressor
+      ? [...good.values()].sort((a,b) => a.nodeId - b.nodeId)[0]
+      : [...good.values()].find((e) => e.axial) ?? (unknown ? undefined : good.get(group[0]));
     const attached: PlacedEquipment[] = shell ? [shell] : [];
     for (const [i, own] of good) {
       try {
@@ -296,6 +351,12 @@ export function inspectEquipment(network: PipingNetwork, rows: unknown[], ports 
         errors.set(i, (e as Error).message);
       }
     }
+    if (compressor && group.some(i => errors.has(i))) {
+      for (const i of group) {
+        resolved.delete(i);
+        if (!errors.has(i)) errors.set(i, "Review the other nozzle entries on compressor " + tag + ".");
+      }
+    }
   }
   const placed = new Map<number, PlacedEquipment>();
   specs.forEach((_, i) => {
@@ -316,6 +377,7 @@ export function equipmentCsv(network: PipingNetwork, rows: unknown[]) {
   const { placed, errors } = inspectEquipment(network, rows);
   if (errors.size) throw Error([...errors.values()][0]);
   const sha = sha256Hex(new TextEncoder().encode(JSON.stringify(network)));
+  const hasCompressor = [...placed.values()].some(e => e.kind === "compressor");
   const header = [
     "Network",
     "Equipment",
@@ -331,6 +393,7 @@ export function equipmentCsv(network: PipingNetwork, rows: unknown[]) {
     "Projection (mm)",
     ...["Face", "Shell centre"].flatMap((s) => ["X", "Y", "Z"].map((a) => s + " " + a + " (m)")),
     ...["Nozzle outward", "Shell axis"].flatMap((s) => ["X", "Y", "Z"].map((a) => s + " " + a)),
+    ...(hasCompressor ? ["Compressor axis (deg)", "Nozzle station (mm)", "Nozzle direction"] : []),
     "Scope",
     "Network SHA-256",
   ];
@@ -345,6 +408,9 @@ export function equipmentCsv(network: PipingNetwork, rows: unknown[]) {
     r.dn,
     ...[r.odM, r.diameterM, r.lengthM, r.projectionM].map((v) => Number((v * 1000).toFixed(6))),
     ...[...r.face, ...r.centre, ...r.outward, ...r.axis].map((v) => Number(v.toFixed(9))),
+    ...(hasCompressor ? (r.compressor
+      ? [r.compressor.axisDeg, Number((r.compressor.stationM * 1000).toFixed(6)), r.compressor.direction]
+      : ["", "", ""]) : []),
     "Layout only. No nozzle load or capacity check.",
     sha,
   ]);

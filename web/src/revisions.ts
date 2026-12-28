@@ -1,4 +1,5 @@
-import { normalizeBundle, type PipingNetwork } from "./types";
+import { onFileReselection } from "./file-selection.ts";
+import { normalizeBundle, readProjectBundle, type PipingNetwork } from "./types.ts";
 import type { ModelHistory } from "./history.ts";
 import { engine } from "./engine.ts";
 import type { RevisionTarget } from "./revision-results.ts";
@@ -76,7 +77,7 @@ function readBaseline(text: string) {
   ) {
     throw new Error("Choose a saved Piping network JSON file.");
   }
-  return { network: normalizeBundle({ network: net }).network, wire: net };
+  return { network: readProjectBundle({ network: net }).network, wire: net };
 }
 
 interface ReviewActions {
@@ -259,6 +260,7 @@ export function revisionPanel(network: PipingNetwork, history: ModelHistory, act
   }
   filter.oninput = render;
   view.onchange = revision.onchange = file.onchange = read;
+  onFileReselection(file, read);
   void read();
   return panel;
 }

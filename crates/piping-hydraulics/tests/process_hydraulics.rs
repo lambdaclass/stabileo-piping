@@ -146,3 +146,75 @@ fn user_table_interpolates_and_clamps_with_warning() {
     assert_eq!(state.properties.density_kg_m3, 890.0);
     assert_eq!(state.warnings.len(), 2);
 }
+
+#[test]
+fn valve_differential_excludes_local_lift_in_both_directions() {
+    let opts = HydraulicOptions {
+        use_fluid_properties: true,
+        condition_id: Some("hot".into()),
+        ..Default::default()
+    };
+    for reverse in [false, true] {
+        for k in [0.0, 3.5] {
+            let mut net = network(
+                json!({"kind":"valve","dn":100,"schedule":"40","minor_loss_k":k,"open":true}),
+                json!({"kind":"junction","demand_m3_s":0.02}),
+                8.0,
+            );
+            net.fluid.property_model = Some(FluidModel::Water);
+            let edge = &mut net.edges[0];
+            if reverse {
+                std::mem::swap(&mut edge.from, &mut edge.to);
+            }
+            edge.hydraulic_data.temperature_c = Some(70.0);
+            let hyd = solve_hydraulics(&net, &opts).unwrap();
+            assert!(hyd.converged && hyd.certificate.certified);
+            let er = &hyd.edges[0];
+            let rho = er.fluid_state.unwrap().properties.density_kg_m3;
+            let reference = hyd.reference_fluid.unwrap();
+            assert_eq!(reference.temperature_c, 150.0);
+            assert_eq!(reference.pressure_abs_pa, 2e6 + ATM_PA);
+            assert_ne!(reference.properties.density_kg_m3, rho);
+            let sign = if reverse { -1.0 } else { 1.0 };
+            let speed = 0.02 / lookup_pipe(100, "40").unwrap().area_bore_m2;
+            let dp = er.isolation_dp_pa.unwrap();
+            assert!((dp - sign * k * rho * speed.powi(2) / 2.0).abs() < 1e-4);
+            let drop = hyd.nodes[0].pressure_pa - hyd.nodes[1].pressure_pa - rho * GRAVITY * 8.0;
+            assert!((dp - sign * drop).abs() < 1e-4);
+            assert!(er.valve.is_none());
+        }
+    }
+}
+
+#[test]
+fn developed_parabolic_head_excludes_fittings_and_density_conversion() {
+    let mut net = network(
+        json!({"kind":"pump","dn":100,"schedule":"40","curve":{
+            "shutoffHeadM":34.0,"designFlowM3S":0.02,"designHeadM":28.0,"npshRequiredM":2.8
+        }}),
+        json!({"kind":"junction","demand_m3_s":0.02}),
+        8.0,
+    );
+    net.fluid.property_model = Some(FluidModel::Water);
+    net.edges[0].hydraulic_data.temperature_c = Some(70.0);
+    net.edges[0].hydraulic_data.fittings.push(Fitting::Elbow90 { radius_ratio: 1.5 });
+    let opts = HydraulicOptions {
+        use_fluid_properties: true,
+        temperature_c: Some(120.0),
+        pressure_abs_pa: Some(510_000.0),
+        ..Default::default()
+    };
+    let hyd = solve_hydraulics(&net, &opts).unwrap();
+    assert!(hyd.converged && hyd.certificate.certified);
+    let state = hyd.reference_fluid.unwrap();
+    assert_eq!((state.temperature_c, state.pressure_abs_pa), (120.0, 510_000.0));
+    let edge = &hyd.edges[0];
+    let pump = edge.parabolic_pump.as_ref().unwrap();
+    assert!(!pump.closed);
+    assert!((pump.head_m.unwrap() - 28.0).abs() < 1e-8);
+    assert!((edge.head_loss_m + 28.0).abs() > 0.1);
+    let rho = edge.fluid_state.unwrap().properties.density_kg_m3;
+    let net_rise = (hyd.nodes[1].pressure_pa - hyd.nodes[0].pressure_pa) / (rho * GRAVITY) + 8.0;
+    assert!(edge.minor_loss_head_m.unwrap() > 0.0);
+    assert!((net_rise + edge.minor_loss_head_m.unwrap() - 28.0).abs() < 1e-7);
+}

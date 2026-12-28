@@ -20,9 +20,9 @@ pub use surge::{
 };
 pub use gga::{
     solve_hydraulics, EdgeHydraulicResult, HydraulicOptions, HydraulicResult, NodeHydraulicResult,
-    PumpOperatingPoint, ValveEdgeResult, ValveStatus,
+    ParabolicPumpPoint, PumpOperatingPoint, ValveEdgeResult, ValveStatus,
 };
-pub use process::EdgeFluidState;
+pub use process::{freeze_surge_liquid, EdgeFluidState};
 
 
 
@@ -592,6 +592,8 @@ mod tests {
             npsh_margin_m: None,
             valve: None,
             fluid_state: None,
+            isolation_dp_pa: None,
+            parabolic_pump: None,
             minor_loss_head_m: None,
             minor_loss_k: None,
             pump: None,
@@ -675,6 +677,9 @@ mod tests {
         assert!(res.converged);
         assert!(q.abs() < 1e-8, "a pump that cannot deliver the head must carry no flow, got {q}");
         assert!(res.certificate.certified);
+        let point = res.edges[1].parabolic_pump.as_ref().unwrap();
+        assert!(point.closed);
+        assert_eq!(point.head_m, None);
         // Heads on both sides are the fixed heads they are connected to.
         assert!((res.nodes[1].total_head_m - 5.0).abs() < 1e-6);
         assert!((res.nodes[2].total_head_m - 60.0).abs() < 1e-6);
@@ -819,6 +824,8 @@ mod tests {
             npsh_margin_m: None,
             valve: None,
             fluid_state: None,
+            isolation_dp_pa: None,
+            parabolic_pump: None,
             minor_loss_head_m: None,
             minor_loss_k: None,
             pump: None,

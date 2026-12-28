@@ -261,6 +261,37 @@ assumed tee details, a held contact warning, numerical conditioning and
 second-order effects remain open. The Table 5 result covers the modelled duty
 only. It does not establish suitability for construction.
 
+## Compare losses at different temperatures
+
+**Lowest head loss** sorts within the same review group. For each pump, add the
+absolute head loss in each suction and discharge pipe, in metres of the
+liquid in that pipe. The largest pump total governs. Study JSON records this
+definition in `lossBasis` and lists the trials in the displayed order.
+The sort never changes an individual design verdict.
+
+The hydraulic solver reports a signed head difference on a common reference
+density. For a pipe rising by Δz metres, let s be the pipe density divided by
+the reference density. The signed loss in metres of local liquid is
+`(ΔH_ref − (s − 1) Δz) / s`. This includes wall friction and fittings.
+With constant properties the result is ΔH_ref. A missing fluid state in a
+property-based path leaves the comparison incomplete. This ranking does
+not predict pump power or cost of operation.
+
+To reproduce the [browser test](../web/tests/pump-routing-loss-ui.test.mjs),
+use the public pump-to-vessel example with the water model at 32 °C and
+set E7 and E9 to 120 °C. Select E4 and E6, +X travel up to 1000 mm,
+45° elbows and 70% inlet share. Compare the 750 mm move with 35% outlet
+share (0.14044 m) to 1000 mm with 50% outlet share (0.14202 m).
+Both fail the network checks. The [independent comparison](../web/tests/pump-routing-loss.test.mjs)
+reconstructs each pipe loss from nodal pressure difference divided by local
+specific weight minus the elevation rise. It checks that each new elbow is
+counted once even when all three pieces inherit the same temperature.
+
+A transverse move splits each affected pipe. Remove a layout strainer from
+that pipe first and check its location again afterwards. An axial move can
+retain the strainer if it fits between the remaining faces or tangencies.
+Review maintenance access at the new position.
+
 ## What the search measures
 
 The example tests 54 combinations. It applies one common translation to one to

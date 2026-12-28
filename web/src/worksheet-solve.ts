@@ -4,10 +4,15 @@ import type { ReportInfo } from "./report-info.ts";
 
 export type SolveRequest =
   | {kind:"worksheet"; network:PipingNetwork}
+  | {kind:"console"; network:{nodes:unknown[];edges:unknown[]}}
   | {kind:"restore"|"revision"|"edit"; network:PipingNetwork; importFormat?:string}
   | {kind:"import"; file:File; preview:boolean; reducerElements?:[number, number][]};
 
 type ProjectResult = ImportSolveResult & {reportInfo?:ReportInfo; xml:boolean};
+
+export function checkReturnedNetwork(network:{nodes:unknown[];edges:unknown[]}) {
+  return run<TimedBundleResult>({kind:"console", network});
+}
 
 export function solveWorksheet(network:PipingNetwork):Promise<TimedBundleResult|undefined> {
   return run({kind:"worksheet", network});
@@ -29,6 +34,7 @@ export function solveStoredInputs(kind:"restore"|"revision"|"edit", network:Pipi
 }
 
 const messages = {
+  console: ["Checking returned network…", "The current model and undo history stay unchanged until you apply the checked revision.", "Stop check"],
   worksheet: ["Solving worksheet…", "The current model is unchanged. Stop to return to your draft.", "Stop calculation"],
   import: ["Importing and solving…", "Your current project and undo history stay intact until the import finishes.", "Stop import"],
   restore: ["Restoring session…", "Recalculating saved inputs. If you stop, the original stays protected for download or retry on reload.", "Stop recovery"],

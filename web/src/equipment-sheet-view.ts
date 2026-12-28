@@ -1,10 +1,10 @@
-import { equipmentColumns, equipmentWorksheet, sourceColumn } from "./equipment-sheet.ts";
+import { axisColumn, equipmentColumns, equipmentWorksheet, sourceColumn } from "./equipment-sheet.ts";
 import type { EquipmentSpec } from "./plant-equipment.ts";
 import type { EditMap } from "./pipe-sheet.ts";
 import type { PipingNetwork } from "./types.ts";
 
 const xyz = (position: number[]) => position.map(v => v.toFixed(3)).join(" / ");
-const unit = (j: number) => j < 3 || j === sourceColumn ? "" : j < sourceColumn ? "mm" : j < 10 ? "kN" : "kN·m";
+const unit = (j: number) => j >= axisColumn ? ["°","mm",""][j-axisColumn] : j < 3 || j === sourceColumn ? "" : j < sourceColumn ? "mm" : j < 10 ? "kN" : "kN·m";
 
 export function openEquipmentSheet(
   network: PipingNetwork, register: unknown[], current: () => boolean, stage: (next: EquipmentSpec[]) => void,
@@ -25,8 +25,10 @@ export function openEquipmentSheet(
     <button class="btn btn-xs" data-clear>Clear limits</button>
     <span>Tab moves across · Enter moves down · Shift reverses</span>
   </div>
-  <p>Paste tab-separated cells without headers or terminal IDs. Enter <b>vessel</b> or <b>exchanger</b> for type.
-    To add a nozzle, fill Tag through Projection on a free terminal. Leave unused rows empty.</p>
+  <p>Paste tab-separated cells without headers or terminal IDs. Types include <b>vessel</b>, <b>exchanger</b> and <b>compressor</b>.
+    To add a nozzle, fill Tag through Projection on a free terminal. Leave unused rows empty.
+    For a compressor, also enter Axis (° from +X to +Y), Station (signed mm from centre, 0 for axial)
+    and Direction (axial+, axial-, left, right, top, bottom) after MZ.</p>
   <div class="es-scroll"><table aria-label="Equipment dimensions and nozzle limits">
     <thead><tr><th>Terminal<small>Pipe size</small></th>${equipmentColumns.map((name, j) =>
       "<th>" + name + "<small>" + (unit(j) || (j === sourceColumn ? "Limits · revision" : " ")) + "</small></th>").join("")}</tr></thead>
@@ -63,7 +65,7 @@ export function openEquipmentSheet(
       "Face XYZ " + xyz(face) + " m", item ? (item.axial ? "Axial" : "Radial") +
         " · Shell centre " + xyz(item.centre) + " m" : ""].filter(Boolean).join(" · ");
     clear.textContent = "Clear N" + nodeId + " limits";
-    clear.disabled = !values(active).slice(sourceColumn).some(Boolean);
+    clear.disabled = !values(active).slice(sourceColumn,axisColumn).some(Boolean);
   }
 
   function showStatus() {
@@ -205,7 +207,7 @@ export function openEquipmentSheet(
   });
   clear.onclick = () => {
     const row = [...values(active)];
-    row.fill("", sourceColumn);
+    row.fill("", sourceColumn, axisColumn);
     update(new Map(draft).set(slots[active].port.nodeId, row));
   };
   undo.onclick = () => step(back, forward);

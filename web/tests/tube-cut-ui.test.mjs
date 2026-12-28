@@ -1,0 +1,77 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { open,save } from "./workbench.mjs";
+
+test("the station DN150 riser has separate cut metal and insulation across edits and saved views",async t=>{
+  const p=await open(t);
+  p.setDefaultTimeout(16000);
+  await p.setViewportSize({width:1580,height:1020});
+  await p.click("#example-summary");
+  await p.click("[data-example=industrial-station]");
+  await p.locator("#network-title").filter({hasText:"HX-201"}).waitFor();
+  await p.waitForSelector("#btn-export-md:enabled",{state:"attached"});
+  const original=await save(p);
+  await p.selectOption("#quick-select","edge:1");
+  const note=p.locator("#cut-materials");
+  const builds=()=>p.getAttribute("#viewport-stage","data-scene-builds");
+  const initial=await builds();
+  const tools=async()=>{
+    if (!await p.isVisible("#cut-selection")) await p.click("#view-tools summary");
+  };
+  const cut=async (center,size,angles=[0,0,0])=>{
+    await tools();
+    for(const [key,values] of Object.entries({center,size,degrees:angles}))
+      for(const [i,v] of values.entries()) await p.fill("#cut-"+key+"XYZ"[i],String(v));
+    await p.click("#cut-apply");
+    await p.click("#cut-fit");
+  };
+  const shot=async name=>{
+    if(!process.env.CUT_SHOTS) return;
+    await p.waitForSelector("#toast-stack .toast",{state:"detached"});
+    await p.waitForTimeout(350);
+    await p.screenshot({path:process.env.CUT_SHOTS+"/"+name+".png"});
+  };
+  await tools();
+  await p.click("#cut-selection");
+  await cut([0,0,2.5],[.34,.34,.34]);
+  const both=/1 with cut wall · 1 with cut insulation/;
+  assert.match(await note.innerText(),both);
+  await p.fill("#view-name","Riser wall");
+  await p.click("#view-save");
+  await p.click("#view-tools-close");
+  await p.selectOption("#quick-select","");
+  await shot("transverse");
+  await cut([0,0,2.5],[.35,.37,.38],[0,24,0]);
+  assert.match(await note.innerText(),both);
+  await shot("oblique");
+  await cut([0,.1,2.5],[.35,.2,.54]);
+  assert.match(await note.innerText(),both);
+  await p.click("#view-tools-close");
+  await shot("longitudinal");
+  await p.click('[data-render-style="centerline"]');
+  assert.match(await note.textContent(),/Solid and Edges/);
+  await p.click('[data-render-style="solid"]');
+  await p.click("#display-menu > summary");
+  await p.locator('[data-display="insulation"]').uncheck();
+  assert.match(await note.textContent(),/1 with cut wall · insulation hidden/);
+  await p.click("#display-menu > summary");
+  await cut([0,0,2.5],[.05,.05,.08]);
+  assert.match(await note.innerText(),/0 with cut wall/);
+  await p.click("#cut-clear");
+  assert.ok(await note.isHidden());
+  assert.equal(await builds(),initial);
+  await p.click("#view-open");
+  assert.match(await note.innerText(),both);
+  await p.click("#view-tools-close");
+  await p.selectOption("#quick-select","edge:1");
+  await tools();
+  await p.click('[data-vis="hide"]');
+  assert.match(await note.textContent(),/0 with cut wall/);
+  await p.click('[data-vis="all"]');
+  assert.match(await note.textContent(),both);
+  await p.click("#cut-clear");
+  await p.click("#view-tools-close");
+  const final=await save(p);
+  assert.deepEqual(final.network,original.network);
+  assert.deepEqual(final.evaluation,original.evaluation);
+});

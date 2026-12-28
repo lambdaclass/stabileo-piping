@@ -1,3 +1,4 @@
+import { openEquipmentAttachment } from "./equipment-attachment-view.ts";
 import { openLibrary } from "./catalog-library-view.ts";
 import { envelopeParts, nodeFamilies, valveFamilies, type VisualCatalog } from "./catalog.ts";
 import type { PipingNetwork, SelectionTarget } from "./types.ts";
@@ -19,6 +20,7 @@ export function editCatalog(network: PipingNetwork, selection: SelectionTarget, 
   dialog.innerHTML = `
     <header><strong id="catalog-heading">Visual catalog</strong><button type="button" data-library>Library…</button><button type="button" aria-label="Close">×</button></header>
     <form>
+      <button type="button" data-equipment-glb>Equipment geometry · GLB…</button>
       <div class="catalog-meta"></div>
       <nav aria-label="Assignment type"></nav>
       <label>Assign to<select name="target"></select></label>
@@ -52,6 +54,18 @@ export function editCatalog(network: PipingNetwork, selection: SelectionTarget, 
       dialog.close();
     });
   };
+
+  const glb = form.querySelector<HTMLButtonElement>("[data-equipment-glb]")!;
+  glb.hidden = !network.plantEquipment?.length;
+  glb.onclick = () => openEquipmentAttachment(network, selection, current, async (items, nodeId) => {
+    const data = current ? catalogFile(current) : {
+      spec:"Equipment geometry", source:"Per attachment", revision:"1",
+      accessories:[], lines:[], valves:[], reducers:[], envelopes:[],
+    };
+    const empty = !items.length && ![data.lines,data.accessories,data.valves,data.reducers,data.envelopes].some(a=>a.length);
+    await apply(empty ? undefined : {...data, equipmentMeshes:items}, { kind:"node", id:nodeId });
+    dialog.close();
+  });
 
   function control(parent: Element, title: string, input: HTMLInputElement | HTMLSelectElement, name: string, value?: string | number) {
     const label = document.createElement("label");
@@ -282,7 +296,7 @@ export function editCatalog(network: PipingNetwork, selection: SelectionTarget, 
       }
     }
     Object.assign(data,{[section]:remaining});
-    const empty = !data.lines.length && !data.accessories.length && !data.valves.length && !data.reducers.length && !data.envelopes.length;
+    const empty = !("equipmentMeshes" in data && data.equipmentMeshes?.length) && !data.lines.length && !data.accessories.length && !data.valves.length && !data.reducers.length && !data.envelopes.length;
     dialog.inert = true;
     try {
       await apply(empty ? undefined : data,{kind:anchor,id});

@@ -1,3 +1,4 @@
+import { validateAttachments, type EquipmentAttachment } from "./equipment-attachment.ts";
 import { libraryAssignment, librarySites, libraryVolumes, type ComponentTemplate } from "./catalog-library.ts";
 import { getPipeOdM } from "./pipe-od.ts";
 import { Vector3 } from "three";
@@ -22,12 +23,19 @@ export interface ValveSpec {
   native?:boolean;
   pressureClass:string;
 }
+const dimensioned = {pipeShoe:"Sliding shoe", splitClamp:"2-bolt clamp", fourBoltClamp:"4-bolt clamp"};
+export function accessoryLabel(item:Accessory) {
+  const name=Object.hasOwn(dimensioned,item.family) ? dimensioned[item.family as keyof typeof dimensioned] : item.family;
+  return item.tag+" · "+name;
+}
+
 export interface Accessory {
   template?:ComponentTemplate;
   extensionMm?:number;
   tag:string;
   node:number;
-  family:typeof nodeFamilies[number];
+  // A sliding shoe needs a complete library template, beyond the generic diameter and height.
+  family:typeof nodeFamilies[number] | keyof typeof dimensioned;
   diameterM:number;
   heightM:number;
   rotationDeg?:number;
@@ -57,6 +65,7 @@ export type EnvelopeSpec = {
 } & ({shape:"box"; sizeM:Vec3} | {shape:"cylinderX"|"cylinderY"|"cylinderZ"; diameterM:number; lengthM:number});
 
 export interface VisualCatalog {
+  equipmentMeshes?: EquipmentAttachment[];
   envelopes:EnvelopeSpec[];
   reducers:ReducerSpec[];
   spec:string;
@@ -73,15 +82,16 @@ function dimension(v:number) { return Number.isFinite(v) && v>=0.0001 && v<=1000
 export function parseCatalog(text:string,net:PipingNetwork):VisualCatalog {
   const data=JSON.parse(text);
   if(!data || ![data.spec,data.source,data.revision].every(validText)) throw Error("Expected spec, source and revision.");
-  const {valves=[],accessories=[],lines=[],reducers=[],envelopes=[]}=data;
-  if(![valves,accessories,lines,reducers,envelopes].every(Array.isArray) || !(envelopes.length+reducers.length+valves.length+accessories.length+lines.length))
+  const {valves=[],accessories=[],lines=[],reducers=[],envelopes=[],equipmentMeshes=[]}=data;
+  if(![valves,accessories,lines,reducers,envelopes,equipmentMeshes].every(Array.isArray) || !(equipmentMeshes.length+envelopes.length+reducers.length+valves.length+accessories.length+lines.length))
     throw Error("Expected at least one catalog assignment.");
   const nodes=new Map(net.nodes.map(n=>[n.id,n]));
   const edges=new Map(net.edges.map(e=>[e.id,e]));
   const generated:EnvelopeSpec[]=[];
+  let triangles=0;
   if(accessories.some((a:Accessory)=>a?.template!==undefined)) {
     const site=librarySites(net);
-    let triangles=0;
+    const mountLengths=new Map<number,number>();
     for(const item of accessories as Accessory[]) {
       if(item?.template===undefined) continue;
       const node=nodes.get(item.node);
@@ -91,9 +101,17 @@ export function parseCatalog(text:string,net:PipingNetwork):VisualCatalog {
       if(item.family!==t.family || item.diameterM!==expected.diameterM || item.heightM!==expected.heightM ||
          site(t,node,item.rotationDeg!)!==item.rotationDeg || item.extensionMm!==expected.extensionMm)
         throw Error("N"+item.node+" · inconsistent library dimensions or changed mounting. Reapply the template.");
+      if(t.family==="splitClamp" || t.family==="fourBoltClamp") mountLengths.set(node.id,t.mm.width);
       triangles+=(t.trianglesMm?.length??0)/9;
       if(triangles>50000) throw Error("Limit the catalog to 50,000 imported triangles.");
+      if(t.family==="pipeShoe") mountLengths.set(node.id,t.mm.length);
       generated.push(...libraryVolumes(item));
+    }
+    if(mountLengths.size>1) for(const {id,from,to} of net.edges) {
+      const left=mountLengths.get(from), right=mountLengths.get(to);
+      if(left===undefined || right===undefined) continue;
+      const spacing=new Vector3(...nodes.get(from)!.position).distanceTo(new Vector3(...nodes.get(to)!.position));
+      if((left+right)/2000>spacing) throw Error("E"+id+" · adjacent mounts overlap. Check lengths at N"+from+" and N"+to+".");
     }
   }
   // The in-memory catalog is also revalidated by the history manager. Its
@@ -172,8 +190,9 @@ export function parseCatalog(text:string,net:PipingNetwork):VisualCatalog {
   for(const item of accessories as Accessory[]) {
     const node=nodes.get(item?.node);
     if(!node || anchors.has(item.node) || !validText(item.tag) || tags.has(item.tag) ||
-      !nodeFamilies.includes(item.family) || !dimension(item.diameterM) || !dimension(item.heightM) ||
+      (!Object.hasOwn(dimensioned,item.family) && !(nodeFamilies as readonly string[]).includes(item.family)) || !dimension(item.diameterM) || !dimension(item.heightM) ||
       (item.rotationDeg!==undefined && !Number.isFinite(item.rotationDeg))) throw Error("Invalid accessory, dimensions or duplicate tag/node.");
+    if(Object.hasOwn(dimensioned,item.family) && !item.template) throw Error("Use a dimensioned support from the library.");
     if(item.family==="blindFlange") {
       const ends=net.edges.filter(e=>e.from===item.node || e.to===item.node);
       if(ends.length!==1 || ends[0].kind.kind!=="pipe" || item.diameterM<=getPipeOdM(ends[0].kind.dn))
@@ -185,7 +204,9 @@ export function parseCatalog(text:string,net:PipingNetwork):VisualCatalog {
     anchors.add(item.node);
     tags.add(item.tag);
   }
-  return {spec:data.spec,source:data.source,revision:data.revision,valves,accessories,lines,reducers,envelopes:allVolumes};
+  if(triangles + validateAttachments(equipmentMeshes,net,anchors)>50000)
+    throw Error("Limit the catalog to 50,000 imported triangles.");
+  return {...(equipmentMeshes.length ? {equipmentMeshes} : {}),spec:data.spec,source:data.source,revision:data.revision,valves,accessories,lines,reducers,envelopes:allVolumes};
 }
 
 // A hydraulic loss has no pressure class or actuator. Only use the family when

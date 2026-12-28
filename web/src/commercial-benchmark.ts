@@ -96,6 +96,8 @@ export type EndFactors = {
   withReportedBendingMpa: number | null;
 };
 export type ComparisonCase = {
+  loadGaps?: string[];
+  missingAllowables?: [quantity: "S_h" | "S_A", from: number, to: number, printed: number][];
   primarySustained?: boolean;
   unstressedRigidEnds?: [number, number][];
   endFactors?: EndFactors[];
@@ -158,6 +160,35 @@ export function guideTable(r: Report, c: ComparisonCase) {
     ? [["Node", "Direction", "Gap mm", "XML travel mm", "Trial travel mm", "Trial margin mm"], ...cells]
     : [];
 }
+export function allowableCoverage(cases: ComparisonCase[]) {
+  let full = 0, partial = 0, absent = 0;
+  for (const c of cases) {
+    absent += c.missingAllowables?.length ?? 0;
+    for (const row of c.rows) {
+      if (row.quantity !== "S_h" && row.quantity !== "S_A") continue;
+      if (row.partialEnds) partial++;
+      else full++;
+    }
+  }
+  return { full, partial, absent };
+}
+
+export function coverageNotes(c: ComparisonCase) {
+  return c.notes.filter(n => n.startsWith("Report coverage differs ·") || n.includes(" printed reference ·"));
+}
+
+export function allowableDetails(c: ComparisonCase) {
+  const lines = (c.missingAllowables ?? []).map(([q, from, to, n]) =>
+    q + " · N" + from + "–N" + to + " · 0 of " + n + " positive ends · No comparison");
+  for (const row of c.rows) {
+    if (!row.partialEnds) continue;
+    const [positive, total] = row.partialEnds;
+    lines.push(row.quantity + " · N" + row.node + "–N" + row.to + " · " + positive + " of " +
+      total + " positive ends · Partial minimum");
+  }
+  return lines;
+}
+
 export function summary(report: Report) {
   const cases = report.cases;
   return {
@@ -169,7 +200,7 @@ export function summary(report: Report) {
 export const scope =
   "Diagnostic replay only. Some model settings are inferred from the output. No independent validation or design approval.";
 export const basis =
-  "Calculated minus reference in the export axes. Vector error is the length of the difference. Support loads act on supports. End actions act on the member at the first node shown. End S_L and End S_E refer to that same section. S_L and S_E are run extrema. Absolute tolerances are entered by the reviewer.";
+  "Calculated minus reference in the export axes. Vector error is the length of the difference. Support loads act on supports. End actions act on the member at the first node shown. End S_L and End S_E refer to that same section. S_L and S_E are run extrema. S_h and S_A use the minimum positive reference on the run. Partial minima are excluded from tolerance checks and peaks. Absolute tolerances are entered by the reviewer.";
 export function exportReport(report: Report, limits: Limits) {
   return {
     format: "commercial-benchmark/1",
@@ -181,7 +212,7 @@ export function exportReport(report: Report, limits: Limits) {
     limits: { ...limits },
     geometry: "Plant coordinates in m, Z up",
     ...report,
-    coverage: summary(report),
+    coverage: { ...summary(report), allowables: allowableCoverage(report.cases) },
     endScreen: screenReport(report),
     cases: report.cases.map((c) => ({ ...c, rows: c.rows.map((r) => ({ ...r, ...difference(r, limits) })) })),
   };

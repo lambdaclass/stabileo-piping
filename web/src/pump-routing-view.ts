@@ -214,13 +214,13 @@ export function suggestRoutes(
             <select name="camera" aria-label="Preview camera"><option>Iso</option><option>Top</option><option>Front</option></select>
           </section>
           <div class="pr-scroll"><table>
-          <thead><tr><th>Route</th><th>Move</th><th class="pr-count" title="Suction rest position from header" hidden>Rest at</th><th title="Highest expansion ratio across the modeled and any zero-friction solves">EXP</th><th>Table 5</th><th class="pr-mu" title="Table 5 with zero friction" hidden>μ = 0</th><th class="pr-max-beam" hidden title="Largest simple-span bending from new vertical seat loads across both solves, OPE and installed SUS">|M| kN·m</th><th>Loss m</th><th>Estimate</th></tr></thead>
+          <thead><tr><th>Route</th><th>Move</th><th class="pr-count" title="Suction rest position from header" hidden>Rest at</th><th title="Highest expansion ratio across the modeled and any zero-friction solves">EXP</th><th>Table 5</th><th class="pr-mu" title="Table 5 with zero friction" hidden>μ = 0</th><th class="pr-max-beam" hidden title="Largest simple-span bending from new vertical seat loads across both solves, OPE and installed SUS">|M| kN·m</th><th title="Largest inlet + outlet loss per pump in metres of local liquid, excluding elevation">Loss m</th><th>Estimate</th></tr></thead>
           <tbody></tbody></table></div>
           <div class="pr-info"></div>
           <details><summary>Pump arrangement, access and straight lengths</summary><div class="pr-legs"></div></details>
           <details><summary>Load cases and solver notes</summary><div class="pr-notes"></div></details>
           <details><summary>Ranking and exclusions</summary>
-            <p>Network verdict first, then pump checks and approval status. Balanced gives equal weight to EXP, Table 5, loss and estimate, scaled to the range within each group. EXP covers the network. Table 5 is the highest selected pump ratio across load cases. Loss is the worst sum on the two connecting lines of a selected pump. Estimate adds the elbow allowance to the network cost, which already includes the rests. Extra USD / rest adds installation cost.</p>
+            <p>Network verdict first, then pump checks and approval status. Balanced gives equal weight to EXP, Table 5, loss and estimate, scaled to the range within each group. EXP covers the network. Table 5 is the highest selected pump ratio across load cases. Loss adds the absolute head losses of the inlet and outlet pipes in metres of local liquid, including fittings and excluding elevation. The highest pump total governs. Estimate adds the elbow allowance to the network cost, which already includes the rests. Extra USD / rest adds installation cost.</p>
             <p class="pr-scope" hidden><span class="pr-method"></span> A second solve sets friction to zero on all rests, guides and stops. Each trial takes the less favorable eligibility tier of the two solves. Expansion, nozzle and beam scores use the worse of both solves. Applying a trial keeps the entered friction. Verify all support seats and steel independently.</p>
             <div class="pr-excluded"></div>
           </details>
@@ -600,6 +600,8 @@ export function suggestRoutes(
               search,
               ...study,
               objective: order.value,
+              rows: rank(study.rows, order.value as Objective),
+              lossBasis: "Maximum per pump of summed absolute inlet and outlet pipe losses in metres of local liquid, including fittings and excluding elevation.",
               selected: chosen.pattern,
               rack: rack?.name,
               ...(search.rests?.maxGapM !== undefined

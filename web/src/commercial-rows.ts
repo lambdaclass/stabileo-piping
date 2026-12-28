@@ -19,6 +19,7 @@ export type Row = {
   node: number;
   to: number | null;
   quantity: Quantity;
+  partialEnds?: [positive: number, printed: number];
   reference: number[];
   calculated: number[];
 };
@@ -36,7 +37,7 @@ export function difference(r: Row, limits: Limits) {
     threshold = limits[r.quantity];
   if (!Number.isFinite(error) || (threshold !== undefined && (!Number.isFinite(threshold) || threshold < 0)))
     throw Error("Invalid error or tolerance.");
-  return { delta, error, above: threshold === undefined ? null : error > threshold };
+  return { delta, error, above: r.partialEnds || threshold === undefined ? null : error > threshold };
 }
 
 export const isEndAction = (r: Row) => r.quantity === "End force" || r.quantity === "End moment";

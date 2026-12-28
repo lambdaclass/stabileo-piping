@@ -307,14 +307,28 @@ fn write_network_summary(out: &mut String, net: &PipingNetwork, eval: &CoupledEv
         "| Installation Temperature | {:.1} °C |",
         net.install_temperature_c
     );
-    let _ = writeln!(
-        out,
-        "| Process Fluid | {} (ρ = {:.1} kg/m³, μ = {:.3e} Pa·s, Pv = {:.1} kPa) |",
-        net.fluid.name,
-        net.fluid.density_kg_m3,
-        net.fluid.dynamic_viscosity_pa_s,
-        net.fluid.vapor_pressure_pa / 1000.0
-    );
+    let hyd = &eval.hydraulics;
+    let reference = hyd.reference_fluid;
+    if reference.is_none() && hyd.edges.iter().any(|e| e.fluid_state.is_some()) {
+        let _ = writeln!(out, "| Process Fluid | {} · Hydraulic reference unavailable |", net.fluid.name);
+    } else {
+        let (basis, liquid) = match reference {
+            Some(state) => (
+                format!("model at {:.2} °C and {:.3} kPa abs", state.temperature_c, state.pressure_abs_pa / 1000.0),
+                state.properties,
+            ),
+            None => (String::from("constant properties"), net.fluid.constant_properties()),
+        };
+        let _ = writeln!(
+            out,
+            "| Process Fluid | {} · Hydraulic reference · {basis} · ρ = {:.3} kg/m³, μ = {:.3e} Pa·s, Pv = {:.3} kPa abs |",
+            net.fluid.name, liquid.density_kg_m3, liquid.dynamic_viscosity_pa_s, liquid.vapor_pressure_pa / 1000.0
+        );
+    }
+    if reference.is_some() || net.fluid.property_model.is_some() {
+        let _ = writeln!(out, "| Stored fluid density | {:.3} kg/m³ · Default for static contents weight unless the section specifies a density |",
+            net.fluid.density_kg_m3);
+    }
     let _ = writeln!(
         out,
         "| Peak Pipe Velocity | {:.2} m/s |",
@@ -482,12 +496,31 @@ fn write_hydraulic_section(
     }
     let _ = writeln!(out);
 
+    let mut local = hyd.edges.iter().filter_map(|e| {
+        let state = e.fluid_state?;
+        (Some(state) != hyd.reference_fluid).then_some((e.edge_id, state))
+    }).peekable();
+    if local.peek().is_some() {
+        let _ = writeln!(out, "### Local Liquid Properties\n");
+        let _ = writeln!(out, "Property evaluation states that differ from the nodal reference. Use the node table for calculated pressures.\n");
+        let _ = writeln!(out, "| Edge | T (°C) | Evaluation P (kPa abs) | ρ (kg/m³) | μ (Pa·s) | Pv (kPa abs) |");
+        let _ = writeln!(out, "|---:|---:|---:|---:|---:|---:|");
+        for (id, state) in local {
+            let props = state.properties;
+            let _ = writeln!(out, "| {id} | {:.2} | {:.3} | {:.3} | {:.3e} | {:.3} |",
+                state.temperature_c, state.pressure_abs_pa / 1000.0, props.density_kg_m3,
+                props.dynamic_viscosity_pa_s, props.vapor_pressure_pa / 1000.0);
+        }
+        let _ = writeln!(out);
+    }
+
     // Pipe & edge flows and velocities
-    let _ = writeln!(out, "### Edge Flows & Pipe Velocities");
+    let _ = writeln!(out, "### Edge Flows & Pipe Velocities\n");
+    let _ = writeln!(out, "ΔH follows the edge from inlet node to outlet node on the hydraulic reference basis. It includes the density correction for elevation. See the equipment tables for developed pump head and valve differential.");
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "| Edge | Name | Size | Length (m) | Flow (m³/s) | Flow (m³/h) | Velocity (m/s) | Head Loss (m) | Re | Friction f |"
+        "| Edge | Name | Size | Length (m) | Flow (m³/s) | Flow (m³/h) | Velocity (m/s) | ΔH ref (m) | Re | Friction f |"
     );
     let _ = writeln!(out, "|---:|---|---|---:|---:|---:|---:|---:|---:|---:|");
 
@@ -537,12 +570,20 @@ fn write_hydraulic_section(
         for edge in pump_edges {
             let name = edge_names.get(&edge.id).map(String::as_str).unwrap_or("—");
             if let Some(er) = edge_hyd_map.get(&edge.id) {
-                let (head, npshr) = match &er.pump {
-                    Some(point) => (point.head_m, point.npsh_required_m),
-                    None => {
+                let (head, npshr, shut) = match (&er.pump, &er.parabolic_pump) {
+                    (Some(point), _) => (point.head_m, point.npsh_required_m, point.closed),
+                    (None, Some(point)) => {
                         let EdgeKind::Pump { curve, .. } = edge.kind else { continue };
-                        (Some(-er.head_loss_m), Some(curve.npsh_required_m))
+                        (point.head_m, (!point.closed).then_some(curve.npsh_required_m), point.closed)
                     }
+                    (None, None) if hyd.reference_fluid.is_none() && er.fluid_state.is_none()
+                        && edge.hydraulic_data.fittings.is_empty() && edge.hydraulic_data.pump_curve.is_none()
+                        && er.minor_loss_head_m.is_none() => {
+                        // Legacy constant-density solve with no additional losses.
+                        let EdgeKind::Pump { curve, .. } = edge.kind else { continue };
+                        (Some(-er.head_loss_m), Some(curve.npsh_required_m), false)
+                    }
+                    (None, None) => (None, None, false),
                 };
                 let meters = |v: Option<f64>| v.map_or_else(|| "—".into(), |v| format!("{v:.2}"));
                 let head_gain = meters(head);
@@ -552,13 +593,14 @@ fn write_hydraulic_section(
                     .map(|v| format!("{v:.2}"))
                     .unwrap_or_else(|| "—".into());
                 let margin_str = er
-                    .npsh_margin_m
+                    .npsh_margin_m.filter(|_| !shut)
                     .map(|v| format!("{v:.2}"))
                     .unwrap_or_else(|| "—".into());
                 let status = match er.npsh_margin_m {
+                    _ if shut => "SHUT",
+                    _ if head.is_none() => "INCOMPLETE",
                     Some(m) if m >= 0.0 => "PASS",
                     Some(_) => "CAVITATION RISK",
-                    None if er.pump.as_ref().is_some_and(|p| p.closed) => "SHUT",
                     None if er.pump.is_some() && eval.require_npsh_positive => "INCOMPLETE",
                     None if er.pump.is_some() => "NOT REQUIRED",
                     None => "—",
@@ -612,7 +654,8 @@ fn write_valve_table(
     if valves.is_empty() {
         return;
     }
-    let _ = writeln!(out, "### Valves");
+    let _ = writeln!(out, "### Valves\n");
+    let _ = writeln!(out, "Signed Δp follows the declared from-to direction and excludes the hydrostatic contribution of the local liquid.");
     let _ = writeln!(out);
     let _ = writeln!(
         out,
@@ -671,8 +714,12 @@ fn write_valve_table(
             ),
             _ => (dash(), dash(), dash()),
         };
-        // A valve without control has no valve result: its drop is the edge's head loss.
-        let dp = kpa(v.map_or(er.head_loss_m * net.fluid.density_kg_m3 * piping_ir::units::GRAVITY, |v| v.dp_pa));
+        // Both valve records report signed pressure, with local lift removed.
+        let dp = v.map(|v| v.dp_pa).or(er.isolation_dp_pa).or_else(|| {
+            // Legacy constant-property result without loss details.
+            (control.is_none() && er.fluid_state.is_none() && er.minor_loss_head_m.is_none())
+                .then(|| piping_ir::units::head_m_to_pa(er.head_loss_m, net.fluid.density_kg_m3))
+        }).map_or_else(dash, kpa);
         let cv = v.and_then(|v| v.equivalent_cv).map_or_else(dash, |c| format!("{c:.1}"));
         let choked = match v.and_then(|v| v.choked) {
             Some(true) => format!(
@@ -2071,6 +2118,52 @@ mod tests {
             .find(|e| e.id == id)
             .and_then(|e| e.name.clone())
             .unwrap_or_else(|| format!("E{id}"))
+    }
+
+    #[test]
+    fn steady_report_uses_solved_liquid_and_separate_equipment_quantities() {
+        let input: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/examples/cooling-water-straight.json"
+        )).unwrap();
+        let mut net: PipingNetwork = serde_json::from_value(input["network"].clone()).unwrap();
+        net.conditions[0].temperature_c = 120.0;
+        for edge in &mut net.edges {
+            if edge.id == 2 {
+                // This fixture replaces the original elbow and its local loss.
+                edge.hydraulic_data.fittings.clear();
+                edge.kind = serde_json::from_value(serde_json::json!({
+                    "kind":"valve","dn":150,"schedule":"40","minor_loss_k":50.0,"open":true
+                })).unwrap();
+            }
+            if edge.id == 2 || edge.id == 7 {
+                edge.hydraulic_data.temperature_c = Some(70.0);
+            }
+        }
+        for model in [false, true] {
+            let constraints = CoupledConstraints {
+                hydraulic_options: Some(piping_hydraulics::HydraulicOptions {
+                    use_fluid_properties: model,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let eval = evaluate_coupled(&net, &constraints).unwrap();
+            let md = render_markdown_report(&net, &eval);
+            let liquid = line_starting(&md, "| Process Fluid |");
+            let local = md.contains("### Local Liquid Properties");
+            assert_eq!(local, model);
+            if model {
+                assert!(liquid.contains("120.00 °C") && liquid.contains("943.207 kg/m³"), "{liquid}");
+                assert!(!liquid.contains("995.165 kg/m³"));
+                assert!(md.contains("| 2 | 70.00 |") && md.contains("| 7 | 70.00 |"));
+            } else {
+                assert!(liquid.contains("constant properties") && liquid.contains("995.165 kg/m³"));
+            }
+            let row = line_starting(&md[md.find("### Valves").unwrap()..], "| 2 |");
+            assert!(row.contains(if model { "| 28.1 |" } else { "| 28.6 |" }), "{row}");
+            let point = line_starting(&md[md.find("### Pump Operating Points").unwrap()..], "| 7 |");
+            assert!(point.contains("| 28.00 |"), "{point}");
+        }
     }
 
     /// The valve table lists each valve with its rating and the status and drop the solver

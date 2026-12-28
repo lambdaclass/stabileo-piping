@@ -164,3 +164,112 @@ test("a worksheet cannot stage against a changed project, and keeps its edits fo
   assert.ok(await apply.isDisabled());
   assert.ok(await batch.isDisabled());
 });
+
+test("a compressor with two end nozzles is an atomic drawing change, independent of exchanger limits", async t => {
+  const {p, original, register, d, cell, batch, stage, apply}=await setup(t);
+  const edit=()=>register.getByRole("button",{name:"Edit",exact:true}).first().click();
+  const shot=async name=>{
+    if(!process.env.COMPRESSOR_SHOTS) return;
+    await p.waitForSelector("#toast-stack .toast",{state:"detached"});
+    await p.waitForTimeout(600);
+    await p.screenshot({path:process.env.COMPRESSOR_SHOTS+"/"+name+".png"});
+  };
+  await batch.click();
+  await paste(cell("N17 Tag"),"K-201\tIN\tcompressor\t1200\t3800\t400\nK-201\tOUT\tcompressor\t1200\t3800\t400");
+  assert.ok(await stage.isDisabled());
+  await paste(cell("N17 Axis"),"0\t0\taxial-\n0\t0\taxial-");
+  assert.match(await d.locator(".es-changes").innerText(),/does not match/);
+  await cell("N46 Direction").fill("axial+");
+  assert.ok(await d.locator("[data-confirm]").isVisible());
+  assert.ok(await stage.isDisabled());
+  for (const id of [17,46]) {
+    await cell("N"+id+" Source").click();
+    await d.locator("[data-clear]").click();
+    assert.equal(await cell("N"+id+" Axis").inputValue(),"0");
+  }
+  assert.ok(await stage.isEnabled());
+  await stage.click();
+  await apply.click();
+  await ready(p);
+  const saved=await save(p);
+  const expected=original.network.plantEquipment.map(({limits,...row},i)=>({
+    ...row,kind:"compressor",tag:"K-201",lengthM:3.8,
+    compressor:{axisDeg:0,stationM:0,direction:i?"axial+":"axial-"},
+  }));
+  assert.deepEqual(saved.network,{...original.network,plantEquipment:expected});
+  assert.deepEqual(saved.evaluation.stress.reactions,original.evaluation.stress.reactions);
+  assert.deepEqual(saved.evaluation.hydraulics.edges,original.evaluation.hydraulics.edges);
+  await p.selectOption("#quick-select","node:17");
+  await p.click("#btn-zoom-selection");
+  await p.selectOption("#quick-select","");
+  await shot("casing");
+  await p.click("#btn-undo");
+  await ready(p);
+  assert.deepEqual((await save(p)).network,original.network);
+  await p.click("#btn-redo");
+  await ready(p);
+  assert.deepEqual((await save(p)).network,saved.network);
+  await p.setInputFiles("#file-upload",{
+    name:"station-compressor.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(saved)),
+  });
+  await p.waitForSelector("#btn-undo:disabled",{state:"attached"});
+  await ready(p);
+  assert.deepEqual((await save(p)).network.plantEquipment,expected);
+  await p.click("#btn-plant-equipment");
+  const [file]=await Promise.all([p.waitForEvent("download"),register.locator("[data-export]").click()]);
+  const stream=await file.createReadStream();
+  let csv="";
+  for await (const chunk of stream) csv+=chunk;
+  assert.match(csv,/Compressor axis/);
+  assert.match(csv,/20.3,5,7/);
+  assert.ok(csv.includes('"axial-"') && csv.includes('"axial+"'));
+  await edit();
+  const f=name=>register.locator('[name="'+name+'"]');
+  assert.equal(await f("kind").inputValue(),"compressor");
+  await shot("nozzles");
+  await register.locator("button[type=submit]").click();
+  assert.ok(await apply.isDisabled());
+  await edit();
+  await f("axis").fill("60");
+  assert.ok(await register.locator("button[type=submit]").isDisabled());
+  await register.locator("[data-axis]").click();
+  assert.equal(await f("axis").inputValue(),"0");
+  await f("kind").selectOption("exchanger");
+  await f("length").fill("3200");
+  await register.locator("button[type=submit]").click();
+  await apply.click();
+  await ready(p);
+  const converted=(await save(p)).network.plantEquipment;
+  assert.ok(converted.every(row=>row.kind==="exchanger" && !row.compressor && !row.limits));
+});
+
+test("individual compressor entries keep the pipe face and clear limits on reorientation", async t=>{
+  const {p,register,apply}=await setup(t,"cooling-water-p101");
+  const f=name=>register.locator('[name="'+name+'"]');
+  await f("terminal").selectOption("18");
+  await f("kind").selectOption("compressor");
+  await f("tag").fill("K-102");
+  await f("direction").selectOption("axial-");
+  await f("station").fill("0");
+  await register.locator("[data-axis]").click();
+  await register.locator("details summary").click();
+  await f("limit-source").fill("Demo 1");
+  await f("limit-fx").fill("10");
+  await register.locator("button[type=submit]").click();
+  await apply.click();
+  await ready(p);
+  const saved=await save(p);
+  assert.equal(saved.network.plantEquipment[0].limits.fx,10);
+  await p.click("#btn-plant-equipment");
+  await register.getByRole("button",{name:"Edit",exact:true}).click();
+  assert.equal(await f("direction").inputValue(),"axial-");
+  await f("direction").selectOption("axial+");
+  assert.equal(await f("limit-source").inputValue(),"");
+  assert.equal(await f("limit-fx").inputValue(),"");
+  await register.locator("[data-axis]").click();
+  assert.equal(await f("axis").inputValue(),"180");
+  await register.locator("button[type=submit]").click();
+  await apply.click();
+  await ready(p);
+  assert.equal((await save(p)).network.plantEquipment[0].limits,undefined);
+});

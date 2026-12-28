@@ -1,3 +1,4 @@
+import { onFileReselection } from "./file-selection.ts";
 import type { StationDynamic } from "./station-dynamic.ts";
 import type { StiffnessReview } from "./station-stiffness.ts";
 import "./station-studies.css";
@@ -409,12 +410,17 @@ export function openStationStudies(
           : k === "flex"
             ? '<label>Load tests <input type="file" accept=".json"></label><button type="button" class="btn" data-template>Example JSON</button>'
             : "";
-    if (k === "flex")
+    if (k === "flex") {
+      onFileReselection(get<HTMLInputElement>('input[type="file"]'), () => {
+        reset();
+        progress.textContent = "Load tests changed. Run the study again.";
+      });
       get("[data-template]").onclick = async () => {
         const { default: sample } = await import("../../docs/examples/industrial-station.stiffness.json");
         if (d.open && kind === "flex")
           download("HX-201-synthetic-stiffness.json", JSON.stringify(sample, null, 2), "application/json");
       };
+    }
   }
   for (const k of Object.keys(names) as Kind[]) el(get("nav"), "button", names[k]).onclick = () => select(k);
   select(kind);

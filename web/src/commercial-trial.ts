@@ -77,7 +77,7 @@ const site = locationLabel;
 function locations(rows: Row[], q: Quantity) {
   const map = new Map<string, Row>();
   for (const row of rows)
-    if (row.quantity === q) {
+    if (row.quantity === q && !row.partialEnds) {
       const id = site(row);
       if (map.has(id)) throw Error("Ambiguous trial location " + id);
       map.set(id, row);
@@ -96,6 +96,7 @@ export function changes(base: Pick<Report, "cases">, trial: Pick<Report, "cases"
     for (const q of new Set([...original.rows, ...c.rows].map((r) => r.quantity))) {
       const a = locations(original.rows, q),
         b = locations(c.rows, q);
+      if (!a.size && !b.size) continue;
       const metric: PeakChange = {
         quantity: q,
         common: 0,

@@ -440,6 +440,8 @@ function runRecord(data: RecordData, h: RecordData, trace: SurgeTrace, run?: Sur
     load_rows: { supports: reactionDifferences(h).length, dampers: damperRows(devices) },
     timeline_samples: (h.timesS as number[]).length,
     ...run,
+    ...(data.liquidBasis ? { liquid_basis: data.liquidBasis } : {}),
+    ...(data.frozenLiquid ? { frozen_liquid: data.frozenLiquid } : {}),
     ...supportRecords(data,h,run?.requested_supports),
     hydraulics: {
       pass: data.pass === true,
@@ -465,6 +467,20 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
   if (typeof util === "number") parts.push(`${(util * 100).toFixed(0)}% of 1.33 × rating`);
   setText(summary, "p", parts.join(" · "));
   out.append(summary);
+  if (data.liquidBasis) {
+    const basis = record(data.liquidBasis);
+    const liquid = record(data.frozenLiquid);
+    const format = (value: unknown, divisor = 1) => Number((Number(value) / divisor).toPrecision(6));
+    const origin = data.frozenLiquid
+      ? `Fixed at ${format(liquid.temperatureC)} °C and ${format(liquid.pressureAbsPa, 1e5)} bar abs`
+      : "Project constants";
+    const wave = basis.waveSpeedMS == null
+      ? `Bulk modulus ${format(basis.fluidBulkModulusPa, 1e9)} GPa`
+      : `Wave speed input ${format(basis.waveSpeedMS)} m/s`;
+    setText(out, "p", [origin, `Density ${format(basis.densityKgM3)} kg/m³`,
+      `Viscosity ${format(basis.dynamicViscosityPaS)} Pa·s`,
+      `Vapor pressure ${format(basis.vaporPressurePa, 1000)} kPa abs`, wave].join(" · "), "surge-liquid");
+  }
 
   const history = record(data.structuralHistory);
   if (Array.isArray(history.timesS) && !stressVerified(history)) {
@@ -1224,11 +1240,13 @@ function renderFlangeDesign(out: HTMLElement, data: RecordData): void {
 
 function renderJoints(out: HTMLElement, data: RecordData): void {
   setText(out, "h3", "Bellows pressure thrust", "surge-subtitle");
-  resultTable(out, ["Joint", "Pressure (bar g)", "Area (cm²)", "Thrust (kN)", "Thrust restrained"],
+  resultTable(out, ["Joint", "Pressure (bar g)", "Area (cm²)", "Thrust (kN)", "Thrust restraint assumed"],
     rows(field(data, "pressureThrusts")).map((joint) => [cell(field(joint, "jointId"), 0), cell(field(joint, "pressurePa"), 2, 1e-5),
       cell(field(joint, "effectiveAreaM2"), 2, 1e4), cell(field(joint, "thrustKn")),
       field(joint, "restrainedByTieRods") === true ? "Yes" : "No"]), [0, 1, 2, 3]);
   const movements = rows(data.movements);
+  if (!movements.length && !rows(field(data, "rodForces")).length)
+    setText(out, "p", "Movement and tie-rod loads were not evaluated. Restraint depends on the selected joint type.", "issue-row warn");
   if (movements.length) {
     setText(out, "h3", "Bellows movements", "surge-subtitle");
     resultTable(out, ["Joint", "Case", "Axial (mm)", "Lateral (mm)", "Angular (mrad)", "Use (%)", "Check"],

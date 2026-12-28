@@ -2,6 +2,8 @@ import { openEquipmentSheet } from "./equipment-sheet-view.ts";
 import { equipmentLoadsCsv, renderEquipmentLoads } from "./plant-equipment-loads.ts";
 import type { PipingNetwork, PipingBundle } from "./types.ts";
 import {
+  compressorDirections,
+  type CompressorLayout,
   equipmentPorts,
   inspectEquipment,
   equipmentCsv,
@@ -27,7 +29,7 @@ export function openPlantEquipment(
   <form>
     <div class="pe-inputs">
     <label>Pipe terminal<select name="terminal"></select></label>
-    <label>Equipment type<select name="kind"><option value="vessel">Vertical vessel</option><option value="exchanger">Horizontal heat exchanger</option></select></label>
+    <label>Equipment type<select name="kind"><option value="vessel">Vertical vessel</option><option value="exchanger">Horizontal heat exchanger</option><option value="compressor">Horizontal compressor</option></select></label>
     <label>Equipment tag<input name="tag" maxlength="48" required></label>
     <label>Nozzle ID<input name="nozzle" maxlength="48" required></label>
     <label>Shell Ø · mm<input name="diameter" type="number" min="100" max="30000" step="any" required></label>
@@ -35,8 +37,21 @@ export function openPlantEquipment(
     <label>Projection · mm<input name="projection" type="number" min="50" max="5000" step="any" required></label>
     <div><button type="submit" class="btn btn-primary">Add to register</button> <button type="button" data-cancel class="btn btn-xs" hidden>Cancel</button></div>
     </div>
+    <fieldset class="pe-compressor" hidden disabled>
+      <legend>Compressor layout · plant axes</legend>
+      <div class="pe-inputs">
+        <label>Casing axis · °<input name="axis" type="number" min="0" step="any" required></label>
+        <label>Nozzle direction<select name="direction" required><option value="">Choose direction</option>
+          ${compressorDirections.map(d=>`<option>${d}</option>`).join("")}</select></label>
+        <label>Station · mm<input name="station" type="number" step="any" required></label>
+        <button type="button" class="btn" data-axis>Get axis from pipe</button>
+      </div>
+      <p>Axis from +X towards +Y, 0° to less than 360°. Left is +Z × axis.
+        Enter the radial station from the casing centre along the axis, or 0 on either flat end.
+        Use Batch edit to convert a shared shell or realign several nozzles together.</p>
+    </fieldset>
     <details><summary>Component limits · optional</summary>
-    <p>Enter absolute limits at the nozzle face in global plant axes, Z up. Leave unknown components blank.</p>
+    <p>Enter absolute limits at the nozzle face in global plant axes, Z up. Leave unknown components blank. Machine-axis limits and combined checks are outside this comparison.</p>
     <label>Source and revision<input name="limit-source" maxlength="160"></label>
     <div class="pe-limits">${loadAxes.map((k) => `<label>${k.toUpperCase()} · ${k[0] === "f" ? "kN" : "kN·m"}<input name="limit-${k}" type="number" step="any" min="0"></label>`).join("")}</div>
     <span data-limit-note></span></details>
@@ -103,6 +118,24 @@ export function openPlantEquipment(
     }
     return true;
   }
+  const casing=get<HTMLFieldSetElement>(".pe-compressor");
+  const align=get("[data-axis]");
+  function syncCasing(){
+    casing.hidden=casing.disabled=field("kind").value!=="compressor";
+    const pipe=ports.get(Number(terminal.value));
+    align.disabled=!pipe || Math.abs(pipe.outward[2])>.5 ||
+      !["axial+","axial-","left","right"].includes(field("direction").value);
+  }
+  align.onclick=()=>{
+    const pipe=ports.get(Number(terminal.value));
+    if (!pipe || align.disabled) return;
+    const [x,y]=pipe.outward;
+    const direction=field("direction").value;
+    const turn=direction==="left" ? 90 : direction==="right" ? -90 : direction==="axial-" ? 180 : 0;
+    const value=(Math.atan2(y,x)*180/Math.PI-turn+360)%360;
+    field("axis").value=String(value);
+    field("axis").dispatchEvent(new Event("input",{bubbles:true}));
+  };
   function spec(): EquipmentSpec {
     const port = ports.get(Number(terminal.value))!;
     const limits: LoadLimits = { source: field("limit-source").value };
@@ -110,16 +143,26 @@ export function openPlantEquipment(
       const f = field("limit-" + k);
       if (f.value || f.validity.badInput) limits[k] = f.valueAsNumber;
     }
+    const previous=rows[edit] as EquipmentSpec|undefined;
+    const metres=(name:string, prior?:number)=>{
+      const mm=field(name).valueAsNumber;
+      return typeof prior==="number" && mm===prior*1000 ? prior : mm/1000;
+    };
     return {
+      ...(field("kind").value==="compressor" ? {compressor:{
+        axisDeg:field("axis").valueAsNumber,
+        direction:field("direction").value as CompressorLayout["direction"],
+        stationM:metres("station",previous?.compressor?.stationM),
+      }} : {}),
       ...(limits.source.trim() || Object.keys(limits).length > 1 ? { limits } : {}),
       nodeId: port.nodeId,
       dn: port.dn,
       kind: field("kind").value as EquipmentSpec["kind"],
       tag: field("tag").value,
       nozzle: field("nozzle").value,
-      diameterM: field("diameter").valueAsNumber / 1000,
-      lengthM: field("length").valueAsNumber / 1000,
-      projectionM: field("projection").valueAsNumber / 1000,
+      diameterM: metres("diameter",previous?.diameterM),
+      lengthM: metres("length",previous?.lengthM),
+      projectionM: metres("projection",previous?.projectionM),
     };
   }
   const sameTag = (a: string, b: string) => a.trim().toUpperCase() === b.trim().toUpperCase();
@@ -137,11 +180,13 @@ export function openPlantEquipment(
         rows.forEach((raw, i) => {
           const row = raw as EquipmentSpec | null;
           if (i === edit || !sameTag(String(row?.tag ?? ""), before.tag)) return;
-          const { limits, ...rest } = row!;
-          const keep = !renamed && rest.kind === item.kind && limits !== undefined;
+          const { limits, compressor, ...rest } = row!;
+          const keep = !renamed && rest.kind === item.kind && limits !== undefined &&
+            compressor?.axisDeg===item.compressor?.axisDeg;
           next[i] = {
             ...rest,
             ...(keep ? { limits } : {}),
+            ...(compressor && item.compressor ? {compressor:{...compressor,axisDeg:item.compressor.axisDeg}} : {}),
             tag: item.tag,
             kind: item.kind,
             diameterM: item.diameterM,
@@ -156,6 +201,7 @@ export function openPlantEquipment(
   }
   const fmt = (pos: number[]) => pos.map((x) => x.toFixed(3)).join(" / ");
   const preview = () => {
+    syncCasing();
     buttons();
     cancel.hidden = !pending;
     submit.disabled = true;
@@ -170,7 +216,9 @@ export function openPlantEquipment(
     const { errors, placed } = inspectEquipment(network, next, ports);
     const item = placed.get(p.nodeId);
     if (!item) {
-      info.textContent = errors.get(index) ?? "Review input.";
+      info.textContent = shared && field("kind").value==="compressor"
+        ? (errors.get(index) ?? "Review input.")+" Cancel this edit and use Batch edit to declare every nozzle."
+        : errors.get(index) ?? "Review input.";
       return;
     }
     submit.disabled = stale;
@@ -191,7 +239,7 @@ export function openPlantEquipment(
           shared +
           " other nozzle" +
           (shared > 1 ? "s" : "") +
-          ". A new tag or type clears their limits."
+          ". A new tag, type or compressor axis clears their limits."
         : "");
   };
   function reset(index = -1, sibling?: EquipmentSpec) {
@@ -213,7 +261,10 @@ export function openPlantEquipment(
     if (row) terminal.value = String(row.nodeId);
     if (terminal.selectedIndex < 0 && terminal.options.length) terminal.selectedIndex = 0;
     const hx = base ? base.kind === "exchanger" : rows.length > 0;
-    field("kind").value = hx ? "exchanger" : "vessel";
+    field("kind").value = base?.kind ?? (hx ? "exchanger" : "vessel");
+    field("axis").value=String(base?.compressor?.axisDeg ?? "");
+    field("station").value=row?.compressor ? String(row.compressor.stationM*1000) : "";
+    field("direction").value=row?.compressor?.direction ?? "";
     const prefix = hx ? "HX-" : "V-";
     let number = hx ? 201 : 101;
     const used = new Set(specs.map((s) => s?.tag.toUpperCase()));
@@ -227,7 +278,7 @@ export function openPlantEquipment(
     field("diameter").value = String(base ? base.diameterM * 1000 : hx ? 900 : 1400);
     field("length").value = String(base ? base.lengthM * 1000 : hx ? 3200 : 1400);
     field("projection").value = String(base ? base.projectionM * 1000 : 350);
-    if (sibling && !row) {
+    if (sibling && !row && !sibling.compressor) {
       // Offer a terminal that already meets the shell, if one exists.
       const fit = [...terminal.options].find((option) => {
         terminal.value = option.value;
@@ -256,7 +307,8 @@ export function openPlantEquipment(
           "N" + item.nodeId + " · DN" + item.dn,
           item.line || "—",
           +(item.diameterM * 1000).toFixed(3) + " × " + +(item.lengthM * 1000).toFixed(3),
-          fmt(item.face),
+          fmt(item.face) + (item.compressor ? "\n" + item.compressor.direction +
+            " · axis " + item.compressor.axisDeg + "° · " + +(item.compressor.stationM*1000).toFixed(3) + " mm" : ""),
         ])
           tr.insertCell().textContent = value;
       else {
@@ -297,8 +349,8 @@ export function openPlantEquipment(
   form.oninput = (event) => {
     if (
       event.target instanceof HTMLElement &&
-      event.target.matches("[name=kind],[name=tag],[name=nozzle],[name=terminal]") &&
-      field("limit-source").value
+      event.target.matches("[name=kind],[name=tag],[name=nozzle],[name=terminal],[name=axis],[name=direction],[name=station]") &&
+      [...form.querySelectorAll<HTMLInputElement>("[name^=limit-]")].some(f=>f.value || f.validity.badInput)
     ) {
       for (const f of form.querySelectorAll<HTMLInputElement>("[name^=limit-]")) f.value = "";
       get<HTMLDetailsElement>("details").open = true;

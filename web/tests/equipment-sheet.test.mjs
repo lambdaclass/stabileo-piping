@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { normalizeBundle } from "../src/types.ts";
-import { equipmentWorksheet } from "../src/equipment-sheet.ts";
+import { equipmentColumns, equipmentWorksheet } from "../src/equipment-sheet.ts";
 
 const network = (name = "industrial-station") =>
   normalizeBundle(JSON.parse(readFileSync(new URL("../../docs/examples/" + name + ".json", import.meta.url)))).network;
@@ -37,7 +37,7 @@ test("reject ragged or clipped pastes and keep the prior draft intact", () => {
   const copy = structuredClone(draft);
   for (const [i, j, text] of [
     [0, 0, "a\tb\nc"], [0, 0, '"name\tquoted"'], [0, 0, "x\u0000x"], [0, 0, ""],
-    [1, 0, "one\ntwo"], [0, 12, "1\t"], [0, -1, "x"], [-1, 0, "x"],
+    [1, 0, "one\ntwo"], [0, equipmentColumns.length-1, "1\t"], [0, -1, "x"], [-1, 0, "x"],
   ]) {
     assert.throws(() => sheet.paste(draft, i, j, text));
     assert.deepEqual(draft, copy);
@@ -92,4 +92,20 @@ test("reject stale or ambiguous connections before exposing editable rows", () =
     edit(n);
     assert.throws(() => equipmentWorksheet(n, n.plantEquipment), String(edit));
   }
+});
+
+test("reorienting a compressor requires review of the original global limits",()=>{
+  const n=network("cooling-water-review");
+  const row={...n.plantEquipment.find(e=>e.nodeId===18),kind:"compressor",
+    compressor:{axisDeg:0,direction:"axial-",stationM:0}, limits:{source:"demo",fx:2}};
+  const sheet=equipmentWorksheet(n,[row]);
+  const axis=equipmentColumns.indexOf("Axis");
+  assert.deepEqual(sheet.review(new Map()).specs,[row]);
+  const change=sheet.paste(new Map(),0,axis,"180\t0\taxial+");
+  assert.deepEqual(sheet.review(change).confirmLimits,[18]);
+  for(const invalid of ["\t0\taxial-","0\t\taxial-","0\t0\t","360\t0\taxial-","0\t0\ttop","0\t5\taxial-"])
+    assert.equal(sheet.review(sheet.paste(new Map(),0,axis,invalid)).specs,undefined);
+  assert.equal(sheet.review(sheet.paste(new Map(),0,2,"vessel")).specs,undefined);
+  const clear=sheet.paste(sheet.paste(new Map(),0,2,"vessel"),0,axis,"\t\t");
+  assert.equal(sheet.review(clear).specs[0].compressor,undefined);
 });

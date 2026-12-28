@@ -29,7 +29,7 @@ export function tapSites(net: PipingNetwork, catalog?: VisualCatalog) {
     if (
       bendNode != null ||
       k.kind !== "pipe" ||
-      locked.has(edge.id) || net.stressData?.inlineComponents?.[edge.id] ||
+      edge.strainer || locked.has(edge.id) || net.stressData?.inlineComponents?.[edge.id] ||
       edge.hydraulicData?.fittings?.length ||
       edge.hydraulicData?.pumpCurve
     )
@@ -69,7 +69,7 @@ export function stageTaps(source: PipingNetwork, sites: Map<number, TapSite>, ta
     const site = sites.get(tap.edge);
     const index = net.edges.findIndex((e) => e.id === tap.edge);
     const edge = net.edges[index];
-    if (!site || edge?.kind.kind !== "pipe") throw Error("No safe tie-in on E" + tap.edge + ".");
+    if (!site || edge?.kind.kind !== "pipe" || edge.strainer || edge.hydraulicData?.fittings?.length || edge.hydraulicData?.pumpCurve) throw Error("No safe tie-in on E" + tap.edge + ".");
     if (!Number.isFinite(tap.at) || tap.at < site.min || tap.at > site.max)
       throw Error("E" + tap.edge + " needs " + site.min + " to " + site.max + " m from N" + site.from + ".");
     const position = site.position(tap.at);
@@ -97,8 +97,8 @@ export function stageTaps(source: PipingNetwork, sites: Map<number, TapSite>, ta
     net.edges.splice(
       index,
       1,
-      { ...edge, to: nextNode, kind: near },
-      { ...edge, id: nextEdge, from: nextNode, kind: far, name },
+      { ...structuredClone(edge), to: nextNode, kind: near },
+      { ...structuredClone(edge), id: nextEdge, from: nextNode, kind: far, name },
     );
     return nextNode;
   });

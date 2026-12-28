@@ -1,3 +1,4 @@
+import { available, bindPins, commandId, type WorkbenchAction } from "./pinned-commands.ts";
 export type Action = [label: string, run: () => void, hint?: string];
 
 const el = (id: string) => document.getElementById(id)!;
@@ -43,7 +44,7 @@ export function bindWorkbenchTools() {
   const query = el("command-query") as HTMLInputElement;
   const list = el("command-list");
   const control = (id: string) => el(id) as HTMLButtonElement;
-  const actions: [string, HTMLButtonElement, string][] = [
+  const actions: WorkbenchAction[] = [
     ["Fit piping", control("project-fit"), "Camera"],
     ["Zoom to selection", control("btn-zoom-selection"), "Camera"],
     ["Focus drawing", control("toggle-focus"), "Z"],
@@ -63,39 +64,51 @@ export function bindWorkbenchTools() {
     actions.push([button.textContent!.trim() || button.title, button,group]);
   }
   let active = 0;
+  let visible: WorkbenchAction[] = [];
+  const pins = bindPins(actions, target => filter(target));
   const highlight = () => {
+    pins.select(visible[active]?.[1]);
     Array.from(list.children).forEach((row,i) => row.setAttribute("aria-selected", String(active===i)));
     if (list.children[active]) {
       query.setAttribute("aria-activedescendant",list.children[active].id);
       list.children[active].scrollIntoView({block:"nearest"});
     } else query.removeAttribute("aria-activedescendant");
   };
-  const filter = () => {
+  const filter = (keep?: HTMLButtonElement) => {
     list.replaceChildren();
     const tokens = query.value.trim().toLowerCase().split(/\s+/);
-    for (const [label, target, hint] of actions) {
+    visible = [];
+    for (const [label, target, hint] of pins.ordered()) {
       if (!tokens.every(t => (label+" "+hint).toLowerCase().includes(t))) continue;
       const row = document.createElement("button");
+      row.dataset.command = commandId(target);
+      visible.push([label,target,hint]);
       row.id = "command-option-"+list.children.length;
       row.setAttribute("role","option");
       row.tabIndex = -1;
       row.textContent = label;
       const small = document.createElement("small");
-      row.disabled = target.disabled;
+      row.disabled = !available(target);
       small.textContent = row.disabled ? "Unavailable" : hint;
       row.append(small);
-      row.onclick = () => { if (!target.disabled) { dialog.close(); target.click(); } };
+      row.onclick = () => { if (available(target)) { dialog.close(); target.click(); } };
       list.append(row);
     }
     if (!list.children.length) list.textContent = "No commands found";
-    active = 0;
+    // Exact labels win over substrings, e.g. Iso before Isolate.
+    const match = query.value.trim().toLowerCase();
+    active = Math.max(0,visible.findIndex(([label,target])=>keep ? target===keep : label.toLowerCase()===match));
+    pins.sync();
     highlight();
   };
-  query.oninput = filter;
+  query.oninput = () => { el("pin-status").textContent = ""; filter(); };
   query.onkeydown = event => {
     if (event.key === "Escape") { event.preventDefault(); dialog.close(); return; }
     if (!list.children.length) return;
-    if (event.key === "Enter") (list.children[active] as HTMLButtonElement).click();
+    if (event.altKey && event.key === "Enter") pins.change(0);
+    else if (event.altKey && event.key === "ArrowUp") pins.change(-1);
+    else if (event.altKey && event.key === "ArrowDown") pins.change(1);
+    else if (event.key === "Enter") (list.children[active] as HTMLButtonElement).click();
     else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       active = (active + (event.key === "ArrowDown" ? 1 : -1) + list.children.length) % list.children.length;
       highlight();
@@ -104,6 +117,7 @@ export function bindWorkbenchTools() {
   };
   el("open-commands").onclick = () => {
     dialog.showModal();
+    el("pin-status").textContent = "";
     query.value = "";
     query.focus();
     filter();

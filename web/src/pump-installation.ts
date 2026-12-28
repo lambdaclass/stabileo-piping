@@ -1,4 +1,5 @@
 import { STANDARD_DNS, type PipingNetwork, type Vec3 } from "./types.ts";
+import { splitCaseIssue } from "./split-case.ts";
 import { declaredVertical } from "./vertical-model.ts";
 import { pumpDeclaration } from "./pump-declaration.ts";
 import "./pump-installation.css";
@@ -32,6 +33,10 @@ export function editPumpInstallation(net: PipingNetwork, id: number,
         <label>Centre position<select name="centre"><option value="infer">Automatic from piping</option><option value="explicit">Enter coordinates in m</option></select></label>
         <div class="pi-grid pi-centre"></div>
       </div>
+    </section>
+    <section>
+      <label class="pi-check"><input type="checkbox" name="splitCase"> Double suction · horizontal split casing</label>
+      <p>Drawing only. One suction and one discharge on opposite sides. Loads, nozzle sizes and the pump curve stay unchanged.</p>
     </section>
     <section class="pi-declaration">
       <label class="pi-check"><input type="checkbox" name="remember"> Store vertical in-line equipment details in this project</label>
@@ -79,6 +84,8 @@ export function editPumpInstallation(net: PipingNetwork, id: number,
   if (mode === "other") axis.add(new Option("Existing axis · review required", mode));
   axis.value = mode;
   centre.value = old?.centerM ? "explicit" : "infer";
+  const splitCase = field("splitCase");
+  splitCase.checked = edge.pumpDrawing === "doubleSuction";
   const remember = field("remember");
   remember.checked = !!declaration;
   choice("family").value = declaration?.family ?? "";
@@ -120,6 +127,10 @@ export function editPumpInstallation(net: PipingNetwork, id: number,
     }
     if (centre.value === "infer") delete geometry.centerM;
     else geometry.centerM = coordinates("Centre",3) as Vec3;
+    if (splitCase.checked) {
+      const problem = splitCaseIssue(net, edge, geometry);
+      if (problem) throw Error(problem);
+    }
     if (remember.checked && !isVertical) throw Error("Clear the vertical equipment details before changing shaft orientation.");
     if (remember.checked && (!choice("family").value || !choice("mounting").value || !field("steel").checked))
       throw Error("Choose family and support arrangement, then confirm the casing material.");
@@ -135,7 +146,8 @@ export function editPumpInstallation(net: PipingNetwork, id: number,
     try {
       const pending = read();
       const [s,d] = pending.sizes;
-      const changed = JSON.stringify(pending.geometry) !== JSON.stringify(old ?? {}) ||
+      const changed = splitCase.checked !== (edge.pumpDrawing === "doubleSuction") ||
+        JSON.stringify(pending.geometry) !== JSON.stringify(old ?? {}) ||
         JSON.stringify(pending.updated) !== JSON.stringify(declaration) || s !== original.suctionDn || d !== original.dischargeDn;
       commit.disabled = !changed;
       message.textContent = "";
@@ -157,6 +169,7 @@ export function editPumpInstallation(net: PipingNetwork, id: number,
     if (s === undefined) delete pump.kind.suctionDn; else pump.kind.suctionDn = s;
     if (d === undefined) delete pump.kind.dischargeDn; else pump.kind.dischargeDn = d;
     if (data.updated) pump.verticalPump = data.updated; else delete pump.verticalPump;
+    if (splitCase.checked) pump.pumpDrawing = "doubleSuction"; else delete pump.pumpDrawing;
     const stress = next.stressData ??= {};
     const pumps = (stress.pumps ??= {}) as Record<number, Geometry>;
     if (Object.keys(data.geometry).length) pumps[id] = data.geometry;

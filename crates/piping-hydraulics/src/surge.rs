@@ -205,6 +205,9 @@ fn default_exponent() -> f64 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SurgeOptions {
+    /// Ask the command to evaluate one uniform state before the initial solve.
+    /// The low-level MOC routines always require a constant liquid network.
+    pub freeze_liquid: bool,
     /// Simulated time, s. Default: event end plus three series wave periods `4·ΣL/a`.
     pub duration_s: Option<f64>,
     pub fluid_bulk_modulus_pa: f64,
@@ -495,6 +498,7 @@ impl Default for SurgeOptions {
     fn default() -> Self {
         Self {
             duration_s: None,
+            freeze_liquid: false,
             fluid_bulk_modulus_pa: WATER_BULK_MODULUS_PA,
             restraint: PipeRestraint::default(),
             demand_model: DemandModel::default(),
@@ -1178,6 +1182,12 @@ fn analyze_surge_impl(
 ) -> Result<SurgeResult, String> {
     validate_options(opts)?;
     net.stress_data.validate_corrosion_allowances()?;
+    if !net.fluid.vapor_pressure_pa.is_finite() || net.fluid.vapor_pressure_pa < 0.0 {
+        return Err("Water hammer requires a nonnegative absolute vapor pressure in Pa.".into());
+    }
+    if net.fluid.property_model.is_some() {
+        return Err("Water hammer requires a constant liquid. Freeze the uniform operating state before the initial solve.".into());
+    }
     if steady.edges.iter().any(|edge| edge.fluid_state.is_some())
         || net.edges.iter().any(|edge| edge.hydraulic_data.pump_curve.is_some()
             || !edge.hydraulic_data.fittings.is_empty())

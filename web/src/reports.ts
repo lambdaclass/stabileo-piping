@@ -1,3 +1,4 @@
+import type { LinkReview, SupportLinks } from "./support-links.ts";
 import { designSummary } from "./design-check.ts";
 /**
  * CAESAR-style output reports as plain table models, rendered to HTML, CSV or a printable page.
@@ -89,6 +90,8 @@ export interface SupportSheets {
   /** Stabileo export of each sheet (same order), when a placement or a structural model is set. */
   exports?: StabileoExport[];
   exportStatus?: string;
+  links?: SupportLinks;
+  linkReview?: LinkReview;
 }
 
 const SUPPORT_TYPE_LABEL: Record<string, string> = {
@@ -249,6 +252,29 @@ function stabileoTargetDistance(t: StabileoTarget): string {
     case "unmatched": return t.nearestM === undefined ? "—" : `nearest geometry ${(t.nearestM * 1e3).toFixed(1)}`;
     default: return "—";
   }
+}
+
+function linkTable(review:LinkReview):ReportTable {
+  const destination = (seat?:StabileoExport["supports"][number]) => {
+    if (!seat) return "—";
+    const offset = stabileoTargetDistance(seat.target);
+    return stabileoTargetText(seat.target) + (offset === "—" ? "" : " · " + offset + " mm");
+  };
+  return {
+    title: "Support link comparison",
+    caption: review.message,
+    columns: ["Condition","Support","Saved destination","Current destination","Pipe ΔXYZ (mm)","Review"],
+    numeric: [],
+    rows: review.rows.map(({conditionId,nodeId,before,after,reasons})=>{
+      const delta = before && after ? after.plantPositionM.map((x,i)=>
+        Number(((x-before.plantPositionM[i])*1000).toPrecision(6))).join(", ") : "—";
+      const name = (s: typeof before) => s ? s.tag + " (" + s.supportType + ")" : "—";
+      const identity = before && after && name(before) !== name(after) ? " · " + name(before) + " → " + name(after) : "";
+      return [c(conditionId), c("N"+nodeId+identity), c(destination(before)), c(destination(after)),
+        c(delta), c(reasons.join(" · "),{tone:"warn"})];
+    }),
+    empty:review.held ? "Review the saved comparison and placement." : "No changes to support links.",
+  };
 }
 
 function stabileoExportTable(sheet: SupportLoadSheet, e: StabileoExport): ReportTable {
@@ -433,7 +459,8 @@ function reportTables(
         : supportSheets?.envelopeStatus
           ? [{ title: "Support load envelope", columns: ["Status"], numeric: [], rows: [], empty: supportSheets.envelopeStatus }]
           : [];
-      return verticalSeatTable(sheets, u).concat(envelope, sheets.flatMap((sheet, i) => {
+      const links = supportSheets?.linkReview ? [linkTable(supportSheets.linkReview)] : [];
+      return links.concat(verticalSeatTable(sheets, u), envelope, sheets.flatMap((sheet, i) => {
         const tables = supportSheetTables(sheet, u);
         const e = supportSheets?.exports?.[i];
         if (e) tables.push(stabileoExportTable(sheet, e));

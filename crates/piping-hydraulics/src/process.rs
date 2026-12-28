@@ -20,7 +20,7 @@ pub struct EdgeFluidState {
 /// Each edge uses its bulk density for pressure losses and hydrostatic lift.
 pub(crate) struct FluidField<'a> {
     model: Option<&'a FluidModel>,
-    reference_state: Option<EdgeFluidState>,
+    pub(crate) reference_state: Option<EdgeFluidState>,
     pub reference: FluidProperties,
 }
 
@@ -114,6 +114,44 @@ impl<'a> FluidField<'a> {
             properties: evaluated.properties,
         }))
     }
+}
+
+/// Prepare a private constant-state network for the whole transient, including
+/// the initial flow, modal masses and stress checks. Never average edge states.
+pub fn freeze_surge_liquid(
+    net: &PipingNetwork,
+    opts: &HydraulicOptions,
+) -> Result<(PipingNetwork, EdgeFluidState), String> {
+    let mut warnings = Vec::new();
+    let field = FluidField::new(net, opts, &mut warnings)?;
+    let state = field.reference_state.ok_or(
+        "Freezing the liquid requires a fluid property model and hydraulicOptions.useFluidProperties=true.",
+    )?;
+    for id in opts.edge_temperatures_c.keys() {
+        if !net.edges.iter().any(|edge| edge.id == *id) {
+            return Err(format!("Unknown edge E{id} in the liquid temperature field."));
+        }
+    }
+    for edge in &net.edges {
+        let local = field.at_edge(edge, opts.edge_temperatures_c.get(&edge.id).copied(), &mut warnings)?;
+        if local != Some(state) {
+            return Err(format!(
+                "Water hammer requires a uniform liquid state. Check the hydraulic temperature and absolute pressure on E{} against the operating condition.",
+                edge.id
+            ));
+        }
+    }
+    if let Some(first) = warnings.first() {
+        return Err(format!("Cannot freeze a liquid with property warnings. {first}"));
+    }
+    let mut frozen = net.clone();
+    let props = state.properties;
+    frozen.fluid.property_model = None;
+    frozen.fluid.density_kg_m3 = props.density_kg_m3;
+    frozen.fluid.dynamic_viscosity_pa_s = props.dynamic_viscosity_pa_s;
+    frozen.fluid.vapor_pressure_pa = props.vapor_pressure_pa;
+    frozen.fluid.specific_heat_j_kg_k = props.specific_heat_j_kg_k;
+    Ok((frozen, state))
 }
 
 #[derive(Debug, Clone, Copy)]

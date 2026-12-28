@@ -1,3 +1,4 @@
+import { restoreStrainers } from "./strainer.ts";
 import { restorePumpDeclarations } from "./pump-declaration.ts";
 import { readPlans } from "./line-plan.ts";
 import { pipingClassRules } from "./piping-class.ts";
@@ -62,6 +63,7 @@ export function restoreLineSpecs(source: unknown, target: PipingNetwork) {
   const input = (source as Partial<PipingNetwork> | null)?.edges;
   if (!Array.isArray(input)) return;
   restorePumpDeclarations(input, target);
+  restoreStrainers(input, target);
   if (!input.some((e) => e?.lineSpec != null)) return;
   const byId = new Map(input.map((e) => [e.id, e]));
   if (byId.size !== input.length) throw Error("Duplicate run IDs in the line list.");

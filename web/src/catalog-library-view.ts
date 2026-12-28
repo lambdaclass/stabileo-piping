@@ -96,7 +96,7 @@ export function openLibrary(net:PipingNetwork,selected:number|undefined,current:
     const next={...t,mm:{...t.mm}};
     for(const key of fields) next[key]=input(key).value.trim();
     for(const key of Object.keys(next.mm)) next.mm[key]=input(key).valueAsNumber;
-    if(t.family==="uBolt") next.dn=input("dn").valueAsNumber;
+    if(t.dn!==undefined) next.dn=input("dn").valueAsNumber;
     if(next.dn!==t.dn || Object.keys(next.mm).some(k=>next.mm[k]!==t.mm[k])) next.modified=true;
     return validateComponent(next);
   }
@@ -121,7 +121,7 @@ export function openLibrary(net:PipingNetwork,selected:number|undefined,current:
       const next=draft();
       status.textContent=next.modified?"Edited dimensions":"Declared dimensions";
       if(next.url){link.href=next.url; link.hidden=false;}
-      const angle=next.family==="uBolt"?0:input("angle").valueAsNumber;
+      const angle=next.dn!==undefined?0:input("angle").valueAsNumber;
       const sample=libraryAssignment(next,0,"preview",angle,next.family==="gauge"?input("extension").valueAsNumber:0);
       renderer?.draw(sample);
       if(rebuild) {
@@ -137,7 +137,10 @@ export function openLibrary(net:PipingNetwork,selected:number|undefined,current:
         if(!nodes.selectedOptions.length && selected!==undefined) nodes.value=String(selected);
       }
       count();
-      if(!nodes.length) message("No compatible nodes. Check support, orientation, DN and bare OD.");
+      if(!nodes.length) message(next.family==="pipeShoe"
+        ? "No matching rest. Check both bare horizontal runs, DN, outside diameter and available length."
+        : next.family==="splitClamp" || next.family==="fourBoltClamp" ? "Select an anchor between bare horizontal pipes. Check DN, outside diameter and available width."
+        : "No compatible nodes. Check support, orientation, DN and bare OD.");
     } catch(e) { renderer?.clear(); submit.disabled=true; message(e); }
   }
   function choose() {
@@ -161,16 +164,19 @@ export function openLibrary(net:PipingNetwork,selected:number|undefined,current:
       mm.append(dims);
     }
     const same=group==="assigned";
-    input("prefix").value=same?existing!.tag.replace(/-\d+$/,""):({gauge:"PG",uBolt:"UB",trunnion:"TR",transmitter:"PT"})[t.family];
+    input("prefix").value=same?existing!.tag.replace(/-\d+$/,""):({gauge:"PG",uBolt:"UB",pipeShoe:"SH",splitClamp:"CL",fourBoltClamp:"CL",trunnion:"TR",transmitter:"PT"})[t.family];
     input("extension").parentElement!.hidden=input("extension").disabled=t.family!=="gauge";
-    input("angle").parentElement!.hidden=input("angle").disabled=t.family==="uBolt";
+    input("angle").parentElement!.hidden=input("angle").disabled=t.dn!==undefined;
     input("extension").value=String(same?existing!.extensionMm:150);
     input("angle").value=String(same?existing!.rotationDeg:0);
     button("delete").disabled=group!=="local";
-    d.querySelector("[data-family]")!.textContent=({gauge:"Radial pressure gauge",uBolt:"Inverted U-bolt",trunnion:"Trunnion with base",transmitter:"Transmitter · STL"})[t.family];
+    const clampNote="Bare horizontal anchors only. Reach runs from the outer band to the bolt axis. Visual fasteners only. Confirm capacity and attachment to steel.";
+    d.querySelector("[data-family]")!.textContent=({gauge:"Radial pressure gauge",uBolt:"Inverted U-bolt",pipeShoe:"Sliding shoe · welded web",splitClamp:"Split clamp · two bolts",fourBoltClamp:"Split clamp · four bolts",trunnion:"Trunnion with base",transmitter:"Transmitter · STL"})[t.family];
     d.querySelector("[data-note]")!.textContent=({
       gauge:"Lower mount. The extension is a project offset. Stem and dial details are schematic. Case and stem screened separately.",
       uBolt:"Bare rod, no nuts. Auto-aligned to a horizontal pipe at a support. The review box includes the opening.",
+      splitClamp:clampNote, fourBoltClamp:clampNote,
+      pipeShoe:"H runs from the bare pipe underside to the sliding face. Full-length web with continuous fillets on both sides at pad and base. Confirm pad attachment and capacity separately.",
       trunnion:"From support node down to plate. The review checks the cylindrical post and rectangular base separately.",
       transmitter:"Binary STL in mm, local Z up, origin at node. Review uses the rotated bounding box. Enter maker and source before saving."
     })[t.family];

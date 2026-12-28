@@ -107,6 +107,26 @@ Se admite el formato de texto `stabileo-model 1` con modo `3d` o `pro` y ejes po
 
 El cálculo de una sola pasada exige un residuo relativo de hasta 10⁻⁶ y comprueba por separado cada componente del equilibrio global de cargas y reacciones hasta 10⁻⁶ kN o kN·m. Los momentos respecto del origen del rack incluyen el producto vectorial de posición por fuerza. Una falla en cualquier caso invalida la corrida completa.
 
+## Elegir el destino de cada apoyo
+
+En **Deliverables → Support load sheet**, cargá el modelo estructural y revisá la transformación y **Tol (mm)**. El valor inicial es 5 mm. Primero se buscan nodos dentro de la tolerancia, incluido el límite. Si hay exactamente uno, tiene prioridad sobre las barras. Si no hay nodos, el programa busca una única barra recta de tipo *frame* cuyo eje esté en tolerancia y cuya proyección quede en el interior. Las barras de celosía, curvas o con desplazamiento de extremos quedan fuera de esa búsqueda.
+
+Si hay dos o más candidatos del mismo nivel, el aviso identifica el apoyo, hasta cinco candidatos y la tolerancia. La exportación estructural se detiene incluso si uno está algo más cerca. Revisá los ejes, la posición y la conexión real del asiento. Dos barras que se cruzan pueden requerir un nodo de unión explícito en la estructura. La hoja JSON de planta sigue disponible con sus cargas originales.
+
+Un apoyo sin destino se sigue exportando en un nodo suelto con aviso. Un nodo existente sin barras conectadas también genera un aviso. En ambos casos comprobá el camino de cargas antes de usar el modelo. El emparejamiento geométrico por sí solo no demuestra que el apoyo transmita la carga.
+
+## Comparar vínculos entre revisiones
+
+1. Abrí el ejemplo [de cuatro apoyos](examples/rack-braced.json). En **Deliverables → Support load sheet** cargá el [pórtico arriostrado](../experimental/structure-exchange/braced.stabileo.txt). Confirmá las unidades de la colocación y la tolerancia.
+2. Pulsá **Save links**. El programa descarga un JSON separado y deja activa la comparación en esa pestaña. Guardalo con la revisión de partida. Incluye etiquetas y coordenadas del proyecto, por lo que requiere el mismo cuidado que los planos. Omite el código de la estructura, los vectores de carga y los nombres de archivo.
+3. Al abrir otra revisión, cargá nuevamente la estructura. Usá **Compare links…** y elegí el JSON guardado. El informe compara por condición y número de nodo de tubería. Una fila cambiada muestra los dos destinos, el cambio de posición en ejes de planta (actual menos anterior, mm) y los motivos. Revisá también el CSV o la ventana separada.
+4. Probá mover N2 desde X = 12,5 m hasta 12,501 m. El nodo estructural sigue siendo 102 y el desplazamiento es de 1 mm. La comparación retiene la descarga estructural aunque la distancia siga dentro de los 5 mm de tolerancia. La hoja JSON con las cargas en ejes de planta sigue disponible.
+5. Revisá las discrepancias y corregí la colocación o la geometría cuando corresponda. **Clear comparison** retira la referencia de la pestaña. Para registrar una revisión distinta, usá **Save links** después de esa revisión. Una ambigüedad en el modelo actual sigue bloqueando la exportación aunque se retire la comparación.
+
+El registro `piping-support-links/v1` incluye una huella SHA-256 del texto estructural completo. Hasta un cambio de comentario requiere revisión. Se comparan los valores de la geometría sin redondear, incluidos origen, giro, traslación, tolerancia, tipo de apoyo y estación sobre la barra. Un cambio de orden de las filas por sí solo se ignora. La huella adicional de los campos del registro sirve para detectar alteraciones accidentales. Cualquier persona con acceso de escritura puede generar otra huella.
+
+El JSON es una referencia geométrica opcional. Al abrir otro proyecto o recargar la página hay que volver a elegirlo. Nunca asigna destinos al motor. Los vínculos sin cambios pueden incluir apoyos que sigan sueltos y las cargas pueden haber cambiado. La conectividad física, las combinaciones y la capacidad del pórtico se verifican por separado.
+
 ## Intercambio externo en el workbench
 
 1. Abrí una red resuelta, elegí **Deliverables → Support load sheet** y cargá el destino en **Structural model…**. Verificá la ubicación, la rotación y la tolerancia. El modelo visual de referencia puede ser distinto del destino de cargas.

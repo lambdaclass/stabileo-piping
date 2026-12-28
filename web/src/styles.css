@@ -1103,6 +1103,21 @@ textarea:focus {
   min-width: 0;
 }
 
+#mcp-review {
+  border: 1px solid var(--accent-border);
+  background: var(--bg-inspector);
+  border-radius: 8px;
+  padding: 10px 12px;
+  color: var(--text);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+#mcp-review strong { display: block; font-size: 13px; }
+#mcp-review[data-state="hold"] { border-left: 3px solid #cc7814; }
+#mcp-review [role="status"] { white-space: pre-line; }
+#mcp-review .btn { margin-top: 8px; }
+
 /* Drag & Drop Overlay */
 .drop-overlay {
   position: fixed;
@@ -1835,7 +1850,7 @@ kbd { display: inline-block; min-width: 16px; padding: 0 4px; border: 1px solid 
 /* Reports */
 .report-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 8px; }
 .field-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); font-weight: 600; }
-.report-actions { display: inline-flex; gap: 6px; margin-left: auto; }
+.report-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .stabileo-placement .input-compact { width: 64px; padding: 3px 6px; font-size: 11.5px; }
 .stabileo-placement[hidden] { display: none; }
 .report-body { display: grid; gap: 12px; }
@@ -2217,3 +2232,16 @@ dialog.modal-card:not([open]) { display: none; }
 #pump-install .review[role=status] { border-color:var(--warn); color:#874000; background:#fff3df; }
 .nm-legs-table input[data-rest] { width:15px; display:block; margin:auto; accent-color:#007e76; }
 .nm-legs-table input[data-rest][aria-invalid=true] { outline:2px solid var(--fail); }
+
+
+.surge-liquid {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 9px 12px;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  font-size: 12px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+.surge-liquid .field-check { margin: 4px 0; }

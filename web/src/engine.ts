@@ -1,3 +1,4 @@
+import { checkSupportComparison, supportHistories } from "./surge-support.ts";
 import { checkRecord, holdUnlinked } from "./calculation-record.ts";
 import { calculationNetwork } from "./pump-declaration.ts";
 import { verifyStopRates, verifySheetRates } from "./line-stop-input.ts";
@@ -8,7 +9,9 @@ import { parseOccasional } from "./load-cases.ts";
 import initWasm, * as wasmApi from "./wasm/piping_wasm.js";
 import {
   DEFAULT_CONSTRAINTS,
+  checkPendingBranches,
   normalizeBundle,
+  readProjectBundle,
   SAMPLE_PUMP_TO_VESSEL_BUNDLE,
   type CoupledConstraints,
   type EdgeKind,
@@ -243,12 +246,17 @@ function toImportWireText(content: string): string {
     return hydraulic && typeof hydraulic === "object" &&
       ("demandM3S" in hydraulic || "totalHeadM" in hydraulic || "levelM" in hydraulic);
   })) {
+    const wrapped = (bundle as {data?: {network?:unknown}} | null)?.data;
+    if (!bundle?.network && wrapped?.network) {
+      const wire = calculationNetwork(wrapped.network);
+      return wire === wrapped.network ? content : JSON.stringify({...bundle, data:{...wrapped, network:wire}});
+    }
     const net = bundle?.network ?? bundle;
     const wire = calculationNetwork(net);
     if (wire === net) return content;
     return JSON.stringify(bundle?.network ? {...bundle, network: wire} : wire);
   }
-  return JSON.stringify({ network: toWasmNetwork(normalizeBundle(bundle).network) });
+  return JSON.stringify({ network: toWasmNetwork(readProjectBundle(bundle).network) });
 }
 
 export interface SupportChange {
@@ -364,7 +372,7 @@ export type CommandRequest =
       rates: { kind: "mass"; liquidKgS: number; gasKgS: number };
       fluid: Record<string, unknown>; options: { model: string } }
   | { command: "sizeExpansionLoop"; edgeId: number; side: Vec3 }
-  | { command: "evaluateExpansionJoints"; specs: {
+  | { command: "evaluateExpansionJoints"; caseId: string; pressurePa: number; specs: {
       id: number; nodeI: number; nodeJ: number; kind: string; effectiveAreaM2: number;
       kAxialKnM: number; kLateralKnM: number; kAngularKnmRad: number;
     }[] };
@@ -473,6 +481,7 @@ export class PipingEngine {
     const bundle = normalizeBundle(data);
     bundle.solvedBy = {engine:this.version, kind:"evaluate", constraints:JSON.parse(consJson)};
     verifyStopRates(network,bundle.network);
+    checkPendingBranches(network,bundle.network);
     restoreLineSpecs(network, bundle.network);
     this.lastSolveMs = performance.now() - t0;
     return { bundle, solveMs: this.lastSolveMs };
@@ -488,8 +497,12 @@ export class PipingEngine {
         throw new Error("This file has no saved results. Open it with the live WASM engine to calculate them.");
       }
       const linked = await checkRecord(parsed as Record<string, unknown>);
-      const bundle = normalizeBundle(parsed);
+      const bundle = readProjectBundle(parsed);
       if (linked) {
+        for (const id of Object.keys(bundle.network.stressData?.pendingBranchSifs ?? {})) {
+          if (!bundle.evaluation.stress.unverifiedSifNodes.includes(Number(id)))
+            throw Error("Saved results omit the pending branch SIF at N" + id + ". Recalculate with the live engine.");
+        }
         const source = (parsed as PipingBundle).solvedBy;
         // Older searches could save an intact result with constant properties
         // even when the project specified a temperature-dependent model.
@@ -525,7 +538,8 @@ export class PipingEngine {
     const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
     const initial = normalizeBundle(raw);
     verifyStopRates(input?.network ?? input,initial.network);
-    restoreLineSpecs(input?.network ?? input, initial.network);
+    checkPendingBranches(input?.network ?? input?.data?.network ?? input,initial.network);
+    restoreLineSpecs(input?.network ?? input?.data?.network ?? input, initial.network);
     let bundle = initial;
     if (!review) {
       const applied = rec.workbenchHydraulics as CoupledConstraints["hydraulicOptions"];
@@ -584,6 +598,7 @@ export class PipingEngine {
     const bundle = normalizeBundle(evalRaw);
     bundle.solvedBy = {engine:this.version, kind:"evaluate", constraints:structuredClone(cons)};
     verifyStopRates(network,bundle.network);
+    checkPendingBranches(network,bundle.network);
     restoreLineSpecs(network, bundle.network);
     this.lastSolveMs = performance.now() - t0;
     return {
@@ -615,6 +630,7 @@ export class PipingEngine {
     );
     const bundle = normalizeBundle(evalRaw);
     bundle.solvedBy = {engine:this.version, kind:"evaluate", constraints:structuredClone(cons)};
+    checkPendingBranches(network, bundle.network);
     restoreSupportLines(network, bundle.network);
     this.lastSolveMs = performance.now() - t0;
     return { bundle, addedSupports, solveMs: this.lastSolveMs };
@@ -642,6 +658,7 @@ export class PipingEngine {
     );
     const bundle = normalizeBundle(evalRaw);
     bundle.solvedBy = {engine:this.version, kind:"evaluate", constraints:structuredClone(cons)};
+    checkPendingBranches(network, bundle.network);
     restoreSupportLines(network, bundle.network);
     this.lastSolveMs = performance.now() - t0;
     return {
@@ -671,6 +688,7 @@ export class PipingEngine {
     );
     const bundle = normalizeBundle(evalRaw);
     bundle.solvedBy = {engine:this.version, kind:"evaluate", constraints:structuredClone(cons)};
+    checkPendingBranches(network, bundle.network);
     restoreSupportLines(network, bundle.network);
     this.lastSolveMs = performance.now() - t0;
     return {
@@ -711,6 +729,7 @@ export class PipingEngine {
     const bundle = normalizeBundle(evalRaw);
     bundle.solvedBy = {engine:this.version, kind:"evaluate", constraints:structuredClone(cons)};
     verifyStopRates(network,bundle.network);
+    checkPendingBranches(network,bundle.network);
     restoreLineSpecs(network, bundle.network);
     restoreLoopLine(network, bundle.network, edgeId);
     this.lastSolveMs = performance.now() - t0;
@@ -868,7 +887,24 @@ export class PipingEngine {
     stress?: { dynamicLoadFactor?: number; conditionIndex?: number; computeDlf?: boolean; damping?: number; modes?: number;
       timeHistory?: boolean; recordProbeMotion?: boolean; recordSupportHistory?: boolean; dampers?: { nodeId: number; axis: number[]; dampingNsM: number; deadbandMS: number }[] },
   ): Promise<unknown> {
-    return this.runCommand({ command: "analyzeSurge", network: toWasmNetwork(network), event, options, stress });
+    const freeze = network.fluid.propertyModel != null;
+    if (freeze !== (options.freezeLiquid === true))
+      throw Error("Review the liquid state before running water hammer.");
+    const condition = network.conditions[0];
+    const data = await this.runCommand({ command: "analyzeSurge", network: toWasmNetwork(network), event, options, stress,
+      ...(freeze ? { hydraulicOptions: { useFluidProperties: true } } : {}) });
+    if (freeze) {
+      const state = (data as {frozenLiquid?: {temperatureC: number; pressureAbsPa: number}}).frozenLiquid;
+      if (!state || state.temperatureC !== (condition?.temperatureC ?? network.installTemperatureC)
+        || state.pressureAbsPa !== (condition?.pressurePa ?? 0) + 101325)
+        throw Error("The engine did not confirm the selected liquid state. Reload the current engine and repeat the event.");
+    }
+    // All workbench histories, including the refined grid and modal repeats,
+    // cross this boundary before a support verdict can be shown or exported.
+    const history = (data as {structuralHistory?: Record<string, unknown>}).structuralHistory;
+    if (history) checkSupportComparison(history, supportHistories(history,
+      Array.isArray(options.historyNodes) ? options.historyNodes : []));
+    return data;
   }
 
   public async checkPipelineCode(

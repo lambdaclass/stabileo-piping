@@ -11,6 +11,17 @@ Use **Import** or drop a project onto the workbench. A separate worker reads the
 
 The 200-run threshold is a UI scheduling choice informed by the [plant timing study](PLANT_SOLVE.md). It does not change the model, tolerances, contact iterations or acceptance criteria. All imports, autosave recovery and both worksheets use workers regardless of size. Small live edits can still take time. This control does not cover every analysis command, view reconstruction or serialization. A worker can raise peak memory while the old project is still open. Measure the complete application on target hardware.
 
+## Reselect a revised study
+
+After an external program writes a new version of a local file, choose that file again. The browser does not monitor the directory. A replacement can have the same name, size and modification time as the previous file.
+
+- **Compare revisions** clears the previous comparison and reads the new baseline. An incompatible case list leaves the change report and CSV unavailable.
+- **Structural review → Rack coupling** removes the previous connections and export. Choose **Solve rack** to check the new study against the open piping model.
+- **HX-201 → Support stiffness** removes the previous study and JSON, including when switching tabs. Choose **Run study** to apply the new load tests.
+- For [CAESAR II exports](COMMERCIAL_BENCHMARK.md#reopen-regenerated-exports), confirm the pair again before comparing.
+
+Dismissing the picker with the same file object preserves the review. A browser that supplies a fresh file object on reselect triggers a new review even if the bytes are unchanged.
+
 ## Edit design data
 
 In **Cases → Design data**, **T** and **P** edit the primary operating condition. **Tinst** and **CA** set the installation temperature and line corrosion allowance. Each control changes only its own value. Static preview keeps these controls read-only.
@@ -53,6 +64,61 @@ If a saved result specifies a fluid model but its calculation record cannot conf
 To reproduce on the [cooling water example](examples/cooling-water-p101.json), set the primary temperature to 140 °C and inspect **Hydraulics → Pumps NPSH**. Place supports, save, reopen, set 139 °C and undo. The 140 °C calculation gives a margin of −0.744 m at E18 throughout. The 139 °C control gives +0.395 m. Previously, placing zero supports changed the margin to +37.732 m and cleared the failure. On the [industrial station](examples/industrial-station.json), reopening now retains the calculated loss coefficients on all 63 runs, including K = 0.3 on E2.
 
 These tests compare paths through the same solver. Independent validation still requires a separate reference for the fluid and pump.
+
+## Read a steady hydraulic result
+
+**Hydraulics** identifies the reference fluid used for nodal pressures. A modelled state gives the temperature and absolute pressure used to evaluate its properties. The **Nodes** table gives calculated pressure. **Pipes** highlights densities for local state overrides. Select the row for the local temperature, density and equipment reading. The report lists local overrides separately and identifies the stored density used by default for static contents weight.
+
+| Reading | Meaning |
+| --- | --- |
+| ΔH ref, m | Signed reference head drop from the first node to the second, including the density correction for elevation. A pump normally gives a negative value. |
+| Pipe loss, m | Signed friction and fitting loss in metres of local liquid. Positive follows the stored pipe direction. Negative indicates reverse flow. |
+| Minor Δh, m | Signed fitting and K contribution in metres of local liquid. This is already included in the total pipe loss. |
+| Valve Δp, kPa | Signed from-to pressure difference after subtracting local hydrostatic lift. Reversing the declared direction reverses its sign. |
+| Pump head, m | Developed head on the pump curve at the calculated flow, before fitting losses. A shut pump has no delivered head. |
+
+The [straight cooling line](examples/cooling-water-straight.json) regression uses a modified copy. Set the condition to 120 °C, replace the elbow on E2 and its fitting loss with an open K = 50 valve, and give E2 and pump E7 local temperatures of 70 °C. The reference density is 943.207 kg/m³ and the local density is 977.911 kg/m³. At 72 m³/h, the valve differential is 28.13 kPa and P-101 develops 28.00 m. Multiplying the reference head by the stored density previously gave 30.93 kPa, and negating the pump link head gave 29.03 m.
+
+The checks compare the valve with both nodal pressure balance and the K relation. They also cover reversed edges, zero K, a shut pump, fittings, saved results and the downloaded Markdown file. These are synthetic checks. They establish neither supplier performance nor a measured plant pressure. Recalculate older saved reports if the liquid state or component reading is missing.
+
+Run `cargo test --release -p piping-hydraulics --test process_hydraulics` and `cargo test --release -p piping-api steady_report_uses_solved_liquid`. From a rebuilt `web/`, run `node --test --test-concurrency=1 tests/steady-liquid*.test.mjs`.
+
+### Check an incomplete project
+
+When opening an older viewer project, check the original values before resubmitting a rejected file. The error identifies the condition by its one-based position and names the missing or invalid quantity in file units. In the project JSON, operating and installation temperatures are in °C. The operating pressure is gauge pressure in Pa and the fluid vapour pressure is absolute in Pa. For the [offset riser](examples/pressure-3d.json), HIGH is the second condition. Its 80 bar g must be entered as 8000000 Pa. Do not use that example pressure to fill a missing value in another project.
+
+The compatibility reader requires finite process temperatures, pressures, fluid density and dynamic viscosity. It checks condition IDs for uniqueness and accepts a zero pressure. Missing and conflicting camelCase and snake_case values are rejected. Omitting the cycle count requests the engine default of 7000. An explicitly invalid number of cycles cannot request that default. An empty list of conditions is distinct from a damaged entry.
+
+The same checks apply in static preview, when reading a revision baseline and before offering a network returned by a console command. A hydraulic solution with node and edge rows alone cannot become a project. On an import error the current working model remains open. Correct the source file using the original engineering record.
+
+### Check a rising pipe
+
+In the public cooling-water-straight example set the hydraulic temperature
+of E2 to 120 °C, keeping the elbow and the network reference at 32 °C.
+E2 rises 3.5 m. The signed reference head drop is −0.150 m. The local loss
+is +0.035 m, including +0.014 m at the elbow. [Compare pump routes](PUMP_ROUTING.md#compare-losses-at-different-temperatures)
+uses the magnitude of each local loss. The **Pipes** table and the selected
+pipe keep its sign. For a separate check, divide the upstream minus downstream
+pressure by the local specific weight and subtract the elevation rise, taking
+both differences in the stored pipe direction.
+
+A dash means the reading is unavailable or inapplicable. For example, an
+older file can omit the fitting loss, and a pump has no pipe loss entry.
+Recalculate with the live engine for missing details. The
+[browser regression](../web/tests/steady-liquid-ui.test.mjs) checks the
+saved preview without the two head readings. The [pressure balance
+check](../web/tests/pipe-loss-evidence.test.mjs) reverses the pipe and
+also covers incomplete density records and legacy field names.
+
+## Check the liquid before water hammer
+
+With a property model, open **Water Hammer** and check the first operating condition, including absolute pressure. Confirm that one set of properties can be held fixed throughout the event. Enter the liquid bulk modulus in GPa or override the wave speed in m/s. A speed override disables the modulus input. Neither quantity is inferred from a temperature table. The pressure rating still uses its separate metal temperature rule.
+
+The transient uses a private copy of the initial liquid for steady flow, pressure and head conversion, vapor pressure, leg thrusts and structural response. The project keeps its property model. A conflicting local state, a property evaluation warning or a conflicting structural section density stops the affected calculation. The first two also stop a hydraulics-only run. Constant-property projects retain their inputs and the editable 2.19 GPa default. Check its applicability before use. A fixed-property transient cannot establish how fluid properties evolve during the event.
+
+For the JSON command `analyzeSurge`, explicitly request both `hydraulicOptions.useFluidProperties` and `options.freezeLiquid` for a property model. The hydraulic condition defaults to the first. Explicit hydraulic temperature and absolute pressure override the condition. Local temperature and pressure take precedence on an edge and must yield the same state as the reference. If requesting stress, use the same condition for both analyses. The default command modulus is 2.19 GPa when neither input is supplied. Read `liquidBasis` and, for a model, `frozenLiquid` in the response. The structural run record retains them as `liquid_basis` and `frozen_liquid`. Pressure in these fields is absolute, in Pa.
+
+To reproduce the regression, use the public pump-to-vessel example with the water model initially evaluated at 32 °C, 15 bar gauge. Change only the operating temperature to 160 °C. Trip E4 without inertia for 0.3 s. Hold the modulus at 2.19 GPa for this comparison only. The old path reused the 32 °C constants and reported a hydraulic pass. The initial 160 °C state gives 908.037 kg/m³ and a vapor pressure of 618.139 kPa absolute. The transient detects column separation with 4, 8, 16 and 32 requested reaches, matching a manual constant-state control. These are regression checks on one solver. They do not validate that modulus or the event against plant data.
 
 ## Read the evidence before using a load
 
@@ -113,3 +179,32 @@ node --test --test-concurrency=1 tests/import-cancel.test.mjs tests/recovery-can
 ```
 
 The cancellation tests deliberately hold one worker to exercise stopping independently of machine speed. Retries use the actual engine. The 200-run line is synthetic. The failed-solve test changes the flags on a real public pump example to exercise the report path. The industrial station supplies a converged example without a linear bound. These checks establish application behavior. External validation still requires independent results and field data.
+
+## Check a network from the tool console
+
+Choose **Run** to inspect the command response. **OK** here describes command execution only. For example, the public `overhanging-guides.pcf` imports as six nodes and five runs. The subsequent calculation reports a mechanism or insufficient numerical stability.
+
+1. Choose **Check returned network** for a response containing a complete network. The workbench runs a separate calculation with its operating settings in a worker. **Stop check** or Esc interrupts this calculation. The original command still runs on the main thread.
+2. Review the name, node and run counts, design verdict and replacement notice. A solved model can still show **FAIL** or **INCOMPLETE**. A calculation error leaves the raw response available for inspection and withholds Apply.
+3. Choose **Apply as revision** to switch to the checked model and results. Undo and Redo recalculate the target inputs. A change to the request, injection of a network, selection of another template or reopening the console discards the preview.
+
+For support or diameter optimization, support placement, pump relief and loop sizing, the request must contain the exact active network to carry forward drawing references and source notes. Check equipment and spool plans after geometry changes. Other commands and edited input networks replace the inputs, even if some IDs match. The review lists affected drawing assignments and any new source warnings by count. This is a revision in the same project, so check the retained title block before issuing a report. External structural references and placement offsets detach on crossing the replacement in either direction. Reload those references when needed. Undo restores network inputs, including drawing data.
+
+## Follow a report in a second window
+
+Choose **Deliverables**, pick a report and choose **Second window ↗**. Move the read-only window to another monitor. If your browser blocks it, allow pop-ups for the workbench or keep using the dock. Choosing the button again brings the same window forward.
+
+- For a per-case report use **Selected case** to follow the model while switching views. Pick a specific case to keep it fixed, or **All cases** to review every case. Change the report, units and selection in the workbench.
+- Check the model name, design verdict, case and units on the second screen. **Static preview** means the displayed values came from the saved project. Design status and individual case status have different scopes.
+- During an edit or failed calculation the old table disappears. Correct the edit, cancel it or use Undo to restore results. The window follows a replacement project in the same workbench tab.
+- Use the main window for locating elements in 3D, editing, exporting CSV and printing all cases. Closing or reloading the workbench disconnects the report. Reopen it from Deliverables after reloading either page.
+
+Chromium tests use two browser windows on one host. Actual window placement, scaling across displays and pop-up policy depend on the workstation.
+
+## Pin and order commands
+
+Open **Commands** with Ctrl+K or ⌘K. Search for a command or use the arrow keys to highlight it. **Pin command** (Alt+Enter) adds the highlighted command to the workspace bar. Use **Move up** and **Move down** (Alt+↑ and Alt+↓) to move it left or right. Enter runs the highlighted command. Escape closes the list. The three dots on the bar reopen the list with pinned commands first.
+
+For a compact review, pin **Solve model**, **Support reactions**, **B31.3** and **Measure distance**. Collapse the ribbon and open **Support reactions**. Choose the OPE or SUS case in the case selector to see the corresponding loads. When the workbench holds results during an edit, the shortcuts that need those results are unavailable too.
+
+The order is a browser preference shared across projects on this site. It stays out of project files and Undo. If the browser refuses storage, changes last for the current tab. Use **Unpin command** to remove a shortcut. Removing the last one hides the bar.

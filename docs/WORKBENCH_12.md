@@ -2,6 +2,17 @@
 
 Start with a solved network in the browser. Keep a project copy with its separate visual catalog. Changes made in a move dialog or the worksheet stay in a draft until **Apply & solve**. Cancel discards the draft. A single workbench **Undo** restores the network before the whole edit. Reopen a draft if the model changes.
 
+## Work plane for Move
+
+Select a point, pipe or group and open **Move → Work plane**. Choose the origin, a second node on the positive U axis and a third node toward positive V. **Use plane** builds a right-handed orthonormal frame. N is U × V and its signed coordinates are shown in plant axes. Choose three distinct, non-collinear points. A pending or invalid definition blocks Apply until you correct it or return to **Plant XYZ**.
+
+- For a point, enter U, V and N in metres from the origin. N is the signed distance from the plane. Keep it unchanged to move parallel to the plane or enter zero to put the point on the plane.
+- For a whole run or group, enter offsets. The origin affects only positions. The three drag handles follow the chosen axes in 10 mm steps, or 1 mm with Shift.
+- Check the plant XYZ readout before applying. The length field still follows the run, and snap and clearance search directions remain in plant axes. Changing coordinates or frames withdraws the previous clearance acknowledgement.
+- The reference positions stay fixed for the current Move operation. Switching frames alone leaves the plant coordinates intact. **Enter** in a coordinate field applies the preview if all checks allow it. **Escape** discards the move. Undo restores the previous network in one step. The frame is local to Move. The separate pipe sketch tool, loads, support axes and solver retain their existing coordinate conventions.
+
+In [the public cooling-water example](examples/cooling-water-review.json), select E15 and **Whole run**. Use N9, N12 and N8 in that order. Enter 0.2 m along U and 0.125 m along V, leaving N at zero. The preview shows plant offsets of approximately −0.125, +0.150515 and +0.131701 m. Check the connected runs and any remaining clearance warnings before accepting the change.
+
 ## Move a pump or valve
 
 1. Select the pump or valve in the model and choose **Move equipment…**. In the two-pump example, select E4 and enter 1050 mm for ΔX. The other two offsets stay at zero.

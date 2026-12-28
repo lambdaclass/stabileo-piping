@@ -655,6 +655,7 @@ impl EndStresses {
                 };
                 match pair() {
                     Ok(Some((reference, calculated))) => report.rows.push(Comparison {
+                        partial_ends: None,
                         quantity,
                         node,
                         to: Some(other),

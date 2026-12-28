@@ -107,7 +107,14 @@ pub fn load_example_bundle_json(name: &str) -> String {
         }
     };
 
-    let constraints = CoupledConstraints::default();
+    // Return the same component readings as a subsequent workbench solve.
+    let constraints = CoupledConstraints {
+        hydraulic_options: Some(HydraulicOptions {
+            include_loss_details: true,
+            ..HydraulicOptions::default()
+        }),
+        ..CoupledConstraints::default()
+    };
     let evaluation = match evaluate_coupled(&network, &constraints) {
         Ok(eval) => eval,
         Err(message) => return err_response(message, None),
