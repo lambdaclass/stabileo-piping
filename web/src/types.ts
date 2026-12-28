@@ -766,6 +766,7 @@ export interface OccasionalStressResult {
   maxDisplacementM: number;
   maxOccDisplacementM: number;
   edges: OccasionalEdgeResult[];
+  signedReactions?: boolean;
   reactions?: OccasionalReactionResult[];
   warnings: string[];
   networkFingerprint?: string;

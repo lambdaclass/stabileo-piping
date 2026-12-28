@@ -301,7 +301,19 @@ fn a_computed_occasional_result_gives_the_same_column_as_its_load_case() {
     .unwrap_err();
     assert!(err.contains("another model"), "{err}");
 
-    // Without a fingerprint (an older result) the sheet takes it with a warning.
+    // Old serialized reactions could be unsigned even if stress was verified.
+    let mut legacy = serde_json::to_value(&result).unwrap();
+    assert_eq!(legacy.as_object_mut().unwrap().remove("signedReactions"), Some(true.into()));
+    let options = SupportLoadSheetOptions {
+        occasional: vec![SheetOccasionalCase::from_result(
+            OccasionalKind::Seismic, serde_json::from_value(legacy).unwrap(),
+        )],
+        ..Default::default()
+    };
+    let err = support_load_sheet(&net, &net.conditions[0], &StressOptions::default(), &options).unwrap_err();
+    assert!(err.contains("signed reactions"), "{err}");
+
+    // A signed result without a fingerprint is still accepted with a warning.
     let mut unmarked = result.clone();
     unmarked.network_fingerprint = None;
     let taken = sheet(
