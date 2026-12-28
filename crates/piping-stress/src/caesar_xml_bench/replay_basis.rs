@@ -256,9 +256,6 @@ fn restraint_roles(raw: &CiiRaw) -> BTreeMap<usize, RestraintRoles> {
     groups
         .into_iter()
         .filter_map(|(node, rs)| {
-            if rs.len() < 2 {
-                return None;
-            }
             let mut roles = RestraintRoles::default();
             for r in rs {
                 roles.connected |= r.connecting_node != 0;
@@ -302,6 +299,11 @@ fn incomplete_components(
         groups.entry(r.node).or_insert_with(Vec::new).push(r);
     }
     groups.into_iter().find_map(|(node, rows)| {
+        // A single input restraint can supply one row, regardless of how the
+        // exporter labels it. Counting it twice can rotate the gravity axis.
+        if roles[&node].required.len() + roles[&node].rotations.len() == 1 {
+            return (rows.len() > 1).then_some(node);
+        }
         // A connecting-node action can be internal. Even a total cannot
         // distinguish a ground reaction from that internal load.
         if roles[&node].connected {

@@ -70,6 +70,17 @@ for (const [path, call] of Object.entries(paths)) {
     }
   });
 
+  test(path + " · a repeated anchor cannot rotate gravity from Y to Z", () => {
+    const pair = sus.replace('FZ="0"', 'FZ="-6000"').replace('FZ="0"', 'FZ="6000"');
+    const repeated = pair.replace('NUM_RESTRAINTS="2"', 'NUM_RESTRAINTS="3"')
+      .replace(/<RESTRAINT NODE="10"[^]*?<\/RESTRAINT>/, "$&$&");
+    assert.equal(compare(output.replace(sus, pair)).replayBasis.gravity[0].axis, "Y");
+    const actual = compare(output.replace(sus, repeated));
+    assert.equal(actual.vertical, "Y");
+    assert.deepEqual(actual.replayBasis.gravity, []);
+    assert.match(actual.notes.join(" "), /Gravity inference withheld for L2.*N10/);
+  });
+
   test(path + " · omitting one anchor cannot rotate the replay even if all reports are filtered", () => {
     // The lateral pair cancels only when both anchors are present.
     const full = output.replace(sus, sus.replace('FZ="0"', 'FZ="-5000"').replace('FZ="0"', 'FZ="5000"'));
