@@ -1,0 +1,8 @@
+#edit-history strong { overflow-wrap:anywhere; }
+#edit-history code { margin-right:auto; }
+#edit-history :is(code, .review-controls + div) { color:var(--text-muted); font-size:11px; }
+#edit-history table { width:100%; font-variant-numeric:tabular-nums; }
+#edit-history :is(th, td) { text-align:left; white-space:nowrap; }
+#edit-history :is(th, td):nth-child(4) { width:100%; min-width:12rem; white-space:normal; overflow-wrap:anywhere; }
+#edit-history tbody tr:first-child { background:color-mix(in srgb, var(--active) 10%, transparent); }
+#edit-history tbody tr:first-child td:nth-child(3) { font-weight:700; }

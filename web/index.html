@@ -19,6 +19,7 @@
       <symbol id="icon-import" viewBox="0 0 24 24"><path d="M3 15v5h18v-5M12 3v12m-4-4 4 4 4-4" /></symbol>
       <symbol id="icon-new" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4M12 11v6M9 14h6" /></symbol>
       <symbol id="icon-save" viewBox="0 0 24 24"><path d="M5 3h11l3 3v15H5zM8 3v5h7V3M8 21v-7h8v7" /></symbol>
+      <symbol id="icon-history" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8M12 7v5l4 2" /></symbol>
       <symbol id="icon-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></symbol>
       <symbol id="icon-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></symbol>
       <symbol id="icon-pipe" viewBox="0 0 24 24">
@@ -173,7 +174,10 @@
             <button type="button" class="ribbon-btn" data-dock="line"><svg class="ui-icon" aria-hidden="true"><use href="#icon-grid"/></svg><span>Runs</span></button>
             <button type="button" class="ribbon-btn" data-dock="supports"><svg class="ui-icon" aria-hidden="true"><use href="#icon-support"/></svg><span>Restraints</span></button>
             <button type="button" class="ribbon-btn" id="btn-group" aria-pressed="false" title="Pick multiple pipe runs, or use Ctrl / Cmd + click"><svg class="ui-icon" aria-hidden="true"><use href="#icon-layers"/></svg><span>Select group</span></button>
-            <button type="button" class="ribbon-btn" id="btn-compare-revisions"><svg class="ui-icon" aria-hidden="true"><use href="#icon-chart"/></svg><span>Compare</span></button>
+            <div class="ribbon-stack">
+              <button type="button" class="ribbon-mini" id="btn-history" title="Edit history"><svg class="ui-icon" aria-hidden="true"><use href="#icon-history"/></svg><span>History</span></button>
+              <button type="button" class="ribbon-mini" id="btn-compare-revisions" title="Compare revisions"><svg class="ui-icon" aria-hidden="true"><use href="#icon-chart"/></svg><span>Compare</span></button>
+            </div>
           </div>
           <span class="ribbon-group-label" aria-hidden="true">Edit</span>
         </div>
@@ -469,7 +473,7 @@
               >
                 Zoom sel.
               </button>
-              <button type="button" class="cam-btn" id="btn-move-node" aria-pressed="false" title="Select a point or pipe to edit its coordinates on the model">Move</button>
+              <button type="button" class="cam-btn" id="btn-move-node" aria-pressed="false" title="Select a point or pipe to edit coordinates, run length or support properties on the model">Move</button>
               <button type="button" class="cam-btn" id="btn-measure" aria-pressed="false" aria-controls="measure-panel"
                 title="Measure between undeformed model nodes (M)">Measure</button>
               <button type="button" class="cam-btn" id="btn-isolate" aria-pressed="false"
@@ -498,6 +502,7 @@
                     <button data-layers="nodes" title="Show node numbers and equipment">Nodes</button>
                     <button data-layers="supports" title="Show support tags and equipment">Supports</button>
                   </div>
+                  <label title="Measure intervals between consecutive moving frames in this tab"><input id="show-nav-timing" type="checkbox" aria-controls="nav-timing" /> Navigation timing</label>
                   <strong>Appearance</strong>
                   <div class="layer-presets" role="group" aria-label="Appearance">
                     <button data-finish="studio" title="Satin finish and shaded backdrop">Studio</button>
@@ -505,6 +510,24 @@
                     <button data-finish="paper" title="White background for print">Paper</button>
                   </div>
                   <label title="Cool rim light and satin metal for close inspection in Studio"><input type="checkbox" data-display="inspection" /> Inspection lighting</label>
+                  <fieldset class="light-controls" id="light-controls" aria-describedby="light-note">
+                    <legend>Studio lighting</legend>
+                    <label class="ambient-setting" title="Shade tight corners between nearby surfaces in solid Studio views">
+                      <input type="checkbox" data-display="ambientOcclusion" aria-describedby="ambient-note" /> Ambient occlusion
+                    </label>
+                    <small id="ambient-note">Contact shading for adjacent parts.</small>
+                    <label for="light-key" title="Main light that casts the shadows. 100 % is the built-in level.">Key light</label>
+                    <input type="range" id="light-key" data-light="keyLight" min="0" max="200" step="5" value="100" aria-valuetext="100 %" />
+                    <output id="light-key-value" for="light-key">100 %</output>
+                    <label for="light-fill" title="Soft light that opens the shaded side. 100 % is the built-in level.">Fill light</label>
+                    <input type="range" id="light-fill" data-light="fillLight" min="0" max="200" step="5" value="100" aria-valuetext="100 %" />
+                    <output id="light-fill-value" for="light-fill">100 %</output>
+                    <label for="light-azimuth" title="Turns key and fill around the model about the vertical axis.">Direction</label>
+                    <input type="range" id="light-azimuth" data-light="lightAzimuth" min="-180" max="180" step="5" value="0" aria-valuetext="0°" />
+                    <output id="light-azimuth-value" for="light-azimuth">0°</output>
+                    <button type="button" id="light-reset" class="btn btn-xs" title="Return key, fill and direction to the built-in lighting" disabled>Reset lighting</button>
+                    <small id="light-note">Display only. Arrow keys step 5; Home and End jump to the limits.</small>
+                  </fieldset>
                   <label><input type="checkbox" data-display="drafting" checked /> Dark background</label>
                   <label title="From the current hydraulic solution"><input type="checkbox" data-display="flow" /> Flow direction on model</label>
                   <label><input type="checkbox" data-display="orthographic" checked /> Orthographic projection</label>
@@ -524,7 +547,7 @@
                   <label title="Hides markers only. Collision results stay in Issues."><input type="checkbox" data-display="collisionRings" checked /> Collision rings</label>
                   <label><input type="checkbox" data-display="obstacles" checked /> Obstacles</label>
                   <label><input type="checkbox" data-display="insulation" checked /> Insulation jacket</label>
-                  <label title="Large plants use symbols while navigating or zoomed out. Clear this option to retain solid detail. Measurement and sections always retain detail."><input type="checkbox" data-display="overviewLines" checked /> Keep distant runs visible (2.4 px)</label>
+                  <label title="Plants with 600 or more runs use symbols while navigating. At 1,500 runs or more, distant views can also use symbols at rest. Clear this option to retain solid detail. Measurement and sections always retain detail."><input type="checkbox" data-display="overviewLines" checked /> Keep distant runs visible (2.4 px)</label>
                   <label><input type="checkbox" data-display="shadows" checked /> Shadows</label>
                 </div>
               </details>
@@ -608,6 +631,13 @@
             <output id="path-note" hidden></output>
             <button id="isolation-note" hidden title="Restore full model"></button>
             <div class="drawing-info"><strong id="drawing-view"></strong><span id="drawing-spec"></span><span id="structure-caption" hidden></span></div>
+            <section id="nav-timing" aria-label="Navigation timing" hidden>
+              <header>Navigation <span></span><button type="button" aria-label="Reset navigation timing">Reset</button><button type="button" aria-label="Close navigation timing">×</button></header>
+              <div title="Frame intervals while the camera moves, in milliseconds. Lower is faster.">
+                <div>Median <b>—</b> ms</div><div title="95th percentile of the last 120 moving intervals">P95 <b>—</b> ms</div>
+              </div>
+              <footer><svg aria-hidden="true" viewBox="0 0 120 24"><path/></svg><small></small></footer>
+            </section>
             <div id="drawing-scale" title="Scale in the viewing plane"></div>
             <div id="hover-tooltip" class="viewport-tooltip" hidden></div>
             <canvas id="axis-gizmo" width="84" height="84" aria-label="3D orientation gizmo" title="Click a face, edge or corner to orient. Click outside the cube for isometric."></canvas>

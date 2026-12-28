@@ -1,4 +1,6 @@
 import { openCommercialBenchmark } from "./commercial-benchmark-view.ts";
+import { bindNavigationTiming } from "./viewer-timing.ts";
+import { DEFAULT_LIGHTING, formatLighting, isDefaultLighting, type LightingKey } from "./viewer-lighting.ts";
 import { openProjectStudies } from "./project-studies.ts";
 import { openStationStudies } from "./station-studies.ts";
 import { setStopRate } from "./line-stop-input.ts";
@@ -17,6 +19,8 @@ import { traceOccasional, traceHydrotest, renderLoadTrace, loadTraceJson } from 
 import { codeTracePanel } from "./code-trace-view.ts";
 import { openImportAudit } from "./import-audit-view.ts";
 import { bindStructureExchange } from "./structure-exchange-view.ts";
+import { offerTimeGrid } from "./surge-grid.ts";
+import { offerRefinement } from "./surge-refinement.ts";
 import { surgeTrace } from "./surge-trace.ts";
 import { sites as flangeSites, FlangeBook, type Cut as FlangeCut } from "./flange-data.ts";
 import { showTemperatures } from "./temperature-map.ts";
@@ -63,7 +67,8 @@ import { RunSelection } from "./run-selection.ts";
 import { ProjectExplorer } from "./project-explorer.ts";
 import { longRadiusM, openNewModelDialog } from "./new-model.ts";
 import { editReportInfo, isometricSheetOptions, localToday, parseReportInfo, withTitleBlock, type ReportInfo } from "./report-info.ts";
-import { ModelHistory, type HistoryEntry, describeChange, importNotes, parseAutosave, readAutosave, snapshotNetwork, writeAutosave } from "./history.ts";
+import { historyPanel } from "./history-panel.ts";
+import { ModelHistory, type HistoryEntry, type AutosavedModel, type StorageStatus, describeChange, importNotes, parseAutosave, readAutosave, snapshotNetwork, writeAutosave } from "./history.ts";
 import { commandInputs } from "./command-inputs.ts";
 import { buildSnapshot, fingerprint, offlinePackageHtml } from "./offline/snapshot.ts";
 import { exactPipeOdM } from "./pipe-od.ts";
@@ -532,6 +537,7 @@ class PipingWorkbenchApp {
   /** The next loaded bundle starts a new history (a new model, not an edit of this one). */
   private historyResetPending = true;
   private autosavePaused = false;
+  private historyStorage: StorageStatus = "unavailable";
   private solveGeneration = 0;
   private readonly scheduledVessels = new Map<number, string>();
   private reportId: ReportId = "summary";
@@ -586,6 +592,7 @@ class PipingWorkbenchApp {
         this.runs.select(ids);
       },
       onSelect: (target, extend) => {
+        if (this.viewer.move.pickSnapTarget(target)) return;
         if (target?.kind === "edge" && (extend || this.groupPicking)) this.pickRun(target.id);
         else this.handleSelect(target, true);
       },
@@ -692,7 +699,7 @@ class PipingWorkbenchApp {
         Object.assign(res.bundle, importNotes(saved));
         this.reportInfo = saved.reportInfo;
         this.historyResetPending = true;
-        this.loadBundle(res.bundle, false, problem ? 0 : res.solveMs, false, problem);
+        this.loadBundle(res.bundle, false, problem ? 0 : res.solveMs, false, problem, false, saved);
         if (this.stressDraft || (problem && saved.importFormat === "pcf")) this.switchTab("issues");
         this.updateExampleSelection();
         const at = saved.savedAt ? new Date(saved.savedAt) : null;
@@ -934,6 +941,17 @@ class PipingWorkbenchApp {
       }));
     byId("btn-member-diagram").onclick = () => this.openReviewPanel("Member diagrams",
       memberPanel(this.bundle.network, engine, this.selection?.kind === "edge" ? this.selection.id : undefined));
+    byId("btn-history").onclick = () => {
+      const current = this.history.current;
+      if (!current) return;
+      this.openReviewPanel("Edit history", historyPanel(this.history, {
+        name: this.bundle.network.name,
+        dirty: current.snapshot !== snapshotNetwork(this.bundle.network),
+        storage: this.historyStorage,
+        download: downloadText,
+        step: direction => void this.stepHistory(direction),
+      }));
+    };
     byId("btn-compare-revisions").onclick = () => this.openReviewPanel("Compare revisions",
       revisionPanel(this.bundle.network, this.history, {
         download: downloadText,
@@ -1113,6 +1131,21 @@ class PipingWorkbenchApp {
         this.syncDisplayControls();
       });
     });
+    // Light sliders act while dragged: the viewer changes light uniforms only, so nothing is rebuilt or solved.
+    document.querySelectorAll<HTMLInputElement>("[data-light]").forEach((input) => {
+      input.addEventListener("input", () => {
+        this.viewer.setDisplayOptions({ [input.dataset.light as LightingKey]: input.valueAsNumber });
+        this.syncLightControls();
+      });
+    });
+    byId<HTMLButtonElement>("light-reset").onclick = () => {
+      this.viewer.setDisplayOptions({ ...DEFAULT_LIGHTING });
+      this.syncLightControls();
+      // The button disables itself at the defaults: keep keyboard focus inside the menu.
+      byId<HTMLInputElement>("light-key").focus();
+    };
+    bindNavigationTiming(this.viewer, byId("viewport-stage"), byId("show-nav-timing"), byId("nav-timing"));
+    byId<HTMLDetailsElement>("display-menu").addEventListener("toggle", () => this.syncLightControls());
     document.addEventListener("click", (e) => {
       const menu = byId<HTMLDetailsElement>("display-menu");
       if (menu.open && e.target instanceof Node && !menu.contains(e.target)) menu.open = false;
@@ -2352,7 +2385,7 @@ class PipingWorkbenchApp {
     }, 220);
   }
 
-  private async resolveCurrentNetwork(preserveCamera: boolean, showResults = false, restoringHistory = false): Promise<void> {
+  private async resolveCurrentNetwork(preserveCamera: boolean, showResults = false): Promise<void> {
     this.cancelPendingSolve();
     const generation = this.solveGeneration;
     const stale = () => generation !== this.solveGeneration;
@@ -2362,22 +2395,21 @@ class PipingWorkbenchApp {
     try {
       // Only a structural draft accepted by WASM can advance draft history.
       // Invalid edits and failed edits of solved models keep the last good save.
-      const restoringPcf = restoringHistory && this.history.current?.notes.importFormat === "pcf";
-      if (this.stressDraft || restoringPcf || (restoringHistory && this.history.current?.notes.importFormat === "stress")) {
+      if (this.stressDraft) {
         const draft = await engine.importText(JSON.stringify({
-          importFormat: restoringPcf ? "pcf" : "stress", network: toWasmNetwork(this.bundle.network),
+          importFormat: "stress", network: toWasmNetwork(this.bundle.network),
         }));
         if (stale()) return;
-        if (draft.solveError || restoringPcf) {
+        if (draft.solveError) {
           applying = true;
-          this.loadBundle(draft.bundle, preserveCamera, draft.solveError ? 0 : draft.solveMs, true, draft.solveError, restoringHistory);
+          this.loadBundle(draft.bundle, preserveCamera, 0, true, draft.solveError);
           return;
         }
       }
       const res = await engine.evaluate(this.bundle.network);
       if (stale()) return;
       applying = true;
-      this.loadBundle(res.bundle, preserveCamera, res.solveMs, undefined, undefined, restoringHistory);
+      this.loadBundle(res.bundle, preserveCamera, res.solveMs);
       if (showResults) this.showResults("stress");
     } catch (err) {
       if (!applying && stale()) return;
@@ -3075,20 +3107,25 @@ class PipingWorkbenchApp {
       results.innerHTML = `<p class="empty-hint">Running transient…</p>`;
       // The workbench uses the first operating condition (ambient when absent).
       // Capture the network before dispatch so later edits cannot relabel results.
-      const trace = history.checked
-        ? surgeTrace(snapshotNetwork(network), network.conditions[0]?.id ?? "DEFAULT", event)
+      const captured = history.checked ? snapshotNetwork(network) : undefined;
+      const trace = captured
+        ? surgeTrace(captured, network.conditions[0]?.id ?? "DEFAULT", event)
         : undefined;
-      const request = engine.analyzeSurge(
-        network,
-        event,
-        options,
-        history.checked ? { ...stress, timeHistory: true, recordProbeMotion: true, modes: value("modes"), damping: value("damping") / 100, dampers }
-          : modalInput.checked || dlf > 0 ? stress : undefined,
-      );
+      const dynamic = history.checked ? { ...stress, timeHistory: true, recordProbeMotion: true,
+        modes: value("modes"), damping: value("damping") / 100, dampers } : undefined;
+      const request = engine.analyzeSurge(network, event, options,
+        dynamic ?? (modalInput.checked || dlf > 0 ? stress : undefined));
       Promise.all([trace, request])
         .then(([trace, data]) => {
           if (generation !== surgeGeneration || !results.isConnected) return;
           renderSurge(results, data, nodeName, trace, downloadText);
+          if (captured && dynamic) offerRefinement(results, data, dynamic.modes,
+            () => engine.analyzeSurge(JSON.parse(captured), event, options, { ...dynamic, modes: 2 * dynamic.modes }));
+          if (captured && dynamic && trace) offerTimeGrid(results, data, Number(options.minReaches),
+            minReaches => engine.analyzeSurge(JSON.parse(captured), event, { ...options, minReaches }, dynamic),
+            report => downloadText("time-grid.json", JSON.stringify({
+              ...report, original: trace, settings: { event, options, stress: dynamic }
+            }, null, 2), "application/json"));
           waveControls(results, data, this.viewer, network, downloadText, () => {
             if (this.layout === "table") this.setLayout("split");
             this.viewer.move.close();
@@ -3336,7 +3373,7 @@ class PipingWorkbenchApp {
 
   // ── Bundle State & Rendering ──────────────────────────────────────
 
-  private loadBundle(bundle: PipingBundle, preserveCamera: boolean, solveMs: number, inheritNotes = !this.historyResetPending, solveError?: string, restoringHistory = false): void {
+  private loadBundle(bundle: PipingBundle, preserveCamera: boolean, solveMs: number, inheritNotes = !this.historyResetPending, solveError?: string, restoringHistory = false, saved?: AutosavedModel): void {
     this.cancelPendingSolve();
     this.clearPreviousChecks();
     // Undo/redo has already moved the history cursor. A new route starts its own provenance.
@@ -3420,7 +3457,7 @@ class PipingWorkbenchApp {
       this.renderStatusCounts();
       byId("case-count").textContent = "0";
       this.syncTableSelection();
-      this.recordHistory(restoringHistory);
+      this.recordHistory(restoringHistory, saved);
       return;
     }
     this.setSolveState(engine.mode === "wasm" ? "solved" : "preview");
@@ -3435,7 +3472,7 @@ class PipingWorkbenchApp {
     this.renderStatusCounts();
     this.rebuildCases();
     this.syncTableSelection();
-    this.recordHistory(restoringHistory);
+    this.recordHistory(restoringHistory, saved);
   }
 
   private showStorageWarning(): void {
@@ -3454,7 +3491,8 @@ class PipingWorkbenchApp {
     resume.onclick = () => {
       const solved = this.history.current;
       if (!solved || !window.confirm("Replace the original autosave with the last solved model? Download the original first if you need it.")) return;
-      if (!writeAutosave(JSON.parse(solved.snapshot), solved.notes, this.reportInfo)) {
+      this.historyStorage = writeAutosave(this.history, this.reportInfo);
+      if (this.historyStorage === "unavailable") {
         this.toast("warn", "Storage unavailable", "The original is still protected. Use Save instead.");
         return;
       }
@@ -3464,25 +3502,35 @@ class PipingWorkbenchApp {
     };
   }
 
-  private autosave(network: PipingNetwork): void {
+  private autosave(): void {
     if (engine.mode !== "wasm" || this.autosavePaused) return;
-    if (writeAutosave(network, this.history.current?.notes ?? {}, this.reportInfo)) byId("autosave-warning").hidden = true;
-    else this.showStorageWarning();
+    this.historyStorage = writeAutosave(this.history, this.reportInfo);
+    if (this.historyStorage === "unavailable") this.showStorageWarning();
+    else {
+      byId("autosave-warning").hidden = true;
+      if (this.historyStorage !== "saved") this.toast("warn", "Model saved",
+        this.historyStorage === "limited" ? "Storage is low. Undo and redo are available only in this tab."
+          : "Storage is low. Edit history is available only in this tab.");
+    }
   }
 
-  /** Records the model state just loaded (a new model, an edit, or an undo/redo step) and autosaves it. */
-  private recordHistory(restoringHistory: boolean): void {
+  /** Record inputs only after the engine accepts them, including validated geometry. */
+  private recordHistory(restoringHistory: boolean, saved?: AutosavedModel): void {
     const network = this.bundle.network;
     const snapshot = snapshotNetwork(network);
+    const state = this.solveState === "preview" ? "preview" : this.solveState === "solved" ? "solved" : "geometry";
     if (this.historyResetPending) {
-      this.history.reset(snapshot, importNotes(this.bundle));
+      this.history.reset(snapshot, importNotes(this.bundle), state);
+      if (saved?.history && !this.history.restore(saved)) {
+        this.toast("warn", "History reset", "The saved log was damaged or did not match the restored model.");
+      }
       this.historyResetPending = false;
     } else if (!restoringHistory) {
       const before = this.history.current;
-      this.history.record(snapshot, before ? describeChange(JSON.parse(before.snapshot), network) : "Edit model", importNotes(this.bundle));
+      this.history.record(snapshot, before ? describeChange(JSON.parse(before.snapshot), network) : "Edit model", importNotes(this.bundle), state);
     }
     this.rememberCatalog();
-    this.autosave(network);
+    this.autosave();
     this.syncHistoryButtons();
   }
 
@@ -3499,33 +3547,45 @@ class PipingWorkbenchApp {
     redo.title = !redoLabel ? "Nothing to redo" : dirty ? "Undo the unsolved edit first (Ctrl+Z)" : `Redo: ${redoLabel} (Ctrl+Shift+Z)`;
   }
 
-  private stepHistory(direction: -1 | 1): void {
+  private async stepHistory(direction: -1 | 1): Promise<void> {
     const current = this.history.current;
-    if (!current) return;
-    let snapshot: string;
-    let message: string;
-    if (direction < 0 && current.snapshot !== snapshotNetwork(this.bundle.network)) {
-      // An edit that failed to solve was never recorded: undo returns to the last solved state.
-      snapshot = current.snapshot;
-      message = "Unsolved edit";
-    } else if (direction < 0) {
-      const step = this.history.undo();
-      if (!step) return;
-      snapshot = step.entry.snapshot;
-      message = step.undone;
-    } else if (current.snapshot !== snapshotNetwork(this.bundle.network)) {
-      this.toast("warn", "Redo", "There is an unsolved edit: undo it first (Ctrl+Z), or solve it.");
+    if (!current || engine.mode !== "wasm") return;
+    const original = snapshotNetwork(this.bundle.network);
+    const dirty = current.snapshot !== original;
+    if (dirty && direction > 0) {
+      this.toast("warn", "Redo", "Undo the unsolved edit first (Ctrl+Z), or solve it.");
       return;
-    } else {
-      const entry = this.history.redo();
-      if (!entry) return;
-      snapshot = entry.snapshot;
-      message = entry.label;
     }
-    this.bundle.network = JSON.parse(snapshot);
-    this.renderedEditorKey = "";
-    void this.resolveCurrentNetwork(true, false, true);
-    this.toast("ok", direction < 0 ? "Undo" : "Redo", message);
+    const target = dirty ? current : this.history.adjacent(direction);
+    if (!target) return;
+    // Leave the cursor, model, results and autosave untouched until recalculation
+    // confirms the stored inputs. Never use results supplied by browser storage.
+    const generation = this.solveGeneration;
+    const stale = () => generation !== this.solveGeneration || this.history.current !== current ||
+      snapshotNetwork(this.bundle.network) !== original;
+    try {
+      const network = JSON.parse(target.snapshot);
+      const res = target.state === "geometry"
+        ? await engine.importText(JSON.stringify({ importFormat: target.notes.importFormat, network: toWasmNetwork(network) }))
+        : await engine.evaluate(network);
+      if (stale()) return;
+      const problem = "solveError" in res && typeof res.solveError === "string" ? res.solveError : undefined;
+      if (snapshotNetwork(res.bundle.network) !== target.snapshot || Boolean(problem) !== (target.state === "geometry")) {
+        throw new Error("The engine could not reproduce the saved inputs and solve state.");
+      }
+      if (!dirty) {
+        if (direction < 0) this.history.undo();
+        else this.history.redo();
+      }
+      const message = dirty ? "Unsolved edit" : direction < 0 ? current.label : target.label;
+      const reviewing = !!document.getElementById("edit-history");
+      this.renderedEditorKey = "";
+      this.loadBundle(res.bundle, true, problem ? 0 : res.solveMs, true, problem, true);
+      if (reviewing) byId("btn-history").click();
+      this.toast("ok", direction < 0 ? "Undo" : "Redo", message);
+    } catch (error) {
+      if (!stale()) this.toast("fail", "Cannot restore revision", error instanceof Error ? error.message : String(error));
+    }
   }
 
   private syncOperatingInputs(): void {
@@ -6726,6 +6786,31 @@ class PipingWorkbenchApp {
     );
   }
 
+  /** Sliders, readouts and reset follow the viewer, including after a saved view opens. */
+  private syncLightControls(): void {
+    const d = this.viewer.getDisplayOptions();
+    const active = this.viewer.lightingAdjustable();
+    const group = byId<HTMLFieldSetElement>("light-controls");
+    group.disabled = !active;
+    const occlusion = group.querySelector<HTMLInputElement>("[data-display=ambientOcclusion]")!;
+    occlusion.disabled = !this.viewer.occlusionAdjustable();
+    byId("ambient-note").textContent = occlusion.disabled
+      ? "Use one solid or edged Studio view with model colours and no deformation."
+      : "Shades visible surfaces at rest. Pauses during navigation.";
+    byId("light-note").textContent = active
+      ? "Display only. Arrows step by 5. Home and End jump to the limits."
+      : d.finish === "studio" ? "Result colours use the built-in lighting. Your values return with Model colours."
+      : "Available in the Studio appearance. Your values are kept.";
+    document.querySelectorAll<HTMLInputElement>("[data-light]").forEach((input) => {
+      const key = input.dataset.light as LightingKey;
+      const text = formatLighting(key, d[key]);
+      input.value = String(d[key]);
+      input.setAttribute("aria-valuetext", text);
+      byId(input.id + "-value").textContent = text;
+    });
+    byId<HTMLButtonElement>("light-reset").disabled = !active || isDefaultLighting(d);
+  }
+
   private syncDisplayControls(): void {
     const d = this.viewer.getDisplayOptions();
     byId("btn-projection").textContent = d.orthographic ? "Ortho" : "Persp.";
@@ -6743,6 +6828,7 @@ class PipingWorkbenchApp {
     for (const button of document.querySelectorAll<HTMLButtonElement>("[data-finish]")) {
       button.setAttribute("aria-pressed", String(button.dataset.finish === d.finish));
     }
+    this.syncLightControls();
     this.showLabels = d.nodeNumbers;
     for (const button of document.querySelectorAll<HTMLButtonElement>("[data-layers]")) {
       const preset = layerPreset(button.dataset.layers!);
@@ -6844,7 +6930,7 @@ class PipingWorkbenchApp {
     // Autosave the last model that solved, not an edit still waiting (or failing) to solve:
     // the title block must not make a working recovery copy unusable.
     const solved = this.history.current;
-    if (solved) this.autosave(JSON.parse(solved.snapshot));
+    if (solved) this.autosave();
     this.renderReport();
     this.toast("ok", "Title block", "Reports now open with the project, document and sign-off block; it is saved with the model.");
   }

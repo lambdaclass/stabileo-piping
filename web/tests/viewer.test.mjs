@@ -65,3 +65,46 @@ test('measure model nodes, signed elevation and included angle without changing 
   assert.deepEqual((await save(page)).network, original.network);
   assert.ok(await page.isDisabled('#btn-undo'));
 });
+
+test('Studio changes bare pipe shading while stress, wireframe and CAD views retain their palettes', async t => {
+  const errors = [];
+  // Start each variant from the same camera, selection, and rendering state.
+  // Only the descriptive finish changes. Engineering grade and loads stay fixed.
+  const views = async name => {
+    const page = await open(t);
+    page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+    const { network } = await save(page);
+    const finish = async preset => {
+      await page.click('#display-menu summary');
+      await page.click('[data-finish=' + preset + ']');
+      await page.click('#display-menu summary');
+    };
+    const copy = structuredClone(network);
+    copy.name = name;
+    for (const material of Object.values(copy.materials)) material.name = name;
+    await page.setInputFiles('#file-upload', {
+      name: 'finish.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({network:copy})),
+    });
+    await page.waitForFunction(n => document.querySelector('#network-title').textContent.includes(n), name);
+    await page.waitForSelector('#btn-export-md:enabled', {state:'attached'});
+    await page.click('[data-mode=model]');
+    await page.click('[data-render-style=solid]');
+    await finish('studio');
+    await page.click('#project-fit');
+    const studio = await frame(page);
+    await page.click('[data-mode=stress]');
+    const stress = await frame(page);
+    await page.click('[data-mode=model]');
+    await page.click('[data-render-style=wireframe]');
+    const wire = await frame(page);
+    await page.click('[data-render-style=solid]');
+    await finish('cad');
+    const cad = await frame(page);
+    return { studio, stress, wire, cad };
+  };
+  const plain = await views('Reference steel');
+  const coated = await views('Galvanized steel');
+  assert.deepEqual(errors, []);
+  assert.notEqual(plain.studio, coated.studio);
+  for (const view of ['stress', 'wire', 'cad']) assert.equal(plain[view], coated[view], view);
+});

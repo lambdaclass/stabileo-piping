@@ -1,4 +1,4 @@
-import { snapControl } from "./plant-snap.ts";
+import { snapControl, type SnapMark } from "./plant-snap.ts";
 import { Camera, Raycaster, Vector2, Vector3, Vector4 } from "three";
 import { isArcPiece } from "./stress-data.ts";
 import type { RouteRack } from "./bypass-rack.ts";
@@ -38,6 +38,14 @@ function line(color: string, dashed=false) {
   return item;
 }
 
+// Reset on every endpoint switch. Hidden fields must neither block submission
+// nor carry a draft value from another support.
+function supportField(input: HTMLInputElement, initial?: number) {
+  input.parentElement!.hidden = input.disabled = initial === undefined;
+  input.value = initial === undefined ? "" : String(initial);
+  return () => initial !== undefined && input.valueAsNumber !== initial;
+}
+
 function showClearance(panel: HTMLElement, candidate: PipingNetwork, moving: Set<number>, rack?:RouteRack) {
   const {conflicts,warnings} = moveClearance(candidate,moving,rack);
   const heading = document.createElement("strong");
@@ -66,6 +74,7 @@ export class DirectMove {
   private readonly trigger = document.getElementById("btn-move-node")!;
   private render?: () => void;
   private refreshRack?: () => void;
+  private snapping?: ReturnType<typeof snapControl>;
   get active() { return !this.host.hidden; }
 
   private readonly camera: () => Camera;
@@ -82,10 +91,14 @@ export class DirectMove {
     this.trigger.setAttribute("aria-pressed","false");
     this.render = undefined;
     this.refreshRack = undefined;
+    this.snapping = undefined;
   }
 
   draw() { this.render?.(); }
   rackChanged() { this.refreshRack?.(); }
+  get snapFilter() { return this.snapping?.filter; }
+  pickSnapTarget(target:SelectionTarget, hit?:Vector3) { return this.snapping?.pick(target,hit?.toArray()) ?? false; }
+  hoverSnapTarget(target:SelectionTarget, hit?:Vector3) { this.snapping?.hover(target,hit?.toArray()); }
 
   edit(current:()=>PipingNetwork, selection:SelectionTarget, onOpen:()=>void, apply:(network:PipingNetwork)=>void, group?:ReadonlySet<number>, readRack?:()=>RouteRack|undefined) {
     const net = current();
@@ -113,7 +126,12 @@ export class DirectMove {
       <small class="move-units"></small>
       <div class="move-coords">${axes.map(a=>`<label>${a}<input type="number" step="any" required aria-label="Move ${a} (m)"></label>`).join("")}</div>
       <label class="move-length">Run length (m)<input type="number" min="0.000001" step="any"></label>
-      <label class="move-gap" title="Clearance on each side of the guide or stop">Gap (mm)<input type="number" min="0" step="any"></label>
+      <div class="move-support" role="group" aria-label="Support">
+        <strong></strong>
+        <label class="move-gap" title="Clearance on each side of the guide or stop">Gap (mm)<input type="number" min="0" step="any" required></label>
+        <label class="move-friction" title="Friction coefficient (dimensionless)">Friction μ<input type="number" min="0" step="any" required></label>
+        <label class="move-rate" title="Vertical spring rate">Rate (kN/m)<input type="number" min="0" step="any" required></label>
+      </div>
       <div class="move-connections"></div>
       <small class="move-note" role="status"></small>
       <div class="move-clearance" role="status" hidden></div>
@@ -137,11 +155,16 @@ export class DirectMove {
     choose.value = String(initial);
     const inputs = Array.from(panel.querySelectorAll<HTMLInputElement>(".move-coords input"));
     const length = panel.querySelector<HTMLInputElement>(".move-length input")!;
+    const supportRow = panel.querySelector<HTMLElement>(".move-support")!;
     const gap = panel.querySelector<HTMLInputElement>(".move-gap input")!;
+    const friction = panel.querySelector<HTMLInputElement>(".move-friction input")!;
+    const rate = panel.querySelector<HTMLInputElement>(".move-rate input")!;
     const note = panel.querySelector<HTMLElement>(".move-note")!;
     const submit = panel.querySelector<HTMLButtonElement>("[type=submit]")!;
     const svg = document.createElementNS("http://www.w3.org/2000/svg","svg");
-    this.host.append(svg,panel);
+    const mark = document.createElement("span");
+    mark.className = "move-snap-mark";
+    this.host.append(svg,mark,panel);
     panel.querySelector<HTMLButtonElement>("[type=button]")!.onclick = ()=>this.close();
     const handles = axes.map((axis,i)=>{
       const handle = document.createElement("button");
@@ -175,11 +198,14 @@ export class DirectMove {
       const dir = fixed && new Vector3(...node.position).sub(new Vector3(...fixed)).normalize();
       length.parentElement!.hidden = length.disabled = !fixed;
       length.required = !!fixed;
-      const hasGap = !run && (node.support.kind==="guide" || node.support.kind==="lineStop");
-      gap.parentElement!.hidden = gap.disabled = !hasGap;
-      gap.required = hasGap;
-      const originalGap = "clearanceM" in node.support ? (node.support.clearanceM??0)*1000 : 0;
-      gap.value = String(originalGap);
+      const support = run ? undefined : node.support;
+      const hasGap = support?.kind==="guide" || support?.kind==="lineStop";
+      const gapChanged = supportField(gap, hasGap ? (support.clearanceM ?? 0)*1000 : undefined);
+      const frictionChanged = supportField(friction, hasGap || support?.kind==="rest" ? support.friction ?? 0 : undefined);
+      const rateChanged = supportField(rate, support?.kind==="spring" ? support.rateKnM : undefined);
+      supportRow.hidden = friction.disabled && rate.disabled;
+      supportRow.querySelector("strong")!.textContent = support?.kind==="guide" ? "Guide" :
+        support?.kind==="lineStop" ? "Line stop" : support?.kind==="rest" ? "Rest" : "Spring";
       inputs.forEach((input,i)=>{
         input.setAttribute("aria-label", (run ? "Offset " : "Move ")+axes[i]+" (m)");
         input.value = String(run ? 0 : node.position[i]);
@@ -206,7 +232,11 @@ export class DirectMove {
         return {e,row,original:distance(pos(e.from),pos(e.to))};
       }) : [];
       const arms = colors.map(color=>line(color));
-      svg.replaceChildren(...links,...arms);
+      const guide = line("#69f1fd",true);
+      const outlineLayer = document.createElementNS("http://www.w3.org/2000/svg","g");
+      let outlines:SVGLineElement[]=[];
+      let reference:SnapMark|undefined;
+      svg.replaceChildren(outlineLayer,...links,...arms,guide);
       this.render = () => {
         const value = xyz(), draft = pivot(value);
         const w = this.host.clientWidth, h = this.host.clientHeight;
@@ -214,6 +244,20 @@ export class DirectMove {
         const clip = (p:Vec3) => new Vector4(...p,1).applyMatrix4(camera.matrixWorldInverse).applyMatrix4(camera.projectionMatrix);
         const screen = (v:Vector4) => new Vector2((v.x/v.w+1)*w/2,(1-v.y/v.w)*h/2);
         const point = clip(draft);
+        let marker:Vector2|undefined;
+        mark.hidden=true;
+        guide.style.display="none";
+        if (reference) {
+          const target=clip(reference.point);
+          if (target.w>0 && Math.max(Math.abs(target.x),Math.abs(target.y),Math.abs(target.z))<=target.w) {
+            const xy=screen(target);
+            marker=xy;
+            mark.hidden=false;
+            mark.style.transform=`translate(${xy.x}px,${xy.y}px)`;
+            mark.classList.toggle("flip-x",xy.x>w-145 || (xy.x>145 && xy.x<screen(point).x));
+            mark.classList.toggle("flip-y",xy.y<45);
+          }
+        }
         if (lock || !draft.every(Number.isFinite) || !(point.w>0 && Math.abs(point.z)<=point.w)) {
           svg.style.visibility="hidden";
           handles.forEach(handle=>handle.hidden=true);
@@ -225,6 +269,19 @@ export class DirectMove {
           l.setAttribute("x1",String(start.x)); l.setAttribute("y1",String(start.y));
           l.setAttribute("x2",String(end.x)); l.setAttribute("y2",String(end.y));
         };
+        reference?.guides.forEach(([a,b],i)=>{
+          const l=outlines[i];
+          const visible=clipDraftLink(clip(a),clip(b));
+          l.style.display=visible?"":"none";
+          if(visible) segment(l,screen(visible[0]),screen(visible[1]));
+        });
+        if (reference && !reference.hover) {
+          const visible=clipDraftLink(point,clip(reference.point));
+          if (visible) {
+            guide.style.display="";
+            segment(guide,screen(visible[0]),screen(visible[1]));
+          }
+        }
         edges.forEach((e,i)=>{
           const visible = clipDraftLink(clip(draftPos(e.from,value)),clip(draftPos(e.to,value)));
           links[i].style.display = visible ? "" : "none";
@@ -240,11 +297,18 @@ export class DirectMove {
           // Project the derivative at the station without stepping past the eye.
           const v = new Vector4(...basis[i].toArray(),0).applyMatrix4(camera.matrixWorldInverse).applyMatrix4(camera.projectionMatrix);
           const axis = new Vector2((v.x*point.w-point.x*v.w)*w, (point.y*v.w-v.y*point.w)*h);
-          const end = axis.normalize().multiplyScalar(74).add(center);
+          const end = axis.clone().setLength(74).add(center);
+          // The projected reference can coincide with an axis handle after
+          // a partial snap. Keep the ring visible and the handle draggable.
+          if(marker && end.distanceTo(marker)<28) {
+            const offset=center.distanceTo(marker);
+            end.copy(axis).setLength(offset<58 ? 90 : offset-30).add(center);
+          }
           segment(arms[i],center,end);
           handle.style.transform = "translate("+end.x+"px,"+end.y+"px)";
         });
-        panel.classList.toggle("at-left",center.x>w-350 && w>610);
+        const snapOnRight=reference && !reference.hover && center.x>w/2;
+        panel.classList.toggle("at-left",(center.x>w-350 || !!snapOnRight) && w>610);
       };
       // Cache placed profile boxes for pointer events. Any file, visibility or
       // placement change rebuilds the boxes and cancels the prior confirmation.
@@ -260,7 +324,9 @@ export class DirectMove {
         const valid = value.every(Number.isFinite);
         if (fixed && !fromLength) length.value = valid ? String(+distance(value,fixed).toFixed(8)) : "";
         let problem = lock || rackIssue || (!valid ? "Enter all three coordinates." :
-          hasGap && !(gap.valueAsNumber>=0) ? "Enter a non-negative gap." :
+          !gap.validity.valid ? "Enter a gap of 0 mm or more." :
+          !friction.validity.valid ? "Enter a friction coefficient of 0 or more." :
+          !rate.disabled && !(rate.valueAsNumber>0) ? "Enter a spring rate above 0 kN/m." :
           fixed && !(length.valueAsNumber>0) ? "Enter a positive length." : "");
         let candidate: PipingNetwork | undefined;
         const snap = "Drag axes in 10 mm steps (Shift 1 mm). Preview only.";
@@ -293,22 +359,36 @@ export class DirectMove {
             problem = "Move would merge distinct stations.";
           if (!problem && edges.some(e=>distance(pos(e.from===node.id?e.to:e.from),value)<1e-6))
             problem = "Move would collapse a connected run.";
-          note.textContent = problem || edges.length+" connected · "+snap;
-          submit.disabled = !!problem || (distance(value,node.position)===0 && gap.valueAsNumber===originalGap);
+          const supportChanged = gapChanged() || frictionChanged() || rateChanged();
+          note.textContent = problem || (supportChanged ? "Preview · Enter applies · Esc cancels" : edges.length+" connected · "+snap);
+          submit.disabled = !!problem || (distance(value,node.position)===0 && !supportChanged);
         }
         note.style.color = problem ? "var(--warn)" : "";
         this.draw();
         return candidate;
       };
       panel.querySelector(".plant-snap")?.remove();
-      const snap=snapControl(panel,net,net.obstacles,(point,dims)=>{
+      const snap=this.snapping=snapControl(panel,net,net.obstacles,(point,dims)=>{
         inputs.forEach((input,i)=>{
           if(dims.includes(axes[i])) input.value=String(point[i]-(midpoint?midpoint[i]:0));
         });
         refresh();
+      },target=>{
+        if(!target && !reference) return;
+        reference=target;
+        if(outlines.length!==(target?.guides.length ?? 0)) {
+          outlines=target?.guides.map(()=>{
+            const l=line("#69f1fd");
+            l.setAttribute("class","move-snap-outline");
+            return l;
+          }) ?? [];
+          outlineLayer.replaceChildren(...outlines);
+        }
+        mark.textContent=target?.label ?? "";
+        this.draw();
       });
-      changes.before(snap);
-      snap.hidden=!!lock;
+      changes.before(snap.section);
+      snap.section.hidden=!!lock;
       const unchanged=()=>current()===net && JSON.stringify(net)===snapshot;
       search=clearSearch(panel.querySelector(".move-search")!,{
         trials:(direction,step,travel)=>clearanceTrials(net,ids,xyz(),rack,direction,step,travel),
@@ -320,14 +400,16 @@ export class DirectMove {
           submit.disabled=true;
         },
         preview:offset=>{
+          snap.clear();
           inputs.forEach((input,i)=>input.value=String(offset[i]));
           refresh();
         }
       });
-      inputs.forEach(input=>{ input.oninput = ()=>refresh(); });
-      gap.oninput = ()=>refresh();
+      inputs.forEach(input=>{ input.oninput = ()=>{snap.clear();refresh();}; });
+      supportRow.oninput = ()=>refresh();
       accept.onchange = ()=>refresh(false,true);
       length.oninput = () => {
+        snap.clear();
         if (fixed && dir && length.valueAsNumber>0) {
           const pos = new Vector3(...fixed).addScaledVector(dir,length.valueAsNumber);
           inputs.forEach((input,i)=>input.value=String(+pos.getComponent(i).toFixed(10)));
@@ -363,8 +445,9 @@ export class DirectMove {
             if (!handle.hasPointerCapture(ev.pointerId)) return;
             const t = offset(ev);
             if (t==null) return;
-            const snap = ev.shiftKey ? .001 : .01;
-            inputs[i].value = String(+(initial[i]+Math.round((t-zero)/snap)*snap).toFixed(10));
+            const step = ev.shiftKey ? .001 : .01;
+            snap.clear();
+            inputs[i].value = String(+(initial[i]+Math.round((t-zero)/step)*step).toFixed(10));
             refresh();
           };
           handle.onlostpointercapture = ()=>{ handle.onpointermove = null; };
@@ -384,8 +467,10 @@ export class DirectMove {
         if (!run) {
           const edited = network.nodes.find(n=>n.id===node.id)!;
           edited.position = xyz();
-          if (hasGap && (edited.support.kind==="guide" || edited.support.kind==="lineStop"))
-            edited.support.clearanceM = gap.valueAsNumber/1000;
+          const s = edited.support;
+          if (gapChanged() && (s.kind==="guide" || s.kind==="lineStop")) s.clearanceM = gap.valueAsNumber/1000;
+          if (frictionChanged() && (s.kind==="rest" || s.kind==="guide" || s.kind==="lineStop")) s.friction = friction.valueAsNumber;
+          if (rateChanged() && s.kind==="spring") s.rateKnM = rate.valueAsNumber;
         }
         this.close();
         apply(network);
@@ -403,5 +488,6 @@ export class DirectMove {
     };
     whole.onchange = choose.onchange = reset;
     reset();
+    if (!choose.hidden) choose.focus({preventScroll:true});
   }
 }

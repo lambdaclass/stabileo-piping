@@ -194,8 +194,12 @@ const CSV_HEADER = [
 ];
 
 /** RFC 4180 cell, with a leading apostrophe when a spreadsheet would run the text as a formula. */
+export function spreadsheetText(value: string): string {
+  return /^\s*[=+\-@＝＋－＠\t\r]/.test(value) ? "'" + value : value;
+}
+
 export function textCell(value: string): string {
-  const guarded = /^\s*[=+\-@＝＋－＠\t\r]/.test(value) ? "'" + value : value;
+  const guarded = spreadsheetText(value);
   return /[",\n\r]/.test(guarded) ? '"' + guarded.replace(/"/g, '""') + '"' : guarded;
 }
 

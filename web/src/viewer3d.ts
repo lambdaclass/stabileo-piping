@@ -47,6 +47,9 @@ import type {
   SupportReactionResult,
   Vec3,
 } from "./types.ts";
+import { patchSurfaceShader, pipeTintOf, steelClassOf, surfaceOf, type SteelClass } from "./viewer-finishes.ts";
+import { DEFAULT_LIGHTING, LIGHTING_KEYS, lightIntensities, sanitizeLighting, turnOffset } from "./viewer-lighting.ts";
+import { StudioOcclusion } from "./viewer-occlusion.ts";
 import { MeshBatch, arcPoints, cylX, flangeDims, makeFrame, weldBead, type PartColor } from "./viewer-parts.ts";
 import {
   HEX,
@@ -209,6 +212,8 @@ const STUDIO_FINISH = new Map([
   [HEX.weld, 0x597384], [HEX.pumpCasing, 0x15b7a5], [HEX.motor, 0x3974ac],
   [HEX.baseplate, 0x415569], [HEX.post, 0x7592a4], [HEX.valveBody, 0xf6a12b],
 ]);
+/** Palette name of each component colour: the drawing role a studio finish is chosen by. */
+const HEX_ROLE = new Map<number, string>(Object.entries(HEX).map(([role, hex]) => [hex, role]));
 const COLOR_DEFORMED = 0xc2255c;
 const DEFORM_PERIOD_MS = 2400;
 const GHOST_OPACITY = 0.22;
@@ -245,9 +250,16 @@ export interface ViewerDisplayOptions {
   insulation: boolean;
   inspection: boolean;
   shadows: boolean;
+  ambientOcclusion: boolean;
   /** Depth-tested centre strokes for runs narrower than two pixels in a plant overview. */
   overviewLines: boolean;
   collisionRings: boolean;
+  /** Studio key light, percent of the built-in intensity. */
+  keyLight: number;
+  /** Studio fill light, percent of the built-in intensity. */
+  fillLight: number;
+  /** Turn of the Studio key and fill lights about vertical, degrees. */
+  lightAzimuth: number;
 }
 
 export const DEFAULT_DISPLAY: ViewerDisplayOptions = {
@@ -271,8 +283,10 @@ export const DEFAULT_DISPLAY: ViewerDisplayOptions = {
   insulation: true,
   inspection: false,
   shadows: true,
+  ambientOcclusion: false,
   overviewLines: true,
   collisionRings: true,
+  ...DEFAULT_LIGHTING,
 };
 
 /** A "nice" 1/2/5 × 10^k number at or below `v`. */
@@ -551,6 +565,7 @@ export class PipingViewer3D {
   private readonly keyLight: THREE.DirectionalLight;
   private readonly fillLight: THREE.DirectionalLight;
   private readonly shadowGround: THREE.Mesh;
+  private readonly occlusion = new StudioOcclusion();
 
   private structure?: StructuralLayer;
   // Only seats explicitly accepted in this session can shorten a schematic post.
@@ -590,6 +605,10 @@ export class PipingViewer3D {
   private readonly matSupport: THREE.MeshStandardMaterial;
   private readonly matCrease = new THREE.LineBasicMaterial({ color: 0x23394b, transparent: true, opacity: 0.7, depthWrite: false });
   private readonly rim = { value: 0 };
+  /** 1 while studio finishes apply; 0 leaves every technical style on the plain batch materials. */
+  private readonly surfaceMix = { value: 0 };
+  /** Steel family of each run, from its recorded material. Rebuilt with the scene. */
+  private steelByEdge = new Map<number, SteelClass>();
   private readonly matInsulation: THREE.MeshStandardMaterial;
   private readonly matAnnotation: THREE.MeshBasicMaterial;
   private readonly matDeformed: THREE.MeshStandardMaterial;
@@ -822,6 +841,18 @@ export class PipingViewer3D {
     this.keyLight.position.set(28, -22, 36);
     this.keyLight.castShadow = true;
     this.keyLight.shadow.mapSize.set(2048, 2048);
+    // Only the static solid and support batches cast shadows. Orbiting the
+    // model changes neither these meshes nor the light's orthographic view.
+    this.keyLight.shadow.autoUpdate = false;
+    let solidsVisible: boolean | undefined;
+    this.scene.onBeforeRender = () => {
+      // Overview hides both batches temporarily. Also catch direct draws by
+      // the four linked views and full-detail draws during PNG capture.
+      if (solidsVisible !== this.solidGroup.visible) {
+        this.keyLight.shadow.needsUpdate = true;
+        solidsVisible = this.solidGroup.visible;
+      }
+    };
     this.keyLight.shadow.bias = -0.0004;
     this.keyLight.shadow.normalBias = 0.02;
     this.keyLight.shadow.radius = 3;
@@ -853,6 +884,9 @@ export class PipingViewer3D {
       // Crease edges alone miss the silhouette of a smooth cylinder or bend.
       mat.onBeforeCompile = shader => {
         shader.uniforms.rimStrength = this.rim;
+        shader.uniforms.surfaceMix = this.surfaceMix;
+        patchSurfaceShader(shader);
+        this.occlusion.patch(shader);
         shader.fragmentShader = "uniform float rimStrength;\n" + shader.fragmentShader.replace(
           "#include <opaque_fragment>",
           `float facing = abs(dot(normal, normalize(vViewPosition)));
@@ -917,7 +951,7 @@ export class PipingViewer3D {
       this.framingPreset = null;
     };
     this.onControlsChangeBound = () => {
-      this.navigationUntil=performance.now()+180;
+      this.controlsChanged = true;
       this.wavePicker?.leave();
       this.labelsDirty = true;
     };
@@ -928,6 +962,7 @@ export class PipingViewer3D {
     canvas.addEventListener("pointerup", this.onPointerUpBound);
     canvas.addEventListener("pointerleave", this.onPointerLeaveBound);
     canvas.addEventListener("contextmenu", this.onContextMenuBound);
+    canvas.addEventListener("webglcontextrestored", this.onContextRestored);
     this.controls.addEventListener("start", this.onControlsStartBound);
     this.controls.addEventListener("change", this.onControlsChangeBound);
     gizmoCanvas.addEventListener("click", this.onGizmoClickBound);
@@ -1324,6 +1359,15 @@ export class PipingViewer3D {
   public setDisplayOptions(options: Partial<ViewerDisplayOptions>): void {
     const previous = this.display;
     this.display = { ...this.display, ...options };
+    if (previous.supports !== this.display.supports) this.occlusion.invalidate();
+    if (previous.ambientOcclusion && !this.display.ambientOcclusion) this.occlusion.dispose();
+    Object.assign(this.display, sanitizeLighting(this.display));
+    // A light change alone touches three uniforms: no scene, label or finish work.
+    const changed = (Object.keys(this.display) as (keyof ViewerDisplayOptions)[]).filter(key => previous[key] !== this.display[key]);
+    if (changed.length && changed.every(key => (LIGHTING_KEYS as readonly string[]).includes(key))) {
+      this.applyLighting();
+      return;
+    }
     if (previous.orthographic !== this.display.orthographic) this.switchProjection();
     if ((previous.finish !== this.display.finish || previous.drafting !== this.display.drafting || previous.posts !== this.display.posts) && this.bundle) {
       this.rebuildScene();
@@ -1556,7 +1600,9 @@ export class PipingViewer3D {
     this.isolated = view.isolated.length ? new Set(view.isolated) : null;
     this.hiddenEdges = new Set(view.hidden ?? []);
     this.fadedEdges = new Set(view.faded ?? []);
-    this.setDisplayOptions({ ...view.display, finish: view.display.finish ?? "cad" });
+    // Views saved before adjustable lighting carry no light values: they open on the built-in rig.
+    this.setDisplayOptions({ ...view.display, ...sanitizeLighting(view.display), finish: view.display.finish ?? "cad",
+      ambientOcclusion: view.display.ambientOcclusion === true });
     this.refreshVisibility();
     this.setCut(volume?.box);
     this.restorePose(view.pose);
@@ -1584,6 +1630,8 @@ export class PipingViewer3D {
   public setCut(box?: CutBox): void {
     this.section = box ? new SectionVolume(box) : undefined;
     this.renderer.clippingPlanes = this.section?.planes ?? [];
+    this.occlusion.invalidate();
+    this.keyLight.shadow.needsUpdate = true;
     this.syncMeasureVisibility();
     this.labelsDirty = true;
     this.hideTooltip();
@@ -2065,13 +2113,23 @@ export class PipingViewer3D {
     if (this.bundle) this.applyCameraPreset("fit", false);
   }
 
-  // One camera, projection and clipping volume for both panes. Only the
-  // displayed displacement mesh changes between the two draws.
-  private navigationUntil=0;
+  private controlsChanged = false;
+  private navigationUntil = 0;
+  private readonly previousProjection = new THREE.Matrix4();
 
+  /** Start time and camera motion of each displayed frame, excluding exports. */
+  public onFrameSample?: (startMs: number, cameraChanged: boolean) => void;
+
+  private readonly onContextRestored = () => {
+    this.occlusion.invalidate();
+    this.keyLight.shadow.needsUpdate = true;
+  };
+
+  // During navigation, the two smaller plant trials benefited from symbols
+  // too. Keep the previous distance and size limits for a stationary view.
   private plantOverview(moving=false): boolean {
     if (!this.display.overviewLines || this.display.style !== "solid" || this.colorMode !== "model" ||
-        this.edgeGeoms.size < 1500 || this.splitLabels || this.deformPoints || this.section ||
+        this.edgeGeoms.size < (moving ? 600 : 1500) || this.splitLabels || this.deformPoints || this.section ||
         this.measure.active || this.accessDraft || this.envelopeLayer || this.fadedEdges.size || this.playback || this.isolated ||
         this.display.inspection || this.display.restraintArrows || this.move.active) return false;
     // Only substitute symbols at rest when even the widest insulated pipe is
@@ -2082,7 +2140,14 @@ export class PipingViewer3D {
 
   private renderFrame(interactive=false) {
     const r = this.renderer;
-    if (interactive && this.plantOverview(!!this.cameraAnim || performance.now()<this.navigationUntil)) {
+    // The same window covers orbit/pan inertia, wheel zoom and animated presets.
+    // Never change the saved preference, free the depth target or reduce a PNG.
+    const moving = interactive && (!!this.cameraAnim || performance.now() < this.navigationUntil);
+    const overview = interactive && this.plantOverview(moving);
+    const ao = this.display.ambientOcclusion && this.occlusionAdjustable();
+    const state = !ao ? "off" : moving ? "paused" : overview ? "overview" : "active";
+    if (interactive && this.stage.dataset.occlusionState !== state) this.stage.dataset.occlusionState = state;
+    if (overview) {
       const groups=[this.solidGroup,this.insulationGroup,this.supportGroup,this.directionGroup];
       const shown=groups.map(g=>g.visible), lines=this.centerlineGroup.visible;
       const children=this.centerlineGroup.children.map(c=>c.visible);
@@ -2099,9 +2164,13 @@ export class PipingViewer3D {
       return;
     }
     if (!this.splitLabels) {
-      r.render(this.scene,this.camera);
+      if (state === "active")
+        this.occlusion.render(r, this.scene, this.camera, [this.solidGroup, this.supportGroup]);
+      else r.render(this.scene,this.camera);
       return;
     }
+    // One camera, projection and clipping volume for both panes. Only the
+    // displayed displacement mesh changes between the two draws.
     const meshes = this.deformedGroup.children;
     const w = Math.floor(this.viewWidth/2);
     r.setScissorTest(true);
@@ -2156,6 +2225,7 @@ export class PipingViewer3D {
     canvas.removeEventListener("pointerup", this.onPointerUpBound);
     canvas.removeEventListener("pointerleave", this.onPointerLeaveBound);
     canvas.removeEventListener("contextmenu", this.onContextMenuBound);
+    canvas.removeEventListener("webglcontextrestored", this.onContextRestored);
     this.controls.removeEventListener("start", this.onControlsStartBound);
     this.controls.removeEventListener("change", this.onControlsChangeBound);
     this.gizmoCanvas.removeEventListener("click", this.onGizmoClickBound);
@@ -2170,6 +2240,7 @@ export class PipingViewer3D {
     this.backdropTexture.dispose();
     this.studioTexture.dispose();
     this.envTexture.dispose();
+    this.occlusion.dispose();
     this.renderer.dispose();
 
     this.markDistance();
@@ -2320,18 +2391,9 @@ export class PipingViewer3D {
     this.boundsSpanXY = Math.max(size.x, size.y, 6.0);
 
     const d = this.boundsDiag * 1.8;
-    this.keyLight.position.set(
-      this.boundsCenter.x + d * 0.55,
-      this.boundsCenter.y - d * 0.42,
-      this.boundsCenter.z + d * 1.15,
-    );
     this.keyLight.target.position.copy(this.boundsCenter);
     this.keyLight.target.updateMatrixWorld();
-    this.fillLight.position.set(
-      this.boundsCenter.x - d * 0.78,
-      this.boundsCenter.y + d * 0.85,
-      this.boundsCenter.z + d * 0.55,
-    );
+    this.aimLights();
     // Shadow camera fitted to the model (orthographic, around the key light's view).
     const cam = this.keyLight.shadow.camera;
     const half = this.boundsDiag * 0.62;
@@ -2345,6 +2407,38 @@ export class PipingViewer3D {
     this.keyLight.shadow.normalBias = Math.max(0.01, this.boundsDiag * 0.0008);
     this.shadowGround.scale.set(this.boundsSpanXY * 3, this.boundsSpanXY * 3, 1);
     this.shadowGround.position.set(this.boundsCenter.x, this.boundsCenter.y, this.boundsMinZ - 0.005);
+  }
+
+  /** True while the adjustable lighting applies: Studio finish on the model colours. */
+  public lightingAdjustable(): boolean {
+    return this.display.finish === "studio" && this.colorMode === "model";
+  }
+
+  public occlusionAdjustable(): boolean {
+    const { style } = this.display;
+    return this.lightingAdjustable() && (style === "solid" || style === "edges") && !this.deformPoints && !this.splitLabels;
+  }
+
+  /** Key and fill around the model. The shadow frustum is symmetric about the target, so a turn keeps it fitted. */
+  private aimLights(): void {
+    // Also reached when geometry, support visibility or the finish changes.
+    this.keyLight.shadow.needsUpdate = true;
+    const d = this.boundsDiag * 1.8;
+    const turn = this.lightingAdjustable() ? this.display.lightAzimuth : 0;
+    const [kx, ky] = turnOffset(d * 0.55, -d * 0.42, turn);
+    this.keyLight.position.set(this.boundsCenter.x + kx, this.boundsCenter.y + ky, this.boundsCenter.z + d * 1.15);
+    const [fx, fy] = turnOffset(-d * 0.78, d * 0.85, turn);
+    this.fillLight.position.set(this.boundsCenter.x + fx, this.boundsCenter.y + fy, this.boundsCenter.z + d * 0.55);
+  }
+
+  /** Light gains and direction only: materials, geometry, colours and labels are left alone. */
+  private applyLighting(): void {
+    const adjust = this.lightingAdjustable();
+    const { key, fill } = lightIntensities(adjust && this.display.inspection, adjust, this.display);
+    this.keyLight.intensity = key;
+    this.fillLight.intensity = fill;
+    this.aimLights();
+    this.stage.dataset.lightRig = [key, fill, adjust ? this.display.lightAzimuth : 0].map(v => +v.toFixed(4)).join(" ");
   }
 
   private makeCamera(): THREE.OrthographicCamera | THREE.PerspectiveCamera {
@@ -2586,11 +2680,16 @@ export class PipingViewer3D {
     };
     const cad = this.display.drafting;
     const palette = this.display.finish === "studio" ? STUDIO_FINISH : cad ? CAD_FINISH : undefined;
+    // Bare pipe wall of a recognised steel family. Only in the studio model view; data colours win.
+    let solids = true;
+    const steelTint = (pc: PartColor & { kind: "edge" }) =>
+      solids && this.surfaceMix.value && pc.role === "pipe" && pc.modelHex === HEX.pipe
+        ? pipeTintOf(this.steelByEdge.get(pc.edgeId) ?? "unknown") : undefined;
     const selKey = targetKey(this.selection);
     const resolve = (pc: PartColor, key: string | null): THREE.Color => {
       const c = this.tmpColor;
       if (pc.kind === "fixed") c.setHex(palette?.get(pc.hex) ?? pc.hex);
-      else c.setHex(mapped(pc.edgeId) ?? palette?.get(pc.modelHex) ?? pc.modelHex);
+      else c.setHex(mapped(pc.edgeId) ?? steelTint(pc) ?? palette?.get(pc.modelHex) ?? pc.modelHex);
       if (key && (key === selKey || this.groupedRuns.has(key))) {
         // Keep motor, fasteners and frame distinguishable from the selected casing.
         const steel = pc.kind === "fixed" && (pc.hex === HEX.post || pc.hex === HEX.supportPlate || pc.hex === HEX.bolt);
@@ -2611,7 +2710,8 @@ export class PipingViewer3D {
       return c;
     };
     for (const batch of this.batches) batch.recolor(resolve, keys);
-    if (keys && !this.centerlineGroup.visible && !this.plantOverview()) return;
+    solids = false;
+    if (keys && !this.centerlineGroup.visible && !this.plantOverview(true)) return;
     // Single-line view: one colour per element.
     if (this.centerlineGeo && this.centerlineColors) {
       const arr = this.centerlineColors;
@@ -2728,6 +2828,8 @@ export class PipingViewer3D {
   }
 
   private rebuildScene(): void {
+    this.occlusion.invalidate();
+    this.stage.dataset.sceneBuilds = String(Number(this.stage.dataset.sceneBuilds ?? 0) + 1);
     for (const g of this.allGroups()) disposeObjectTree(g, this.sharedMaterials);
     this.pickPrims = [];
     this.targetBounds.clear();
@@ -2780,6 +2882,19 @@ export class PipingViewer3D {
     const bounds = this.targetBounds;
     const tmpBox = this.tmpBox;
     const inspected = this.inspected;
+    // Finish by recorded material and drawing role. Unrecognised materials stay neutral.
+    const steelByMaterial = new Map<string, SteelClass>();
+    this.steelByEdge = new Map(network.edges.map(edge => {
+      let steel = steelByMaterial.get(edge.material);
+      if (!steel) steelByMaterial.set(edge.material, steel = steelClassOf(network.materials[edge.material]));
+      return [edge.id, steel];
+    }));
+    const surface = (finish: Finish, color: PartColor) => {
+      if (finish !== "metal" && finish !== "paint" && finish !== "support") return undefined;
+      return color.kind === "fixed"
+        ? surfaceOf(finish, HEX_ROLE.get(color.hex))
+        : surfaceOf(finish, color.role === "pipe" ? "pipe" : HEX_ROLE.get(color.modelHex), this.steelByEdge.get(color.edgeId));
+    };
     const sink: PartSink = {
       flangeProfile: (key, end) => inspected && key === inspected.key && end === inspected.end
         ? inspected.profile : undefined,
@@ -2797,7 +2912,7 @@ export class PipingViewer3D {
         }
         if (key?.startsWith("edge:") && this.fadedEdges.has(Number(key.slice(5))) && finish !== "glyph") {
           faded[finish === "insulation" ? 1 : 0].add(geo, frame, color, key);
-        } else byFinish[finish].add(geo, frame, color, key);
+        } else byFinish[finish].add(geo, frame, color, key, surface(finish, color));
       },
     };
 
@@ -3519,8 +3634,7 @@ export class PipingViewer3D {
     const xray = style === "xray" && !ghost;
     const studio = this.display.finish === "studio" && this.colorMode === "model";
     const inspection = studio && this.display.inspection;
-    this.keyLight.intensity = inspection ? 2.15 : 1.8;
-    this.fillLight.intensity = inspection ? .86 : .28;
+    this.applyLighting();
     this.fillLight.color.setHex(inspection ? 0xa2d8ff : 0xe8f0ff);
     this.matSupport.metalness = studio ? .38 : .12;
     this.matSupport.roughness = studio ? .44 : .52;
@@ -3529,6 +3643,12 @@ export class PipingViewer3D {
     (this.shadowGround.material as THREE.ShadowMaterial).opacity = inspection ? .45 : studio ? .32 : .24;
     for (const group of [this.solidGroup,this.supportGroup]) {
       for (const mesh of group.children) mesh.receiveShadow = studio && shadows && mesh.castShadow;
+    }
+    const mix = studio && style !== "wireframe" && !ghost ? 1 : 0;
+    if (this.surfaceMix.value !== mix) {
+      this.surfaceMix.value = mix;
+      // The shader and vertex colours must both drop the finish on a style change.
+      this.recolorAll();
     }
     this.matMetal.roughness = inspection ? .23 : studio ? 0.30 : 0.36;
     this.rim.value = outlined ? 0.88 : this.display.drafting ? 0.44 : 0;
@@ -4217,16 +4337,20 @@ export class PipingViewer3D {
   // ---------------------------------------------------------------------------
 
   private raycastPointer(ev: MouseEvent): SelectionTarget {
+    return this.pointerHit(ev)?.target ?? null;
+  }
+
+  private pointerHit(ev: MouseEvent, filter?: "edge"|"obstacle") {
     if (this.pickPrims.length === 0) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
     const fraction = (ev.clientX - rect.left) / rect.width;
     this.pointerNdc.x = (this.splitLabels ? 2*fraction - (fraction < .5 ? 0 : 1) : fraction) * 2 - 1;
     this.pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
-    return this.pickAt(this.pointerNdc, this.camera)?.target ?? null;
+    return this.pickAt(this.pointerNdc, this.camera, filter);
   }
 
-  private pickAt(ndc: THREE.Vector2, camera: THREE.Camera) {
+  private pickAt(ndc: THREE.Vector2, camera: THREE.Camera, filter?: "edge"|"obstacle") {
     this.raycaster.setFromCamera(ndc, camera);
     const ray = this.raycaster.ray;
     const onRay = new THREE.Vector3();
@@ -4236,6 +4360,7 @@ export class PipingViewer3D {
     let bestObstacle: { t: number; target: Exclude<SelectionTarget, null> } | null = null;
     const solid = this.display.style !== "centerline";
     for (const prim of this.pickPrims) {
+      if (filter && prim.target.kind !== filter) continue;
       if (this.hiddenKey(targetKey(prim.target))) continue;
       if (!this.display.obstacles && prim.target.kind === "obstacle") continue;
       if (!this.display.supports && prim.target.kind === "node" && prim.kind === "obb") continue;
@@ -4300,7 +4425,9 @@ export class PipingViewer3D {
       picker.point(ev,this.camera,false,v=>!this.section || this.section.contains(v));
       return;
     }
-    const hit = this.raycastPointer(ev);
+    const picked = this.pointerHit(ev, this.move.snapFilter);
+    const hit = picked?.target ?? null;
+    this.move.hoverSnapTarget(hit, picked?.point);
     const key = targetKey(hit);
     this.renderer.domElement.style.cursor = hit ? "pointer" : "grab";
     if (this.hoveredKey !== key) {
@@ -4330,10 +4457,17 @@ export class PipingViewer3D {
       picker.point(ev,this.camera,true,v=>!this.section || this.section.contains(v));
       return;
     }
+    const filter = this.move.snapFilter;
+    if (filter) {
+      const picked = this.pointerHit(ev, filter);
+      this.move.pickSnapTarget(picked?.target ?? null, picked?.point);
+      return;
+    }
     this.callbacks.onSelect(this.raycastPointer(ev), ev.ctrlKey || ev.metaKey);
   }
 
   private handlePointerLeave(): void {
+    this.move.hoverSnapTarget(null);
     this.wavePicker?.leave();
     if (this.hoveredKey !== null) {
       const previous = this.hoveredKey;
@@ -4559,6 +4693,13 @@ export class PipingViewer3D {
     this.controls.update();
     this.syncOverviewLines();
     if (this.flowArrowsGroup.visible) this.arrows?.orient(this.camera,this.viewHeight,this.isolated);
+    // Controls can emit change between frames. Start the grace period at
+    // presentation so even a slow GPU displays the first frame without AO.
+    // OrbitControls filters out rounding drift in position and rotation.
+    const changed = this.controlsChanged || !this.previousProjection.equals(this.camera.projectionMatrix);
+    this.controlsChanged = false;
+    this.previousProjection.copy(this.camera.projectionMatrix);
+    if (changed) this.navigationUntil = performance.now() + 180;
     this.renderFrame(true);
     this.renderAxisGizmo();
     this.measure.draw(this.camera, this.labelsDirty);
@@ -4575,6 +4716,7 @@ export class PipingViewer3D {
       this.labelsDirty = false;
       this.nextLabelLayout = now + 40;
     }
+    this.onFrameSample?.(now, changed);
   }
 }
 

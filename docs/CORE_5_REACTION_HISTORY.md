@@ -38,9 +38,62 @@ Run the [external reader](../experimental/transient-review/check_loads.py) with 
 python3 experimental/transient-review/check_loads.py reaction-differences.csv damper-loads.csv
 ```
 
-Exit 2 indicates invalid, missing or inconsistent evidence, including mixed runs or legacy exports without identity fields. Exit 1 calls for review when stress is unverified, utilization exceeds one, a load comparison is missing or either supplied family is sensitive. Exit 0 means the supplied tables raised no flags. The reader checks the saved differences, thresholds and comparison flags. It cannot authenticate the file, reconstruct the original time histories, check an omitted family or approve loads for transfer. A matching network hash alone says nothing about the transient settings or solver version.
+Both families must agree on the full and reduced mode counts. Their review flags remain independent. The reader checks the saved differences, thresholds and comparison flags. A change in peak magnitude cannot exceed the largest simultaneous difference. A damper sample cannot exceed its own absolute peak and must match the signed peak if the times coincide.
+
+Use `--timeline` with one [probe timeline](VIEWER_12_HISTORY.md#export-and-regression) from that solve to cross-check the run, revision, condition, event and stress evidence on each structural step. For example, with probe N10, run
+
+```sh
+python3 experimental/transient-review/check_loads.py reaction-differences.csv damper-loads.csv --timeline surge-timeline-N10.csv
+```
+
+The structural clock must increase from zero at a single probe. The largest sampled governing ratio must equal the load tables' peak ratio. Every reaction difference, damper peak and damper difference must fall at an interval midpoint, including intervals between saved hydraulic heads. The JSON `timeline` entry reports the probe ID and structural sample count. The reader does not check the head or motion values.
+
+### Check the intended solve
+
+Select **Export run record JSON** beside the run ID. Keep the record from the intended solve separately. Give the reader both complete load families if the record lists both. The probe timeline remains optional.
+
+```sh
+python3 experimental/transient-review/check_loads.py reaction-differences.csv damper-loads.csv \
+  --expect-run run-0123456789ab.json --timeline surge-timeline-N13.csv
+```
+
+The example filenames stand for the downloads. The reader matches the full solve ID, network fingerprint, CSV-safe condition, event, stress evidence, peak ratio and expected row counts. With a timeline, it checks the number of samples too. An older solve on an identical network has a different run ID. Without the record a whole family can be absent, and a complete stale set can agree with itself.
+
+The record carries the hydraulic pass flag, counts of warnings and violations, and the first column separation time when present. Any hydraulic flag calls for review even if the stress and mode checks are clear. The JSON output includes `expected_run_matched` and `hydraulics` only when the record was checked. The load CSVs alone carry no hydraulic verdict.
+
+| Exit | Meaning |
+| --- | --- |
+| 2 | Invalid, missing or inconsistent evidence. Examples include mixed runs or modes, missing identity fields, unknown or duplicate issue codes, the `unverified` placeholder and a mesh warning present only in the timeline. |
+| 1 | Review required. This includes a reported stress issue such as `spanMeshLimit`, utilization above one, an absent mode comparison or sensitivity in either supplied family. |
+| 0 | The supplied tables raised no flags. |
+
+The reader cannot authenticate the files, detect every edit, reconstruct the original force histories or approve loads for transfer. A record taken from the wrong solve can agree with the wrong tables. Keep the independent copy under the receiving team’s control. The network hash alone says nothing about the transient settings or solver version.
+
+Run the synthetic controls from the repository root with `python3 -B -m unittest discover -s experimental/transient-review -v`. They cover mixed bases, independent review flags, inconsistent peaks, missing evidence, mesh warnings and a nonuniform clock with sparse heads.
 
 The browser integration test writes real workbench downloads to a temporary directory and invokes the reader. From `web/`, run `npm run build:wasm && npm run build && node --test ../experimental/transient-review/export.test.mjs` with Chromium installed for Playwright.
+
+### HX-201 station integration test
+
+The [browser test](../experimental/transient-review/export.test.mjs) opens [Twin pumps & exchanger](examples/industrial-station.json) in the workbench. The [surge solver](../crates/piping-hydraulics/src/surge.rs) requires numeric loss coefficients and rejects the 13 edges with explicit hydraulic fittings. The test makes a temporary copy with each affected edge's `minor_loss_k` set to the total `minorLossK` from the steady solution, including its existing losses. It removes the corresponding fitting lists to avoid counting them twice. All 63 nodes and 63 edges remain. Before the transient, the test checks the steady flow and head loss on every edge against the original within 10⁻¹⁰ m³/s and 10⁻¹⁰ m respectively. This fixes the coefficients at one operating point.
+
+For OPE1, close E11 over 0.05 s from time zero and request 0.2 s with four minimum reaches, 100 target head samples and probes N10, N11 and N13. Use eight modes, 3% damping, DLF zero and one X damper at N13 with 10,000 N·s/m and zero deadband. The workbench compares four and eight modes.
+
+| Download | Observed result |
+| --- | --- |
+| Reaction differences | 54 rows for 27 supports. At N17 the peak forces are 20.670 and 20.826 kN. The same-time difference of 1.470 kN at 130.281 ms triggers review despite the similar peaks. |
+| Damper loads | Two rows. The full-basis peak is −1,041.41 N at 53.996 ms. At the largest difference the signed forces are +20.59 and −1,041.00 N. |
+| N13 timeline | 2,922 structural samples and 102 saved heads. Peak network utilization is 48.5076% at 122.919 ms, between saved heads. The cursor shows +4.48831 mm in X at the bend midpoint and a dash for head. |
+
+The test reconstructs the full-basis damper force from consecutive N13 displacements using `F = −c Δx / Δt` at each midpoint. It checks the signed peak, peak time, force at the largest difference and dissipated energy `Σ(−F Δx)`. All three downloads retain `modeSensitive`. Both load families require review and the reader exits 1. Clearing the stress warning in both load tables while leaving the timeline intact gives exit 2.
+
+The hydraulic run also reports column separation at E12. The load CSVs omit this hydraulic failure. The test checks the separate JSON record, the hydraulic flags and both family counts. This synthetic integration test provides no field measurements, convergence evidence or approval for transferring loads.
+
+To save the visible history at peak stress, run from `web/` with a current build. The test prints elapsed time from submission to results and the sample counts. Omit `HX_HISTORY_SHOT` to skip the screenshot.
+
+```sh
+HX_HISTORY_SHOT=/tmp/hx-201.png node --test --test-name-pattern=HX-201 ../experimental/transient-review/export.test.mjs
+```
 
 ## Comparison
 
@@ -79,3 +132,5 @@ cargo test --release --locked -p piping-stress --test response_spectrum reversin
 ```
 
 This is a synthetic mechanical test. Hydraulic feedback, time-varying support contact and measurements from an installation remain open. The check is separate from the published V&V totals.
+
+A second control translates every station with X ≥ 14 m by another 240 m in X in an in-memory copy. This deliberately extends E30 and E53 to trigger the span mesh limit with four requested modes. It checks the warning path only. The original station remains unchanged. Stripping `spanMeshLimit` and declaring the stress verified in both load tables and the timeline still produces exit 2 against the retained run record.

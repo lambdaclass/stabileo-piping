@@ -1,6 +1,8 @@
 import { lineAssignments } from "./line-assignment-view.ts";
 import { assignLine, withLineChanges, type LineChanges } from "./line-spec.ts";
-import { columns, draftNetwork, editPipe, editablePipes, pasteBlock, pipeCells, type EditMap } from "./pipe-sheet.ts";
+import { pipePreview } from "./pipe-sheet-preview.ts";
+import { cellErrors, columns, draftNetwork, editablePipes, fillRange, pasteRange, pipeCells, pipeRange, typeCell,
+  type CellErrors, type EditMap, type PipeRange } from "./pipe-sheet.ts";
 import { pipe_metal_area_m2 as area } from "./wasm/piping_wasm.js";
 import { lineSchedule, scheduleMatches, type LineSchedule, type ScheduleRow } from "./line-schedule.ts";
 import { exportSchedule, scheduleHead, scheduleRows, scheduleSummary } from "./line-schedule-view.ts";
@@ -20,21 +22,24 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
       <button type="button" class="sub-pill active" data-view="edit" aria-pressed="true">Edit pipes</button>
       <button type="button" class="sub-pill" data-view="schedule" aria-pressed="false">Line schedule</button></div><button aria-label="Close worksheet" class="icon-close">×</button></header>
     <section><input type="search" aria-label="Filter pipes" placeholder="Filter by tag, E# or material">
-    <button class="btn btn-xs" data-action="fill">Fill column down</button>
+    <button class="btn btn-xs" data-action="fill-range" title="Copy the first row down the selected columns">Fill range</button>
+    <button class="btn btn-xs" data-action="fill" title="Copy the active cell through the last filtered pipe">Fill column down</button>
     <button class="btn btn-xs" data-action="undo">Undo edit</button>
     <span></span><button class="btn btn-xs" data-action="prev">Previous</button><button class="btn btn-xs" data-action="next">Next</button>
     <button class="btn btn-xs" data-action="export" hidden>Export CSV</button></section>
-    <p class="sheet-help">Paste a rectangular range from a spreadsheet. Fill runs from the active cell through the last filtered pipe, across pages.</p>
+    <p class="sheet-help">Paste tab-separated cells without headers. Use decimal points and the units shown. Shift+click or Shift+arrows selects a range. Fill range copies its top row down.</p>
     <div class="ls-lines" hidden></div>
     <div class="ls-summary" hidden></div>
     <div class="ls-revision" hidden><span></span><code></code></div>
     <details class="ls-source" hidden><summary></summary><ul></ul></details>
+    <div class="sheet-selection" aria-live="polite" hidden></div>
     <div class="sheet-scroll"><table><thead><tr><th>Run</th>${columns.map(c=>'<th>'+c+'</th>').join("")}</tr></thead><tbody></tbody></table></div>
+    <details class="sheet-preview" hidden></details>
     <p class="sheet-material"></p>
     <p class="sheet-review">All edited rows apply together, including hidden rows. Review size transitions, bend radii, nozzle sizes and catalogue assignments after resizing.</p>
     <footer><strong role="status"></strong><button class="btn btn-sm">Cancel</button><button class="btn btn-sm btn-primary" disabled>Apply &amp; solve</button></footer>`;
   const get=(s:string)=>dialog.querySelector<HTMLElement>(s)!;
-  const [fill,undo,prev,next,save,cancel,commit]=Array.from(dialog.querySelectorAll<HTMLButtonElement>("button.btn"));
+  const [fillSelected,fill,undo,prev,next,save,cancel,commit]=Array.from(dialog.querySelectorAll<HTMLButtonElement>("button.btn"));
   const filter=dialog.querySelector<HTMLInputElement>("input")!;
   const body=get("tbody"), head=get("thead"), summary=get(".ls-summary"), scroll=get(".sheet-scroll"), status=get("strong");
   const help=get(".sheet-help"), editHead=head.innerHTML, editHelp=help.textContent;
@@ -61,7 +66,12 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
   let lines:LineChanges=new Map();
   const limit=60, history:{draft:EditMap;lines:LineChanges}[]=[];
   const editCount=()=>new Set([...draft.keys(),...lines.keys()]).size;
-  const failures=new Map<number,string>();
+  const failures=new Map<number,CellErrors>();
+  const panel=dialog.querySelector<HTMLDetailsElement>(".sheet-preview")!;
+  const preview=pipePreview(panel,byId,locate);
+  const selection=get(".sheet-selection");
+  let anchor:[number,number]|undefined;
+  const selectedRange=()=>anchor && active?pipeRange(...anchor,...active):undefined;
   // Each view keeps its own filter, page and scroll position.
   let listing=false, other={query:"",page:0,top:0};
   let schedule:LineSchedule|undefined, listed:ScheduleRow[]=[], changed=new Set<number>(), gapsOnly=false;
@@ -84,12 +94,12 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
   const show=(message?:string)=>{
     const count=editCount();
     const issue=failures.entries().next().value;
-    const error=message || (issue?"E"+issue[0]+" · "+issue[1]:"");
+    const error=message || (issue?"E"+issue[0]+" · "+issue[1].values().next().value:"");
     status.textContent=error || count+" edited  ·  "+(net.edges.length-all.length)+" locked or equipment";
     status.dataset.error=String(!!error);
     commit.disabled=!!error || !count;
     undo.disabled=!history.length;
-    fill.disabled=!active;
+
     hash.textContent = (count ? "Draft based on " : "Network ") + networkSha256.slice(0,12);
     save.disabled=!!error || !schedule || count>0;
     assignments.lock(save.disabled);
@@ -100,22 +110,72 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
   function check(id:number){
     failures.delete(id);
     const row=draft.get(id);
-    if(row) try {editPipe(byId.get(id)!,row,net,area);}
-    catch(e){failures.set(id,e instanceof Error?e.message:String(e));}
+    if(row){
+      const errors=cellErrors(byId.get(id)!,row,net,area);
+      if(errors.size) failures.set(id,errors);
+    }
+  }
+  function review(expand=false){
+    failures.clear();
+    for(const id of draft.keys()) check(id);
+    preview(draft,failures,expand);
+    render();
   }
   const remember=()=>{
     if(history.length>=40) history.shift();
     history.push({draft,lines});
   };
-  function block(start:number,j:number,data:string){
+  function block(range:PipeRange,text?:string){
     try{
-      const changed=pasteBlock(rows,draft,start,j,data);
+      if(stale()) throw Error("Model changed. Reopen the worksheet.");
+      const result=text===undefined?{range,draft:fillRange(rows,draft,range)}:pasteRange(rows,draft,range,text);
       remember();
-      draft=changed;
-      failures.clear();
-      for(const id of draft.keys()) check(id);
-      render();
+      draft=result.draft;
+      anchor=[result.range.top,result.range.left];
+      active=[result.range.bottom,result.range.right];
+      review(true);
     }catch(e){show(e instanceof Error?e.message:String(e));}
+  }
+  function highlight(){
+    const rect=selectedRange();
+    fillSelected.disabled=!rect || rect.top===rect.bottom;
+    fill.disabled=!rect || rect.top!==rect.bottom || rect.left!==rect.right || rect.top===rows.length-1;
+    if(listing) return;
+    selection.hidden=!rect;
+    if(rect){
+      const {top,left,bottom,right}=rect;
+      selection.textContent="E"+rows[top].id+(bottom===top?"":" → E"+rows[bottom].id)+"   ·   "+columns[left]+
+        (left===right?"":" → "+columns[right])+"   ·   "+(bottom-top+1)+" × "+(right-left+1);
+    }
+    body.querySelectorAll("tr").forEach((tr,index)=>{
+      const i=page*limit+index;
+      tr.querySelectorAll("input").forEach((input,j)=>{
+        input.toggleAttribute("data-selected",!!rect && i>=rect.top && i<=rect.bottom && j>=rect.left && j<=rect.right);
+      });
+    });
+  }
+  function focusCell(i:number,j:number,extend=false){
+    if(!rows[i] || !columns[j]) return;
+    if(Math.floor(i/limit)!==page){page=Math.floor(i/limit);render();}
+    const input=body.querySelectorAll("tr")[i%limit].querySelectorAll("input")[j];
+    const start=anchor;
+    input.focus();
+    input.scrollIntoView({block:"nearest",inline:"nearest"});
+    if(extend && start){
+      anchor=start;
+      active=[i,j];
+      highlight();
+    }
+  }
+  function markErrors(tr:HTMLTableRowElement,id:number){
+    const errors=failures.get(id);
+    tr.dataset.invalid=String(!!errors);
+    tr.querySelectorAll("input").forEach((input,j)=>{
+      const problem=errors?.get(j);
+      input.setAttribute("aria-invalid",String(!!problem));
+      input.title=problem??"";
+      input.setCustomValidity(problem??"");
+    });
   }
   function range(count:number){
     get("section span").textContent=(count?page*limit+1:0)+"–"+Math.min(count,(page+1)*limit)+" / "+count;
@@ -152,51 +212,68 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
       const i=page*limit+index, id=edge.id, base=pipeCells(edge);
       const tr=document.createElement("tr");
       tr.insertCell().textContent="E"+id;
-      tr.dataset.invalid=String(failures.has(id));
       (draft.get(id)??base).forEach((value,j)=>{
         const input=document.createElement("input");
         input.setAttribute("aria-label","E"+id+" "+columns[j]);
         input.value=value;
         input.dataset.change=String(value!==base[j]);
         input.spellcheck=false;
-        input.onfocus=()=>{active=[i,j];fill.disabled=false;input.select();};
+        input.onfocus=()=>{anchor=active=[i,j];highlight();input.select();};
+        input.onmousedown=e=>{
+          if(e.shiftKey && anchor){e.preventDefault();focusCell(i,j,true);}
+          else if(input===document.activeElement){anchor=active=[i,j];highlight();}
+        };
         let editing=false;
         input.onblur=()=>editing=false;
         input.oninput=()=>{
           if(!editing){remember();editing=true;}
-          draft=pasteBlock(rows,draft,i,j,input.value);
+          draft=typeCell(rows,draft,i,j,input.value);
+          anchor=active=[i,j];
+          highlight();
           input.dataset.change=String(input.value!==base[j]);
           check(id);
-          tr.dataset.invalid=String(failures.has(id));
+          markErrors(tr,id);
+          preview(draft,failures,false);
           show();
         };
         input.onpaste=e=>{
           if(!e.clipboardData) return;
           e.preventDefault();
-          block(i,j,e.clipboardData.getData("text/plain"));
+          const text=e.clipboardData.getData("text/plain");
+          if(!text) return show("Paste plain text from a spreadsheet.");
+          const target=active?.[0]===i && active[1]===j?selectedRange():undefined;
+          block(target??pipeRange(i,j),text);
         };
         input.onkeydown=e=>{
+          if(e.shiftKey && e.key.startsWith("Arrow")){
+            e.preventDefault();
+            const di=e.key==="ArrowUp"?-1:e.key==="ArrowDown"?1:0;
+            const dj=e.key==="ArrowLeft"?-1:e.key==="ArrowRight"?1:0;
+            focusCell(i+di,j+dj,true);
+            return;
+          }
           if(!["Enter","ArrowDown","ArrowUp"].includes(e.key)) return;
           e.preventDefault();
-          const to=i+(e.key==="ArrowUp"||e.shiftKey?-1:1);
-          if(!rows[to]) return;
-          if(Math.floor(to/limit)!==page){page=Math.floor(to/limit);render();}
-          body.querySelectorAll("tr")[to%limit].querySelectorAll("input")[j].focus();
+          focusCell(i+(e.key==="ArrowUp"||e.shiftKey?-1:1),j);
         };
         tr.insertCell().append(input);
       });
+      markErrors(tr,id);
       body.append(tr);
     });
+    highlight();
     show();
   }
   function navigate(p:number){
-    page=p; active=undefined;
+    page=p; anchor=active=undefined;
     scroll.scrollTop=0;render();
   }
   function view(on:boolean){
     if(listing===on) return;
     const saved={query:filter.value,page,top:scroll.scrollTop};
-    listing=on;active=undefined;
+    listing=on;anchor=active=undefined;
+    panel.hidden=on || !draft.size;
+    selection.hidden=true;
     filter.value=other.query;page=other.page;
     const top=other.top;
     other=saved;
@@ -204,7 +281,7 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
     head.innerHTML=on?scheduleHead:editHead;
     help.textContent=on?"Lengths run node to node on the centreline. Straight deducts the bend tangents only, not tees, reducers, flanges or weld gaps. Elevations are centreline Z.":editHelp;
     dialog.classList.toggle("ls-open",on);
-    fill.hidden=get(".sheet-material").hidden=get(".sheet-review").hidden=on;
+    fillSelected.hidden=fill.hidden=get(".sheet-material").hidden=get(".sheet-review").hidden=on;
     get(".ls-lines").hidden=identity.hidden=save.hidden=summary.hidden=!on;
     assignments.clear();
     source.hidden=!on || !warnings.length;
@@ -217,14 +294,12 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
     scroll.scrollTop=top;
   }
   // Return from a schedule row to the pipe's editable cells.
-  function locate(id:number){
+  function locate(id:number,column=0){
     view(false);
-    filter.value="";rows=all;
-    const i=all.findIndex(e=>e.id===id);
+    if(!rows.some(e=>e.id===id)){filter.value="";rows=all;}
+    const i=rows.findIndex(e=>e.id===id);
     navigate(Math.floor(i/limit));
-    const cell=body.querySelectorAll("tr")[i%limit].querySelector("input")!;
-    cell.scrollIntoView({block:"center"});
-    cell.focus();
+    focusCell(i,column);
   }
   dialog.querySelectorAll<HTMLButtonElement>("[data-view]").forEach(b=>b.onclick=()=>view(b.dataset.view==="schedule"));
   save.onclick=()=>download(false);
@@ -242,17 +317,21 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
   };
   next.onclick=()=>navigate(page+1);
   prev.onclick=()=>navigate(page-1);
+  fillSelected.onclick=()=>{
+    const rect=selectedRange();
+    if(rect) block(rect);
+  };
   fill.onclick=()=>{
     if(!active) return;
     const [i,j]=active;
-    const source=(draft.get(rows[i].id)??pipeCells(rows[i]))[j];
-    block(i,j,Array(rows.length-i).fill(source).join("\n")+"\n");
+    block(pipeRange(i,j,rows.length-1,j));
   };
   undo.onclick=()=>{
     ({draft,lines}=history.pop()!);
     assignments.reset();
-    failures.clear();for(const id of draft.keys())check(id);
-    render();
+    anchor=active=undefined;
+    review();
+    if(listing) panel.hidden=true;
   };
   cancel.onclick=get(".icon-close").onclick=()=>dialog.close();
   dialog.onclose=()=>dialog.remove();

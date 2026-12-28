@@ -30,6 +30,8 @@ export class MeshBatch {
   private positions: number[] = [];
   private normals: number[] = [];
   private indices: number[] = [];
+  /** Per-vertex finish as [roughness scale − 1, metalness scale − 1]; allocated on first use. */
+  private surfaces: number[] | null = null;
   private ranges: PartRange[] = [];
   private byKey = new Map<string,PartRange[]>();
   private vertexCount = 0;
@@ -50,7 +52,8 @@ export class MeshBatch {
   }
 
   /** Adds `geo` (disposed afterwards) transformed by `matrix`. */
-  public add(geo: THREE.BufferGeometry, matrix: THREE.Matrix4 | null, color: PartColor, targetKey: string | null): void {
+  public add(geo: THREE.BufferGeometry, matrix: THREE.Matrix4 | null, color: PartColor, targetKey: string | null,
+    surface?: readonly [number, number]): void {
     const pos = geo.getAttribute("position");
     let nrm = geo.getAttribute("normal");
     if (!nrm) {
@@ -75,6 +78,12 @@ export class MeshBatch {
     } else {
       for (let i = 0; i < pos.count; i++) this.indices.push(base + i);
     }
+    if (surface && (surface[0] !== 1 || surface[1] !== 1)) {
+      this.surfaces ??= [];
+      // Parts added before the first finished one are neutral.
+      while (this.surfaces.length < base * 2) this.surfaces.push(0);
+      for (let i = 0; i < pos.count; i++) this.surfaces.push(surface[0] - 1, surface[1] - 1);
+    }
     this.vertexCount += pos.count;
     const last = this.ranges[this.ranges.length - 1];
     if (last && last.targetKey === targetKey && sameColor(last.color, color) && last.start + last.count === base) {
@@ -97,6 +106,12 @@ export class MeshBatch {
     geo.setAttribute("normal", new THREE.Float32BufferAttribute(this.normals, 3));
     this.colorAttr = new THREE.Float32BufferAttribute(new Float32Array(this.vertexCount * 3), 3);
     geo.setAttribute("color", this.colorAttr);
+    if (this.surfaces) {
+      const surface = new Float32Array(this.vertexCount * 2);
+      surface.set(this.surfaces);
+      geo.setAttribute("surface", new THREE.BufferAttribute(surface, 2));
+      this.surfaces = null;
+    }
     geo.setIndex(this.vertexCount > 65535 ? new THREE.Uint32BufferAttribute(this.indices, 1) : new THREE.Uint16BufferAttribute(this.indices, 1));
     geo.computeBoundingSphere();
     geo.computeBoundingBox();

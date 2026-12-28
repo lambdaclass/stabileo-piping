@@ -1,4 +1,5 @@
 import { traceColumns, traceValues, type SurgeTrace } from "./surge-trace.ts";
+import { spreadsheetText } from "./revision-quantities.ts";
 import { renderTimeline } from "./surge-timeline-view.ts";
 import type { NetworkCommand } from "./engine.ts";
 
@@ -416,13 +417,34 @@ function stressIssues(h: RecordData): string {
   const codes = issues.map(s => typeof s === "string" && /^[A-Za-z0-9]+$/.test(s) ? s : "unknownIssue");
   return codes.join("|") || (stressVerified(h) ? "" : "unverified");
 }
-function reviewValues(h: RecordData, check: unknown, trace: SurgeTrace, count: number): string {
-  const issue = stressIssues(h);
-  const comparison = check === "review" || check === "withinThreshold" || check === "notCompared" ? check : "unknown";
+function peakRatio(h: RecordData): number | null {
   const ratios = h.governingRatio;
-  const peak = Array.isArray(ratios) && ratios.length && ratios.every(r => Number.isFinite(r) && r >= 0)
-    ? ratios.reduce((a, b) => Math.max(a, b)) : "";
-  return [traceValues(trace), count, peak, stressVerified(h), issue, comparison].join(",");
+  return Array.isArray(ratios) && ratios.length && ratios.every(r => Number.isFinite(r) && r >= 0)
+    ? ratios.reduce((a, b) => Math.max(a, b)) : null;
+}
+function reviewValues(h: RecordData, check: unknown, trace: SurgeTrace, count: number): string {
+  const comparison = check === "review" || check === "withinThreshold" || check === "notCompared" ? check : "unknown";
+  return [traceValues(trace), count, peakRatio(h), stressVerified(h), stressIssues(h), comparison].join(",");
+}
+
+// The receiver can keep this small record separately from the CSVs. No model
+// geometry, input files, raw warning text or project paths are included.
+function runRecord(data: RecordData, h: RecordData, trace: SurgeTrace) {
+  const devices = (h.damperSummaries ?? []) as DeviceSummary[];
+  const sep = record(data.columnSeparation);
+  return {
+    format: "piping-load-review/v1", run_id: trace.run, network_sha256: trace.revision,
+    condition_id: spreadsheetText(trace.condition), event: trace.event, event_edge_id: trace.edge,
+    stress_verified: stressVerified(h), stress_issues: stressIssues(h), network_peak_stress_ratio: peakRatio(h),
+    load_rows: { supports: reactionDifferences(h).length, dampers: damperRows(devices) },
+    timeline_samples: (h.timesS as number[]).length,
+    hydraulics: {
+      pass: data.pass === true,
+      warnings: Array.isArray(data.warnings) ? data.warnings.length : 0,
+      violations: Array.isArray(data.violations) ? data.violations.length : 0,
+      column_separation: Object.keys(sep).length > 0, separation_time_s: sep.timeS ?? null,
+    },
+  };
 }
 
 /** Water hammer result: verdict, key numbers, findings, head history and pipe envelopes. */
@@ -514,8 +536,19 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
 
   if (Array.isArray(history.timesS)) {
     if (trace) {
-      const label = setText(out, "p", `Run ${trace.run.slice(0,12)} · Revision ${trace.revision.slice(0,12)} · ${trace.condition} · E${trace.edge} · Dynamic loads for review only`, "surge-trace");
+      const label = setText(out, "div", "", "surge-trace");
+      const info = setText(label, "div", "");
+      setText(info, "strong", `Run ${trace.run.slice(0,12)} · Revision ${trace.revision.slice(0,12)} · ${trace.condition} · E${trace.edge}`);
+      const separation = Object.keys(sep).length ? " · Column separation" : "";
+      setText(info, "p", "Dynamic loads for review only" + separation, separation ? "trace-warning" : "");
       label.title = `Run ${trace.run} · Network SHA-256 ${trace.revision}`;
+      if (download) {
+        const button = setText(label, "button", "Export run record JSON", "btn btn-xs") as HTMLButtonElement;
+        button.type = "button";
+        button.title = "Keep separately to check the expected run, CSV row counts and hydraulic flags.";
+        button.onclick = () => download("run-" + trace.run.slice(0, 12) + ".json",
+          JSON.stringify(runRecord(data, history, trace), null, 2) + "\n", "application/json");
+      }
     }
     renderTimeline(out, data, history, nodeName, stressVerified(history), stressIssues(history), trace, download);
   }
@@ -771,6 +804,10 @@ interface DeviceSummary {
   forceDifference?: {timeS: number; reducedN: number; fullN: number; magnitudeN: number; sensitive: boolean} | null;
 }
 
+function damperRows(devices: DeviceSummary[]): number {
+  return devices.length + devices.filter(d => d.reduced).length;
+}
+
 function showDamperLoads(out: HTMLElement, devices: DeviceSummary[], h: RecordData,
   trace: SurgeTrace | undefined, download?: DownloadText): void {
   const modes = (h.frequenciesHz as number[]).length, reduced = Number(h.reducedModes);
@@ -792,7 +829,7 @@ function showDamperLoads(out: HTMLElement, devices: DeviceSummary[], h: RecordDa
   button.type = "button";
   button.onclick = () => {
     const lines = ["device,node_id,axis_x,axis_y,axis_z,damping_Ns_m,deadband_m_s,mode_check,basis,modes,peak_force_on_pipe_N,peak_time_s,dissipated_energy_J,difference_time_s,reduced_N,full_N,difference_N,same_time_review,peak_review," + reviewColumns];
-    const review = reviewValues(h, h.damperModeCheck, trace, devices.length + devices.filter(d => d.reduced).length);
+    const review = reviewValues(h, h.damperModeCheck, trace, damperRows(devices));
     devices.forEach((v, i) => {
       const d = v.device;
       const delta = v.forceDifference;
