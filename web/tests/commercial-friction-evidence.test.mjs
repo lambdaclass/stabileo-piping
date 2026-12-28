@@ -55,7 +55,11 @@ test("Omitted, ambiguous or mismatched rough rests cannot turn off friction for 
     const r = compare(reports(mode));
     assert.deepEqual(f20(r), f20(full));
     assert.equal(warnings(r).length, 2);
-    for (const note of warnings(r)) assert.match(note, /N30.*Keeping input friction/);
+    for (const note of warnings(r)) {
+      assert.match(note, /N30.*Keeping input friction/);
+      if (mode === "multiple") assert.match(note, /multiple restraint rows at N30/);
+    }
+    if (mode === "multiple") assert.deepEqual(r.replayBasis.gravity, []);
     assert.deepEqual(inferred(r), []);
     assert.deepEqual(r.cases.map(c => c.rows.length), mode === "missing" ? [50, 85, 85, 0] : [52, 87, 87, 0]);
   }
